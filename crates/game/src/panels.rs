@@ -1,10 +1,3 @@
-//! The select screen's option panels (design.md "Input", **Option
-//! panels**): which item each control of an open panel edits, and the
-//! step it takes. The table is tapestry's own and the same with every
-//! selection skin and with the built-in page; a skin only draws the
-//! values. Every value is an integer or a choice, so the reducer is exact
-//! on every platform.
-
 use bms_model::AssistOptions;
 
 use crate::bests::ScoreTarget;
@@ -12,53 +5,31 @@ use crate::hispeed::{CoverKind, HiSpeedReference, PlayOptions, SpeedMode};
 use crate::policy::{FailureAction, GaugeShiftFloor};
 use crate::settings::{BgaExpand, BgaMode, BgaSettings, LaneOptionSetting, LnModeSetting};
 
-/// A control of an open panel: a lane key's fresh press, or one line of
-/// the scratch (the keyboard's Up and Down act as its up and down steps).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PanelControl {
-    /// Lane key 1 to 7: the white keys are odd, the black keys even.
     Key(u8),
-    /// The scratch's down step: toward the next value.
     Down,
-    /// The scratch's up step: toward the previous value.
     Up,
 }
 
-/// Toward the next value of an item, or the previous.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
     Next,
     Prev,
 }
 
-/// What a control of an open panel does ([`edit`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PanelEdit {
-    /// `lane_option` ("Lane Options"), around OFF, MIRROR, RANDOM,
-    /// R-RANDOM, S-RANDOM.
     LaneOption(Step),
-    /// The displayed gauge, around the chosen preset's gauges.
     Gauge(Step),
-    /// `[hispeed] mode`: Floating ↔ Classic.
     SpeedMode,
-    /// `[hispeed] reference`: the next of start, max, main, min.
     Reference,
-    /// The list's order: the next, as the order key does. The select
-    /// screen's own, not a stored setting.
     Order,
-    /// `target`, clamped at `"a-"` and `"next"`.
     Target(Step),
-    /// The targeted cover's switch, its amount kept.
     CoverOn,
-    /// The panel's cover target: the next of SUDDEN+, LIFT, HIDDEN+,
-    /// wrapping.
     CoverTarget,
-    /// The targeted cover's amount: +10 ‰ for [`Step::Next`], −10 ‰ for
-    /// [`Step::Prev`], clamped to 0 and 1000.
     CoverAmount(Step),
-    /// `[bga] mode`, around on, autoplay, off.
     BgaMode(Step),
-    /// `[bga] expand`, around full, keep-aspect, off.
     BgaExpand(Step),
     OnFailure(Step),
     GaugeShiftFloor(Step),
@@ -128,11 +99,8 @@ impl AssistItem {
     }
 }
 
-/// The panels: 0 is START's, 1 SELECT's, 2 both held.
 pub const PANELS: usize = 3;
 
-/// What `control` does under `panel` (0 to 2), or `None` where the table
-/// leaves it empty (design.md "Input", Option panels).
 #[must_use]
 pub const fn edit(panel: usize, control: PanelControl) -> Option<PanelEdit> {
     use PanelControl::{Down, Key, Up};
@@ -170,31 +138,21 @@ pub const fn edit(panel: usize, control: PanelControl) -> Option<PanelEdit> {
     })
 }
 
-/// The values the panels edit, as the select screen holds them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PanelValues {
-    /// `[hispeed]` and `[covers]`, through their validated store.
     pub options: PlayOptions,
-    /// `lane_option`.
     pub lane_option: LaneOptionSetting,
     pub ln_mode: LnModeSetting,
     pub assist: AssistOptions,
-    /// The displayed gauge, by its index in a preset.
     pub gauge: usize,
-    /// How many gauges the chosen preset has; none without one.
     pub gauges: usize,
-    /// `target`.
     pub target: ScoreTarget,
-    /// `on_failure`.
     pub on_failure: FailureAction,
     pub gauge_shift_floor: GaugeShiftFloor,
-    /// `[bga]`.
     pub bga: BgaSettings,
-    /// The panel's cover target: SUDDEN+ at each entry into selection.
     pub cover: CoverKind,
 }
 
-/// `items` stepped once from `at` toward `step`, wrapping at both ends.
 fn wrap<T: Copy + PartialEq>(items: &[T], at: T, step: Step) -> T {
     let n = items.len();
     let i = items.iter().position(|&v| v == at).unwrap_or(0);
@@ -206,9 +164,6 @@ fn wrap<T: Copy + PartialEq>(items: &[T], at: T, step: Step) -> T {
 }
 
 impl PanelValues {
-    /// Applies `edit`; whether a value changed. A step at a clamped end and
-    /// a value the store refuses change nothing. [`PanelEdit::Order`] is
-    /// the select screen's and changes nothing here.
     pub fn apply(&mut self, edit: PanelEdit) -> bool {
         let before = *self;
         match edit {
@@ -225,7 +180,6 @@ impl PanelValues {
             }
             PanelEdit::Gauge(step) => {
                 if self.gauges > 0 {
-                    // An index the preset does not have shows its first.
                     let at = if self.gauge < self.gauges {
                         self.gauge
                     } else {
@@ -315,15 +269,12 @@ impl PanelValues {
         *self != before
     }
 
-    /// `f` applied to the speed settings, through the store: a value it
-    /// refuses changes nothing.
     fn hispeed(&mut self, f: impl FnOnce(&mut crate::hispeed::HiSpeedSettings)) {
         let mut h = self.options.hispeed();
         f(&mut h);
         let _ = self.options.set_hispeed(h);
     }
 
-    /// `f` applied to the covers, through the store.
     fn covers(&mut self, f: impl FnOnce(&mut crate::hispeed::Covers)) {
         let mut c = self.options.covers();
         f(&mut c);
@@ -410,7 +361,6 @@ mod tests {
             for (control, want) in controls.iter().zip(row) {
                 assert_eq!(edit(panel, *control), *want, "panel {panel} {control:?}");
             }
-            // No key 0 or 8, and no fourth panel.
             assert_eq!(edit(panel, Key(0)), None);
             assert_eq!(edit(panel, Key(8)), None);
         }
@@ -465,7 +415,6 @@ mod tests {
         assert_eq!(AssistItem::of_event(308), None);
     }
 
-    /// The order changes no stored value.
     #[test]
     fn the_order_changes_nothing_here() {
         let mut v = values();
@@ -473,8 +422,6 @@ mod tests {
         assert_eq!(v, values());
     }
 
-    /// The lane option steps through OFF, MIRROR, RANDOM, R-RANDOM and
-    /// S-RANDOM, wrapping at both ends.
     #[test]
     fn the_lane_option_wraps_through_the_options() {
         let mut v = values();
@@ -511,11 +458,9 @@ mod tests {
         assert_eq!(v.gauge, 2, "wraps from the first to the last");
         assert!(v.apply(PanelEdit::Gauge(Step::Next)));
         assert_eq!(v.gauge, 0, "and back");
-        // An index the preset does not have steps from its first.
         v.gauge = 7;
         assert!(v.apply(PanelEdit::Gauge(Step::Next)));
         assert_eq!(v.gauge, 1);
-        // Without a preset nothing steps.
         v.gauges = 0;
         assert!(!v.apply(PanelEdit::Gauge(Step::Next)));
     }
@@ -558,7 +503,6 @@ mod tests {
         assert_eq!(v.target, ScoreTarget::AMinus);
     }
 
-    /// The switch toggled is the targeted cover's alone, its amount kept.
     #[test]
     fn the_cover_switch_is_the_targeted_ones() {
         let mut v = values();
@@ -578,8 +522,6 @@ mod tests {
         }
     }
 
-    /// The target steps SUDDEN+, LIFT, HIDDEN+ and wraps back to SUDDEN+;
-    /// the amount steps the targeted cover's.
     #[test]
     fn the_cover_target_wraps_and_aims_the_amount() {
         let mut v = values();
@@ -596,7 +538,6 @@ mod tests {
         assert_eq!(v.options, values().options, "no cover changed");
         assert!(v.apply(PanelEdit::CoverTarget));
         assert_eq!(v.cover, CoverKind::Lift);
-        // The amount steps whether the switch is on or off.
         assert!(!v.options.covers().lift.on);
         assert!(v.apply(PanelEdit::CoverAmount(Step::Next)));
         assert_eq!(v.options.covers().lift.amount, 10);

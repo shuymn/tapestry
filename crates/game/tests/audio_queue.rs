@@ -1,9 +1,3 @@
-//! The audio output's queue between plays (design.md "Path from Press to
-//! Sound"): a change asked for between plays is applied at the audio thread's
-//! next step and answered, each play's underruns are counted from its chart
-//! time 0 until it ends, and a play with any raises the next play's queue to
-//! three periods, never lowering it.
-
 mod common;
 
 use std::time::{Duration, Instant};
@@ -30,7 +24,6 @@ fn steady() -> SimDevice {
     SimDevice::new(SimConfig::steady(RATE, PERIOD, TimeUs(0)))
 }
 
-/// An output whose queue is fixed: it cannot say what it keeps.
 struct Fixed(SimDevice);
 
 impl AudioOutput for Fixed {
@@ -51,7 +44,6 @@ impl AudioOutput for Fixed {
     }
 }
 
-/// An output whose device went away.
 struct Lost;
 
 impl AudioOutput for Lost {
@@ -91,13 +83,9 @@ fn a_queue_change_applies_at_the_next_step_and_is_answered() {
     worker.step(&mut out).unwrap();
     assert_eq!(control.queued_periods(), Some(Some(3)));
     assert_eq!(out.queue_periods(), Some(3));
-    // That step refilled the period the device read and added one; each
-    // later step refills one.
     assert_eq!(worker.engine().written() - before, 2 * u64::from(PERIOD));
     worker.step(&mut out).unwrap();
     assert_eq!(worker.engine().written() - before, 3 * u64::from(PERIOD));
-    // More than any output holds: it keeps the most it can. The same
-    // number asked again is a new change, answered again.
     control.request_queued_periods(7);
     worker.step(&mut out).unwrap();
     assert_eq!(control.queued_periods(), Some(Some(MAX_QUEUE_PERIODS)));
@@ -108,7 +96,6 @@ fn a_queue_change_applies_at_the_next_step_and_is_answered() {
     assert_eq!(control.queued_periods(), None);
     worker.step(&mut out).unwrap();
     assert_eq!(control.queued_periods(), Some(Some(2)));
-    // An output with a fixed queue answers that it cannot say.
     let (mut control, mut worker) = pair();
     let mut fixed = Fixed(steady());
     control.request_queued_periods(3);
@@ -119,8 +106,6 @@ fn a_queue_change_applies_at_the_next_step_and_is_answered() {
 #[test]
 fn underruns_count_from_chart_time_zero_until_the_play_ends() {
     let (mut control, mut worker) = pair();
-    // A missed wake leaves the next one an empty buffer: underruns at the
-    // wakes of passes 6 (70 ms), 31 (320 ms) and 61 (620 ms).
     let mut out = SimDevice::new(SimConfig {
         missed_wakes: vec![5, 30, 60],
         ..SimConfig::steady(RATE, PERIOD, TimeUs(0))
@@ -129,7 +114,6 @@ fn underruns_count_from_chart_time_zero_until_the_play_ends() {
         worker.step(&mut out).unwrap();
     }
     let counters = control.counters();
-    // Chart time 0 at 200 ms: the underrun at 70 ms is in READY.
     let (_sink, queue) = audio_link_at(4, TimeUs(200 * MS));
     control.play(TimeUs(200 * MS), queue).unwrap();
     let first = control.generation();
@@ -138,7 +122,6 @@ fn underruns_count_from_chart_time_zero_until_the_play_ends() {
     }
     assert_eq!(counters.underruns(), 2);
     assert_eq!(counters.steady_underruns(first), 1);
-    // After the play is cancelled, underruns no longer count for it.
     control.cancel();
     while worker.engine().written() < 75 * u64::from(PERIOD) {
         worker.step(&mut out).unwrap();
@@ -146,7 +129,6 @@ fn underruns_count_from_chart_time_zero_until_the_play_ends() {
     assert_eq!(counters.underruns(), 3);
     assert_eq!(counters.steady_underruns(first), 1);
     assert_eq!(counters.steady_underruns(first + 1), 0);
-    // The next play starts from none, and the last one's count is gone.
     let (_sink, queue) = audio_link_at(4, TimeUs(800 * MS));
     control.play(TimeUs(800 * MS), queue).unwrap();
     worker.step(&mut out).unwrap();
@@ -164,14 +146,10 @@ fn a_failed_output_is_not_asked_and_a_lost_worker_is_an_error() {
     assert!(start.elapsed() < Duration::from_secs(1));
     drop(worker);
     assert_eq!(control.set_queued_periods(3), Err(AudioWaitError::Gone));
-    // A worker that never steps does not answer.
     let (mut control, _worker) = pair();
     assert_eq!(control.set_queued_periods(3), Err(AudioWaitError::Timeout));
 }
 
-/// The state × event table of the queue choice: underruns after
-/// READY raise it from 2 to 3 whatever ended the play, once; none, or
-/// a choice already at 3, leaves it.
 #[test]
 fn the_queue_rises_once_on_steady_underruns_and_never_falls() {
     assert_eq!(

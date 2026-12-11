@@ -1,14 +1,3 @@
-//! The scene flow (`game::app`) on a headless rig: a virtual clock, a
-//! keyboard whose presses hit each chart's notes, audio and screen doubles,
-//! and the player's actions scripted at times after one another. An action
-//! the current scene does not take is dropped shortly after it is due, as a
-//! press on a screen that ignores it, unless the test keeps it queued.
-//!
-//! Allocations are counted from each play's handoff to its close on the
-//! property's thread alone (see `counting`), on a per-thread count no
-//! other test can move: a play reserves everything at its
-//! READY state's start, so none happen there.
-
 mod common;
 mod counting;
 
@@ -44,17 +33,12 @@ use input::{
 use proptest::prelude::*;
 use replay::{BuildProvenance, ReceiveMethod};
 
-/// Where the rig's clock starts.
 const CLOCK_START: i64 = 5_000_000;
-/// Lane 1's key in the default key config (Z), and lane 3's (X).
 const Z: ControlId = ControlId(0x2c);
 const X: ControlId = ControlId(0x2d);
-/// An action not taken this long after it is due is dropped.
 const DROP_AFTER: i64 = 50 * MS;
-/// Waits after the seal before the audio tail ends.
 const TAIL_WAITS: usize = 30;
 
-/// Chart A: lane 1 at 1.0 s and 1.5 s.
 fn chart_a() -> Chart {
     ChartBuilder::new(150_000)
         .tap(lane(1), TimeUs(1_000 * MS))
@@ -63,7 +47,6 @@ fn chart_a() -> Chart {
         .unwrap()
 }
 
-/// Chart B: lane 1 at 1.2 s, lane 3 at 1.4 s.
 fn chart_b() -> Chart {
     ChartBuilder::new(150_000)
         .tap(lane(1), TimeUs(1_200 * MS))
@@ -72,7 +55,6 @@ fn chart_b() -> Chart {
         .unwrap()
 }
 
-/// One note 70 minutes in: its recording window is over the reservation.
 fn long() -> Chart {
     ChartBuilder::new(150_000)
         .tap(lane(1), TimeUs(4_200_000 * MS))
@@ -80,7 +62,6 @@ fn long() -> Chart {
         .unwrap()
 }
 
-/// BGM only: nothing to judge.
 fn silent() -> Chart {
     ChartBuilder::new(150_000)
         .sound("bgm.wav")
@@ -89,12 +70,8 @@ fn silent() -> Chart {
         .unwrap()
 }
 
-/// The practice chart: 120 BPM, measure 0 empty, four taps on lane 1 in
-/// each of measures 1 and 2 (2.0 s to 5.5 s at 1×).
 const PRACTICE: &str = "#BPM 120\n#00111:01010101\n#00211:01010101\n";
 
-/// The presses that hit the loaded `chart`'s taps on lanes 1 and 3, on its
-/// play timeline.
 fn presses(chart: &Chart) -> Vec<(i64, ControlId)> {
     let mut hits: Vec<(i64, ControlId)> = [(1, Z), (3, X)]
         .into_iter()
@@ -104,7 +81,6 @@ fn presses(chart: &Chart) -> Vec<(i64, ControlId)> {
     hits
 }
 
-/// Reads a chart by the file's contents.
 struct Charts;
 
 impl ChartIngest for Charts {
@@ -124,18 +100,14 @@ impl ChartIngest for Charts {
         speed: bms_model::Speed,
     ) -> Result<Ingested, IngestError> {
         let chart = match bytes {
-            // BMS text, through the loader at the session's speed.
             text if text.starts_with(b"#BPM") => {
                 return game::BmsIngest.ingest(text, dir, seed, speed);
             }
-            // A 40-minute BMS chart, through the loader at the session's
-            // speed.
             b"slow" => {
                 let text = b"#BPM 60\n#WAV01 a.wav\n#60011:01\n";
                 return game::BmsIngest.ingest(text, dir, seed, speed);
             }
             b"a" => chart_a(),
-            // 150 BPM, 300 from 50 ms.
             b"tempo" => ChartBuilder::new(150_000)
                 .bpm(TimeUs(50 * MS), 300_000)
                 .tap(lane(1), TimeUs(1_000 * MS))
@@ -156,38 +128,23 @@ impl ChartIngest for Charts {
     }
 }
 
-/// How long a test waits for another thread before it fails instead of
-/// hanging: `TAPESTRY_TEST_WATCHDOG` seconds (shorter for mutation runs).
 fn watchdog() -> Duration {
     let secs = std::env::var("TAPESTRY_TEST_WATCHDOG").ok();
     Duration::from_secs(secs.and_then(|s| s.parse().ok()).unwrap_or(600))
 }
 
-/// The panic the probed ingest injects.
 const INGEST_PANIC: &str = "injected ingest panic";
 
-/// What the probed ingest does, and what it saw: [`Charts`] behind a
-/// counter, with a gate and a panic at chosen calls (counted from 0).
 struct Probe {
-    /// The run's coordinator, whose foreground permits each call notes.
     coord: Coordinator,
-    /// Each call: its thread's name and the foreground permits held then.
     calls: Mutex<Vec<(Option<String>, usize)>>,
-    /// The call that says it started, then waits for the gate.
     gate: Mutex<Option<Gate>>,
-    /// The call that panics (after its gate, if gated).
     panic_at: Option<usize>,
-    /// The calls that returned.
     ended: AtomicUsize,
-    /// A gate was armed: the read's looks move the clock only while its
-    /// call is held at the gate ([`Probe::held`]).
     gated: AtomicBool,
-    /// The gated call is held at its gate: it said it started and the gate
-    /// is not open yet.
     holding: AtomicBool,
 }
 
-/// A call of the probed ingest held until the test opens it.
 struct Gate {
     at: usize,
     started: mpsc::Sender<()>,
@@ -207,14 +164,12 @@ impl Probe {
         }
     }
 
-    /// Call `at` says it started on `started`, then waits for `open`.
     fn gated(self, at: usize, started: mpsc::Sender<()>, open: mpsc::Receiver<()>) -> Self {
         *self.gate.lock().unwrap() = Some(Gate { at, started, open });
         self.gated.store(true, Ordering::SeqCst);
         self
     }
 
-    /// Whether the gated call is held at its gate now.
     fn held(&self) -> bool {
         self.holding.load(Ordering::SeqCst)
     }
@@ -228,7 +183,6 @@ impl Probe {
     }
 }
 
-/// [`Charts`] through a [`Probe`].
 struct Probed(Arc<Probe>);
 
 impl ChartIngest for Probed {
@@ -270,7 +224,6 @@ impl ChartIngest for Probed {
     }
 }
 
-/// Every session event, in order.
 #[derive(Clone, Default)]
 struct Events(Rc<RefCell<Vec<SessionEvent>>>);
 
@@ -290,57 +243,40 @@ impl Events {
     }
 }
 
-/// How the third chart is refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Refusal {
-    /// Its file does not exist.
     Missing,
-    /// Its bank does not load.
     Bank,
-    /// It has no judgeable notes, refused at the opening.
     Silent,
-    /// Its recording window is over the reservation, refused at the
-    /// opening.
     TooLong,
-    /// The preset file is not a preset; the refusal shown fixes it.
     Preset,
-    /// It is 40 minutes long and the session plays at 50 %: its real
-    /// times pass ±2^32 µs, refused by the loader.
     TooLongAtSpeed,
 }
 
-/// What the player does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Act {
     Choose(usize),
-    /// P on chart `.0`: its practice screen.
     Practice(usize),
     Replay(usize),
-    /// An input on the practice screen.
     Page(PracticeInput),
     Retry,
     Quit,
     Back,
     Next,
     Prev,
-    /// F11 or F12 on the select screen.
     Preset(PresetStep),
     Close,
 }
 
-/// The rig's view of the flow, in order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Seen {
     Select,
     Refused(usize),
     Load(usize),
     Shown(u32),
-    /// The practice screen entered, with its notice.
     Practice(Option<String>),
 }
 
-/// The turntable clock's signals from the flow (docs/stage3.md, offset 1),
-/// each with the number of [`Seen`] entries before it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tt {
     Began(usize),
@@ -348,32 +284,20 @@ enum Tt {
     Resumed(usize),
 }
 
-/// What happens during a slow load.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum InLoad {
-    /// The quit key.
     Quit,
-    /// The window closes.
     Close,
-    /// The window loses focus.
     FocusLoss,
-    /// The input thread ends.
     InputFails,
-    /// The audio thread goes.
     AudioFails,
-    /// The audio output fails ([`Rig::audio_failure`]).
     OutputFails,
-    /// A frame fails: the screen must be built again.
     ScreenFails,
 }
 
-/// A load's job stopped from the flow's ask ([`AppRig::load_cancelled`]).
 struct JobStop {
-    /// Said by the job once it runs; with none, the first ask stops it.
     started: Option<mpsc::Receiver<()>>,
-    /// The quit key or a close ([`InLoad::Quit`], [`InLoad::Close`]).
     what: InLoad,
-    /// Told at the stop.
     asked: Option<mpsc::Sender<()>>,
 }
 
@@ -388,346 +312,172 @@ struct SurfaceLost;
 struct Headless {
     clock: VirtualClock,
     sources: SourceSet,
-    /// The adjustments' driver, when a test installs one
-    /// ([`Headless::adjust`]), and the hi-speed each load ended with.
     adjust: Option<game::AdjustDriver>,
     solved: Vec<Option<game::Ratio>>,
     script: ScriptedInput,
     paths: Vec<PathBuf>,
     preset: PathBuf,
     refusal: Refusal,
-    /// The actions, each `(ms after the previous one was taken, act)`.
     acts: Vec<(i64, Act)>,
     next: usize,
     due: i64,
     quitting: bool,
     chosen: Option<usize>,
     playback: Option<Arc<game::Playback>>,
-    /// Charts whose plays the hook leaves unsaved, and each chart the hook
-    /// was asked about, in order (dev-tools).
     #[cfg(feature = "dev-tools")]
     unsaved: Vec<usize>,
     #[cfg(feature = "dev-tools")]
     configured: Vec<usize>,
-    /// Charts the hook sets to autoplay (dev-tools).
     #[cfg(feature = "dev-tools")]
     autoplay: Vec<usize>,
     sounds: Option<AudioQueue>,
     sealed: bool,
     waits_since_seal: usize,
-    /// Waits after the seal before the audio tail ends.
     tail_waits: usize,
-    /// Waits a result's preparation stays pending
-    /// ([`Rig::poll_result`]), one per poll; a withdrawal ends them.
     prep_pending: usize,
-    /// The flow's withdrawals of a preparation ([`Rig::withdraw_result`]).
     withdrawals: Vec<Option<MenuCommand>>,
-    /// The plays prepared so far at each turntable resumption.
     resumed_after: Vec<usize>,
-    /// The play's sounds stopped, counted.
     cancels: usize,
-    /// READY states opened ([`Rig::ready_began`]) and plays admitted to
-    /// Closing ([`Rig::closing_began`]).
     readies: u32,
     closings: u32,
-    /// Recording opened and the play not yet handed over.
     opened: bool,
     in_selection: bool,
-    // Failures the test injects.
     screen_fails_at: i64,
     prepare_fails_from: usize,
     prepares: usize,
     input_fails_at: i64,
     audio_gone: bool,
-    /// The audio output has failed.
     output_failed: bool,
-    /// The audio output fails from this clock time on.
     output_fails_at: i64,
-    /// What fails right after the attempt was prepared.
     fails_after_attempt: Option<AfterAttempt>,
-    /// The preparation stops at that failure, as the player's does.
     cancel_at_failure: bool,
-    /// The screen does not confirm the end of the loading state.
     loading_end_fails: bool,
-    /// Each loading state the flow ended, by the chart showing it.
     loading_ended: Vec<Option<usize>>,
-    /// Each attempt committed, by the chart whose loading state was
-    /// showing then: `None` with no loading state.
     committed: Vec<Option<usize>>,
-    /// The attempt's handshakes, in order: `attempt`, `restore`,
-    /// `commit`, `discard`, `end loading` and `open`.
     order: Vec<&'static str>,
-    /// Recordings opened.
     opens: usize,
     close_in_load: bool,
-    /// How long each load takes on the clock, in 1 ms waits: the quit key
-    /// or a close during it cancels it, as the measurement's check does.
     load_ms: i64,
-    /// What happens this many ms into each slow load.
     in_load: Option<(i64, InLoad)>,
-    /// A quit key press the rig took during a load, for the flow to take.
     quit_pressed: bool,
-    /// The chart whose loading state shows.
     loading: Option<usize>,
-    /// Edits made as the play numbered by their key (counted from 0 over
-    /// the run's screen preparations) prepares its screen, before its
-    /// preset's refresh.
     round_edits: Vec<(usize, Box<dyn FnOnce()>)>,
-    /// Edits made as the practice page is entered for the time numbered
-    /// by their key (counted from 0).
     page_edits: Vec<(usize, Box<dyn FnOnce()>)>,
-    /// Each entry into the loading state: the chart and the clock time.
     loading_pages: Vec<(usize, i64)>,
-    /// The loading state's first frame is presented as it is entered and
-    /// the play skin declares [`LOADEND`], so that minimum counts from
-    /// there; otherwise no minimum.
     loading_minimum: bool,
-    /// When each play opened.
     opened_at: Vec<i64>,
-    /// Whether the loading state showed at each play's start, in order.
     started_loading: Vec<bool>,
-    /// The loads, by count from 0, that are cancelled.
     cancel_loads: Vec<usize>,
-    /// How many loads came before each screen preparation.
     prepared_for: Vec<usize>,
-    // What the rig saw.
     seen: Vec<Seen>,
-    /// The turntable clock's signals, in order.
     turntable: Vec<Tt>,
-    /// The plays saved when each pause came.
     paused_before_save: Vec<usize>,
     entries: usize,
-    /// The entries whose wait a run-ending signal ended, by entry number
-    /// (1 the first): `entry_ended` answers true once for each.
     entry_ends: Vec<usize>,
-    /// Calls of `choose`.
     chose: usize,
-    /// The idle waits made so far at each pass of the practice page that
-    /// polled its jobs.
     page_polls: Vec<usize>,
-    /// The page's read is refused.
     refuse_page_read: bool,
-    /// The page's `n`th poll (from 1) fails the run.
     page_fails_at: Option<usize>,
-    /// The decision screen's presentation; none (every existing test)
-    /// shows none.
     shown: Option<DecisionShown>,
-    /// The lifetime of each choice, as the presentation hook was given it.
     lifetimes: Vec<DecisionLifetime>,
-    /// A takeover this long (ms) after the next choice, of its lifetime
-    /// moved by the offset (0: the active one).
     takeover_in: Option<(i64, u64)>,
-    /// The takeover armed at a choice: when it is due and its lifetime.
     takeover_due: Option<(i64, DecisionLifetime)>,
-    /// A takeover of the latest decision screen was taken: its deadline is
-    /// the built-in presentation's.
     taken_over: bool,
-    /// Each takeover taken: the clock and the origin of the look before it.
     takeovers_taken: Vec<(i64, Option<game::Origin>)>,
-    /// The deadlines a takeover moved, as [`AppRig::decision_revised`]
-    /// reported them (development builds).
     #[cfg(feature = "dev-tools")]
     revised: Vec<Option<TimeUs>>,
-    /// Back pressed this long (ms) after the next choice, as its press is
-    /// observed.
     escape_in: Option<i64>,
-    /// The press armed at a choice: when it was observed.
     escape_due: Option<i64>,
-    /// Each stamped press taken: the clock and the leave time it was
-    /// judged against.
     escapes_taken: Vec<(i64, i64)>,
-    /// Told when a stamped press is taken.
     escape_taken_seen: Option<mpsc::Sender<()>>,
-    /// The clock's advance at each decision look, in ms.
     decision_step_ms: i64,
-    /// How far (ms) each look of the chart's read moves the clock: the
-    /// read's worker is real, so a test that times anything against the
-    /// read sets it to 0 and moves time by its holds alone.
     read_step_ms: i64,
-    /// With a gated read: the signal after which the read's looks stop
-    /// moving the clock, the last one the test's opener waits for, so the
-    /// clock stands still from it until the read ends, however long the
-    /// opener and the worker take on the wall clock.
     freeze_on: Option<Freeze>,
-    /// The freeze's signal was sent.
     read_frozen: bool,
-    /// How long a play's load takes while it serves the decision screen,
-    /// in ms (none: as without one).
     served_load_ms: Option<i64>,
-    /// The chosen chart at each decision screen's entry.
     decisions: Vec<(usize, i64)>,
-    /// Each rebuild of the decision screen, at its answer: the clock, the
-    /// looks recorded when it began (the look that began it is the last of
-    /// them), and the looks and idle waits recorded when it answered.
     recoveries: Vec<(i64, usize, usize, usize)>,
-    /// How many polls a rebuild of the decision screen stays unanswered
-    /// (none: it answers at its first poll, as a synchronous rebuild).
     recovery_polls: usize,
-    /// How far (ms) each unanswered poll of a rebuild moves the clock.
     recovery_poll_ms: i64,
-    /// The running rebuild's polls left, and its looks when it began.
     recovery: Option<(usize, usize)>,
-    /// The page's read latches the page's step itself, past the deadline,
-    /// as a wait inside the rig would.
     step_in_practice_read: bool,
-    /// A play's chart load fails with the screen's failure (the device
-    /// lost twice): the load errs, and the failure is the flow's to take.
     screen_lost_in_load: bool,
-    /// The screen's failure a chart's load hid, until the flow takes it.
     screen_load_failure: Option<SurfaceLost>,
-    /// The screen fails this long (ms) after the first decision screen
-    /// begins.
     screen_fails_in_decision: Option<i64>,
-    /// The input thread fails this long (ms) after the first decision
-    /// screen begins.
     input_fails_in_decision: Option<i64>,
-    /// The window closes inside the choice's own wait.
     close_in_entry: bool,
-    /// The screen fails as the practice page's chart is read, its
-    /// prerequisites waiting: the page's hold finds it.
     screen_fails_in_jobs: bool,
-    /// The clock at each deadline step.
     deadline_steps: Vec<i64>,
-    /// Each chart read for a decided play ([`AppRig::chart_read`]): the
-    /// chart and how many [`Seen`] entries came before it.
     chart_reads: Vec<(usize, usize)>,
     scores_at_load: Vec<game::ScoreBasis>,
-    /// The early preparation is refused this many ms after the chart's
-    /// read ([`AppRig::early_refusal`]); none: never.
     early_refusal_ms: Option<i64>,
-    /// When the early refusal is published, set at the read.
     early_refused_from: Option<i64>,
-    /// The deadline's step answers refused ([`StepOutcome::Refused`]).
     refuse_at_step: bool,
-    /// The deadline's step answered refused.
     step_refused: bool,
-    /// The decision screen's epochs closed.
     closed_epochs: usize,
-    /// When the armed reveal was withdrawn ([`AppRig::refuse_reveal`]).
     reveal_refused_at: Vec<i64>,
-    /// How many deadline steps answer pending before one steps, and when
-    /// each did ([`StepOutcome::Pending`]).
     pending_steps: usize,
     pending_at: Vec<i64>,
-    /// Each decision look's origin and clock.
     decision_looks: Vec<(game::Origin, i64)>,
-    /// Told at the first look of the wait for a late read.
     waiting_seen: Option<mpsc::Sender<()>>,
-    /// Back pressed whenever the wait for a late read looks.
     escape_when_waiting: bool,
-    /// Escapes taken.
     escapes: usize,
-    /// Decision presses, each observed this long after the latest choice
-    /// (µs) and taken at the first look at or after it.
     decision_keys: Vec<(i64, game::DecisionCommand)>,
-    /// Each command the decision screen accepted, with its fade-out's
-    /// start and the deadline then, at the clock.
     accepted: Vec<(game::DecisionCommand, Option<i64>, Option<i64>, i64)>,
-    /// Told at the first decision look that finds the run ending (a close
-    /// or a thread's failure).
     ending_seen: Option<mpsc::Sender<()>>,
-    /// With a gated read: the gate the rig opens itself at the `.0`th look
-    /// of the read made while its call is held, or at the first look that
-    /// finds the run ending, so a cancelled read can settle.
     release_read_at: Option<(usize, mpsc::Sender<()>)>,
-    /// The read's looks made while its call was held at the gate.
     held_read_looks: usize,
-    /// The held looks and the clock when the rig opened the gate.
     read_released: Option<(usize, i64)>,
-    /// A play's load finishes at its deadline, its bank refused: a reply
-    /// in hand with the deadline due.
     refuse_load_at_deadline: bool,
-    /// The clock at each refusal shown.
     refused_at: Vec<i64>,
-    /// The clock at each entry into the practice page.
     page_entered_at: Vec<i64>,
     violations: Vec<String>,
-    /// Every load with its plays' reports.
     loads: Vec<(usize, Vec<PlayReport>)>,
     refusals: Vec<String>,
-    /// The reasons of the preparation refusals shown.
     refusal_reasons: Vec<String>,
-    /// Openings refused before the play was handed over, by chart.
     refused_opens: Vec<usize>,
     starts: usize,
     chooses: usize,
-    /// Actions stay queued until a scene takes them.
     keep_queued: bool,
-    /// Allocations are counted from each handoff to its close.
     count_allocs: bool,
-    /// The play handed over and not yet closed.
     play: Option<Play>,
-    /// Whether each play handed over finalized a watermark, in order.
     finalized: Vec<bool>,
-    /// Each idle wait: when it began and its deadline.
     idle_waits: Vec<(i64, i64)>,
-    /// What the select screen's own wake answers.
     selection_wake: Option<i64>,
-    /// Edits of the files run once the clock reaches their time.
     edits: Vec<(i64, Box<dyn FnOnce()>)>,
-    /// The presses that hit the loaded chart's notes.
     hits: Vec<(i64, ControlId)>,
-    /// Each load's speed, in order.
     speeds: Vec<Speed>,
-    /// Each entry into the practice screen, with the model it was given.
     practice_entries: Vec<PracticeScreen>,
-    /// The practice screen as last shown.
     practice_shown: Option<PracticeScreen>,
-    /// Rounds whose restore is refused before the opening, from the next.
     restore_fails: usize,
-    /// Rounds opened, by their restore point.
     restores: Vec<TimeUs>,
-    /// Whether each load was a practice's Start, as `loads`.
     practiced: Vec<bool>,
-    /// Each shelf state selection was shown, with its clock time: the
-    /// revision and the chosen file's error, or why it cannot open.
     presets: Vec<(i64, PresetsSeen)>,
-    /// The chosen preset's name each time an opened shelf was shown.
     chosen_names: Vec<String>,
-    /// Preset steps taken on the select screen, not yet taken by the flow.
     steps: VecDeque<PresetStep>,
-    /// Attempt preparations the screen refuses, from the next.
     refuse_attempts: usize,
-    /// Every attempt the screen was asked to prepare.
     attempts: Vec<game::Attempt>,
-    /// Practice Starts the play screen is not ready for, from the next.
     unready_starts: usize,
-    /// Every practice Start's readiness asked, with the chart loads before
-    /// it.
     start_asks: Vec<usize>,
-    /// The next chart load's failure ([`Loading::Failed`]).
     fail_load: Option<LoadFailure>,
-    /// Stops the next load's job that starts, until selection or the
-    /// practice page is entered again.
     job_stop: Option<JobStop>,
-    /// The stop was answered for the job waited for now.
     job_stopped: Cell<bool>,
-    /// Asks after that answer, while the same job was waited for.
     asks_after_stop: Cell<usize>,
-    /// The quit key pressed, or the window closed, by that stop.
     job_quit: Cell<bool>,
     job_close: Cell<bool>,
-    /// The probed ingest, and the calls of it returned at each entry into
-    /// selection.
     probe: Option<Arc<Probe>>,
     ended_at_selection: Vec<usize>,
-    /// Foreground permits held elsewhere until the stopped job is left.
     leases: Arc<Mutex<Vec<game::coord::Lease>>>,
 }
 
-/// What selection was shown of the shelf.
 type PresetsSeen = Result<(u64, Option<game::PresetFileError>), game::ShelfError>;
 
-/// A play between its handoff and its close.
 struct Play {
     finalized: bool,
-    /// This thread's count at the handoff, when counting.
     allocs: Option<u64>,
 }
 
 impl Headless {
-    /// Installs the adjustments' driver on the default bindings with
-    /// `options`, its tap in the rig's source set.
     fn adjust(&mut self, options: game::PlayOptions) {
         let device = game::DeviceSettings::default();
         let plan = game::AdjustmentConfig::of(&device)
@@ -738,7 +488,6 @@ impl Headless {
         self.adjust = Some(driver);
     }
 
-    /// One drain of the driver, if any.
     fn pump(&mut self) {
         let now = self.clock.now();
         if let Some(driver) = &mut self.adjust {
@@ -930,7 +679,6 @@ impl Headless {
         }
     }
 
-    /// A load's job is waited for no more: the next one is asked anew.
     fn job_left(&mut self) {
         if self.job_stopped.take() {
             self.job_stop = None;
@@ -942,7 +690,6 @@ impl Headless {
         self.clock.now().0
     }
 
-    /// The armed takeover, taken once it is due.
     fn due_takeover(&mut self) -> Option<DecisionTakeover> {
         let (at, lifetime) = self.takeover_due?;
         if self.at() < at {
@@ -959,9 +706,6 @@ impl Headless {
         })
     }
 
-    /// The latest decision screen's deadline with no command accepted:
-    /// the choice plus its presentation's time, the built-in's after a
-    /// takeover.
     fn decision_deadline(&self) -> i64 {
         let choice = self.decisions.last().map_or(0, |&(_, at)| at);
         let shown = if self.taken_over {
@@ -984,9 +728,7 @@ impl Headless {
         }
     }
 
-    /// After the clock moved.
     fn tick(&mut self) {
-        // A flow that never ends fails instead of hanging.
         assert!(
             self.at() < CLOCK_START + 600_000_000,
             "the run did not end within ten minutes of its clock"
@@ -1016,14 +758,11 @@ impl Headless {
             Some(_) if !self.keep_queued && self.at() >= self.due + DROP_AFTER => self.consume(),
             _ => {}
         }
-        // With nothing left to do, the player closes the window.
         if self.next >= self.acts.len() {
             self.quitting = true;
         }
     }
 
-    /// The presses of the loaded chart from `origin` on the clock, those
-    /// not yet past at `now`.
     fn play_script(&self, origin: i64, now: i64) -> ScriptedInput {
         let key = |at: i64, control: ControlId, value: i32| ScriptItem {
             at: TimeUs(at),
@@ -1047,9 +786,6 @@ impl Headless {
         self.loads.iter().flat_map(|(_, r)| r)
     }
 
-    /// A load of [`load_ms`](Self::load_ms) on the clock, with what
-    /// [`in_load`](Self::in_load) says happening during it; whether the
-    /// quit key or a close cancelled it.
     fn slow_load(&mut self) -> bool {
         let from = self.at();
         let mut event = self.in_load;
@@ -1154,7 +890,6 @@ impl Rig for Headless {
         _deadline: std::time::Instant,
     ) -> Result<game::PrepPoll<game::Preparation>, SurfaceLost> {
         match self.fails_after_attempt.take() {
-            // A loading frame drops the prepared screen.
             Some(AfterAttempt::Screen) => self.screen_fails_at = self.at(),
             Some(AfterAttempt::Output) => self.output_failed = true,
             Some(AfterAttempt::Input) => self.input_fails_at = self.at(),
@@ -1235,7 +970,6 @@ impl Rig for Headless {
     fn start(&mut self, _origin: TimeUs, sounds: AudioQueue, _screen: RenderSide) {
         self.opened = false;
         self.starts += 1;
-        // READY replaces the loading state.
         self.started_loading.push(self.loading.take().is_some());
         self.sounds = Some(sounds);
         self.sealed = false;
@@ -1244,7 +978,6 @@ impl Rig for Headless {
             finalized: false,
             allocs: self.count_allocs.then(counting::thread_calls),
         });
-        // Last: anything the rig itself frees above is not the play's.
         if self.count_allocs {
             counting::track(true);
         }
@@ -1352,7 +1085,6 @@ impl Rig for Headless {
     }
 
     fn turntable_paused(&mut self) {
-        // Before the save: no report of the play is in yet.
         let saved = self.reports().count();
         self.turntable.push(Tt::Paused(self.seen.len()));
         self.paused_before_save.push(saved);
@@ -1379,8 +1111,6 @@ impl Rig for Headless {
 
     fn idle_wait(&mut self, deadline: TimeUs) {
         self.idle_waits.push((self.at(), deadline.0));
-        // Up to the deadline, or to the next action or edit if that is
-        // sooner.
         let next = if self.next < self.acts.len() {
             self.due.max(self.at() + MS)
         } else {
@@ -1392,7 +1122,6 @@ impl Rig for Headless {
             .map(|(at, _)| *at)
             .min()
             .unwrap_or(i64::MAX);
-        // A takeover wakes the wait, as the render side wakes the game.
         let takeover = self.takeover_due.map_or(i64::MAX, |(at, _)| at);
         let to = deadline
             .0
@@ -1409,21 +1138,14 @@ impl Rig for Headless {
             self.violations
                 .push("a result shown in selection".to_owned());
         }
-        // A result drawn again (its view changed) is the same result.
         if self.seen.last() != Some(&Seen::Shown(report.attempt)) {
             self.seen.push(Seen::Shown(report.attempt));
         }
     }
 }
 
-/// The play skin's declared loading time while `loading_minimum` is set.
 const LOADEND: i64 = 1_200_000;
 
-/// The loading state with the defaults (no tuning wait, acceptance closed
-/// and reopened with nothing to do) and no minimum to wait, unless
-/// `loading_minimum` presents each loading state's first frame as it is
-/// entered, with a skin declaring [`LOADEND`]: each entry is a lifetime of
-/// its own, acknowledged then.
 impl LoadingRig for Headless {
     fn loading_lifetime(&self) -> u64 {
         if self.loading_minimum {
@@ -1468,7 +1190,6 @@ impl AppRig for Headless {
 
     fn choose(&mut self) -> Option<Pick> {
         self.chose += 1;
-        // The steps due before a choice are taken with it, as one batch.
         while let Some(Act::Preset(step)) = self.due_act() {
             self.consume();
             if !self.in_selection {
@@ -1511,7 +1232,6 @@ impl AppRig for Headless {
             self.screen_load_failure = Some(SurfaceLost);
             return Err(BankLost);
         }
-        // A load that serves the decision screen while it runs.
         if decision.on()
             && let Some(ms) = self.served_load_ms
         {
@@ -1523,11 +1243,9 @@ impl AppRig for Headless {
                     || game::Rig::input_failure(self).is_some()
                     || game::Rig::audio_failure(self).is_some();
                 self.decision_looks.push((game::Origin::Load, self.at()));
-                // The rig's own look takes a takeover, as the player's does.
                 if let Some(takeover) = self.due_takeover() {
                     let _ = decision.apply_takeover(takeover, self.clock.now());
                 }
-                // The early refusal is read as the player's look reads it.
                 let reply = game::AppRig::early_refusal(self).map(|_| game::Reply::Refusal);
                 let seen = match decision.classify(
                     game::Origin::Load,
@@ -1557,8 +1275,6 @@ impl AppRig for Headless {
         if self.refuse_load_at_deadline
             && let Some(deadline) = decision.deadline()
         {
-            // The job finished, refused, before any look; the clock is at
-            // the deadline when the flow looks at it.
             self.clock.advance(TimeUs((deadline.0 - self.at()).max(0)));
             return Err(BankLost);
         }
@@ -1653,7 +1369,6 @@ impl AppRig for Headless {
             }
         };
         self.refusals.push(kind.to_owned());
-        // The player fixes the preset file once its refusal is shown.
         if self.refusal == Refusal::Preset {
             let text = game::preset_to_toml(&rules::tapestry());
             std::fs::write(&self.preset, text).unwrap();
@@ -1719,8 +1434,6 @@ impl AppRig for Headless {
         if self.refuse_page_read {
             return Err(BankLost);
         }
-        // A wait inside the read looked past the deadline: the page's step
-        // latched there, before App holds.
         if std::mem::take(&mut self.step_in_practice_read)
             && let Some(t) = decision.deadline()
         {
@@ -1732,8 +1445,6 @@ impl AppRig for Headless {
             assert_eq!(seen, game::Verdict::Step, "the page's step in the read");
             decision.commit_step();
         }
-        // The page's bank waits for its prerequisites: the screen lost
-        // now is found by the page's hold.
         if std::mem::take(&mut self.screen_fails_in_jobs) {
             self.screen_fails_at = self.at();
         }
@@ -1769,8 +1480,6 @@ impl AppRig for Headless {
     fn entered_decision(&mut self, pick: &Pick, mut d: Decision) -> Decision {
         let i = self.chosen.unwrap();
         self.decisions.push((i, self.at()));
-        // A look inside the choice's own wait (its input fence) left the
-        // screen: the window closed there.
         if std::mem::take(&mut self.close_in_entry) {
             self.quitting = true;
             d.leave(game::Verdict::End);
@@ -1781,8 +1490,6 @@ impl AppRig for Headless {
         if let Some(ms) = self.input_fails_in_decision.take() {
             self.input_fails_at = self.at() + ms * MS;
         }
-        // The attempt's reset at the choice; the loading state shows at
-        // the deadline.
         if matches!(pick, Pick::Play(_) | Pick::Replay(..)) {
             let now = self.clock.now();
             if let Some(driver) = &mut self.adjust {
@@ -1824,12 +1531,6 @@ impl AppRig for Headless {
     }
 
     fn decision_tick(&mut self, origin: game::Origin) -> Result<(), LiveError<SurfaceLost>> {
-        // The read's looks move the clock (its wait has no idle wait); the
-        // App's own holds move it in their idle waits. A gated read's looks
-        // move it only while its call is held at the gate and before the
-        // freeze: never while the worker is still starting or finishing, so
-        // the virtual times a test sees do not depend on how the worker
-        // thread is scheduled.
         if origin == game::Origin::Read {
             let gated = self
                 .probe
@@ -1910,7 +1611,6 @@ impl AppRig for Headless {
 
     fn decision_presses(&mut self, from: TimeUs) -> game::DecisionPresses {
         let mut presses = game::DecisionPresses::default();
-        // The scripted presses observed by now, each dropped before `from`.
         let choice = self.decisions.last().map_or(0, |&(_, at)| at);
         let now = self.at();
         self.decision_keys.retain(|&(after, kind)| {
@@ -1926,14 +1626,11 @@ impl AppRig for Headless {
         if presses != game::DecisionPresses::default() {
             return presses;
         }
-        // The wait for a late read is the looks after the one that found
-        // the deadline passed.
         let waiting = now > self.decision_deadline();
         if waiting && let Some(seen) = self.waiting_seen.take() {
             self.read_frozen |= self.freeze_on == Some(Freeze::Waiting);
             let _ = seen.send(());
         }
-        // A stamped press, once observed, taken and judged by its stamp.
         if let Some(at) = self.escape_due
             && self.at() >= at
         {
@@ -2029,12 +1726,10 @@ fn app(dir: &Path, refusal: Refusal, events: &Events) -> App {
     app_named(dir, refusal, preset, events)
 }
 
-/// [`app`] choosing the preset named `preset`.
 fn app_named(dir: &Path, refusal: Refusal, preset: &str, events: &Events) -> App {
     app_reading(dir, refusal, preset, events, || Box::new(Charts))
 }
 
-/// [`app_named`] reading each chart through what `ingest` makes.
 fn app_reading(
     dir: &Path,
     refusal: Refusal,
@@ -2056,8 +1751,6 @@ fn app_recording(
     let root = DataRoot::new(dir.to_owned());
     let mut settings = Settings::load(&root).unwrap();
     settings.player.preset = preset.to_owned();
-    // The first gauge shown: these presets' tests name their gauges by
-    // that place, whatever the default index.
     settings.player.displayed_gauge = 0;
     let config = SessionConfig {
         lead_in: TimeUs(1_000 * MS),
@@ -2065,7 +1758,6 @@ fn app_recording(
         start: TimeUs(0),
         effects: 4_096,
         seed: 3,
-        // The built charts ignore the speed; the 40-minute one loads at it.
         speed: if refusal == Refusal::TooLongAtSpeed {
             bms_model::Speed::SLOWEST
         } else {
@@ -2077,8 +1769,6 @@ fn app_recording(
         autoplay: None,
     };
     let parts_root = root.clone();
-    // The parts report to no sink of their own: the run's sink receives
-    // every chart's events.
     App::new(
         root,
         settings,
@@ -2097,7 +1787,6 @@ fn app_recording(
     )
 }
 
-/// Runs the flow over `acts`.
 fn run(
     refusal: Refusal,
     acts: Vec<(i64, Act)>,
@@ -2200,8 +1889,6 @@ fn a_replay_slot_of_another_lead_in_is_refused_on_the_select_screen() {
     assert_eq!(rig.seen, [Seen::Select, Seen::Select, Seen::Refused(0)]);
 }
 
-/// Choose A, play it to the result, retry it, go back, choose B and play
-/// it, then close the window on its result.
 #[test]
 fn select_play_retry_back_select_again() {
     let acts = vec![
@@ -2214,8 +1901,6 @@ fn select_play_retry_back_select_again() {
     let (rig, events, ran) = run(Refusal::Missing, acts, |_| {});
     ran.unwrap();
     assert!(rig.violations.is_empty(), "{:?}", rig.violations);
-    // Each chosen chart shows its loading state up to its first READY state;
-    // the retry loads nothing and shows none.
     assert_eq!(
         rig.loading_pages.iter().map(|p| p.0).collect::<Vec<_>>(),
         [0, 1]
@@ -2233,8 +1918,6 @@ fn select_play_retry_back_select_again() {
             Seen::Shown(1),
         ]
     );
-    // A play state per chart chosen and per retry; each play pauses the
-    // turntable before its save, on its way to the result.
     assert_eq!(
         rig.turntable,
         [
@@ -2247,7 +1930,6 @@ fn select_play_retry_back_select_again() {
         ]
     );
     assert_eq!(rig.paused_before_save, [0, 1, 2]);
-    // C26-1: one READY per play, the retry's included; nothing closed.
     assert_eq!((rig.readies, rig.closings), (3, 0));
     let [(0, a), (1, b)] = &rig.loads[..] else {
         panic!("{:?}", rig.seen);
@@ -2263,9 +1945,6 @@ fn select_play_retry_back_select_again() {
             .filter(|e| matches!(e.kind, JudgeEventKind::Judged { .. }));
         assert_eq!(judged.count(), 2);
     }
-    // One seed per full play from the run's generator (design.md "Seeds
-    // per Attempt"): each choice's taken at the choice, never the
-    // configured one, and the retry's its own.
     let seeds: Vec<u64> = rig
         .reports()
         .map(|r| r.record.as_ref().unwrap().chart.random_seed)
@@ -2296,8 +1975,6 @@ fn select_play_retry_back_select_again() {
     );
 }
 
-/// The hook sets each chosen chart's session before it loads: chart B's
-/// plays are not saved while chart A's, before and after it, are.
 #[cfg(feature = "dev-tools")]
 #[test]
 fn configure_sets_each_charts_session() {
@@ -2320,9 +1997,6 @@ fn configure_sets_each_charts_session() {
     assert_eq!(saved, [(0, true), (1, false), (0, true)]);
 }
 
-/// Each refusal returns to selection, signaled, with the reason and the
-/// refused chart named; choosing a valid chart then plays it. A chart
-/// refused at the opening reports no start of its own.
 #[test]
 fn refused_chart_returns_to_selection_then_valid_chart_plays() {
     for (refusal, kind) in [
@@ -2367,7 +2041,6 @@ fn refused_chart_returns_to_selection_then_valid_chart_plays() {
         };
         assert_eq!(attempts(plays), [1]);
         assert_eq!(plays[0].end, PlayEnd::Completed);
-        // A chart file that is read reports its load before any refusal.
         let mut expected = vec![SessionEvent::Select];
         if !matches!(
             refusal,
@@ -2387,8 +2060,6 @@ fn refused_chart_returns_to_selection_then_valid_chart_plays() {
     }
 }
 
-/// Commands queued behind the retry that leaves a result belong to that
-/// result: a back queued after it does not leave the next result.
 #[test]
 fn queued_menu_commands_do_not_outlive_their_result() {
     let acts = vec![
@@ -2409,9 +2080,6 @@ fn queued_menu_commands_do_not_outlive_their_result() {
     assert_eq!(plays[1].end, PlayEnd::Completed);
 }
 
-/// A quit while the chart plays aborts the play into Closing, whose end
-/// shows its result, saved ended midway; back on it returns to selection; the window closing
-/// during the next chart's play ends the run, with no result.
 #[test]
 fn quit_shows_the_result_close_ends_the_run() {
     let acts = vec![
@@ -2420,7 +2088,6 @@ fn quit_shows_the_result_close_ends_the_run() {
         (1_100, Act::Back),
         (100, Act::Choose(1)),
         (1_500, Act::Close),
-        // Never reached: the run has ended.
         (100, Act::Choose(0)),
     ];
     let (rig, events, ran) = run(Refusal::Missing, acts, |_| {});
@@ -2449,16 +2116,8 @@ fn quit_shows_the_result_close_ends_the_run() {
     assert_eq!(rig.next, 5);
 }
 
-/// Chart A's play completes about 2.7 s after its choice; its tail lasts
-/// at least the rig's 2 s of audio, and a full play's holds until 5 s
-/// past its last note's end (design.md "Play Lifecycle", Audio tail), so
-/// 3.5 s after the choice falls in the tail.
 const IN_THE_TAIL: i64 = 3_500;
 
-/// The quit key once the play is complete skips its audio tail to the
-/// result, whose audio stops there and whose record is saved complete;
-/// the quit key on that result then returns to selection (design.md
-/// "Audio tail").
 #[test]
 fn quit_in_the_tail_skips_to_the_result() {
     let acts = vec![
@@ -2489,15 +2148,11 @@ fn quit_in_the_tail_skips_to_the_result() {
     assert!(matches!(one.saved, Some(Ok(_))), "{:?}", one.saved);
     let status = one.record.as_ref().unwrap().status;
     assert_eq!(status.end, replay::EndStatus::PlayedToEnd);
-    // Chart B's tail ran to its end; only the skip stopped the audio.
     assert!(!rig.loads[1].1[0].tail_skipped);
     assert_eq!(rig.cancels, 1);
     assert!(events.all().contains(&SessionEvent::Result { attempt: 1 }));
 }
 
-/// Before the play is complete the quit key aborts it: in its READY state it
-/// returns to selection with no result; while the chart plays it closes
-/// the play and then shows its result, which back leaves for selection.
 #[test]
 fn quit_before_completion_leaves_or_shows_the_result() {
     for (at, result) in [(300, false), (1_500, true)] {
@@ -2519,7 +2174,6 @@ fn quit_before_completion_leaves_or_shows_the_result() {
     }
 }
 
-/// Retry in the tail still retries, with no result between.
 #[test]
 fn retry_in_the_tail_retries() {
     let acts = vec![
@@ -2538,13 +2192,11 @@ fn retry_in_the_tail_retries() {
     );
 }
 
-/// Closing the window in the tail ends the run, with no result.
 #[test]
 fn close_in_the_tail_ends_the_run() {
     let acts = vec![
         (0, Act::Choose(0)),
         (IN_THE_TAIL, Act::Close),
-        // Never reached: the run has ended.
         (100, Act::Choose(1)),
     ];
     let (rig, _, ran) = run(Refusal::Missing, acts, |r| r.tail_waits = 2_000);
@@ -2559,8 +2211,6 @@ fn close_in_the_tail_ends_the_run() {
     assert_eq!(rig.next, 2);
 }
 
-/// Autoplay follows the same rule: the quit key in its tail skips to the
-/// result.
 #[cfg(feature = "dev-tools")]
 #[test]
 fn autoplay_quit_in_the_tail_skips_to_the_result() {
@@ -2585,8 +2235,6 @@ fn autoplay_quit_in_the_tail_skips_to_the_result() {
     assert_eq!(rig.cancels, 1);
 }
 
-/// Commands of a chart or a result do nothing in selection, and none is
-/// kept for the chart chosen next.
 #[test]
 fn commands_in_selection_are_ignored() {
     let acts = vec![
@@ -2605,8 +2253,6 @@ fn commands_in_selection_are_ignored() {
     assert_eq!(rig.reports().next().unwrap().end, PlayEnd::Completed);
 }
 
-/// A preset switch on the result changes neither the scene nor the play
-/// preset: the retry after it plays under the same preset.
 #[test]
 fn preset_switch_keeps_the_result_and_the_play_preset() {
     let acts = vec![
@@ -2628,11 +2274,9 @@ fn preset_switch_keeps_the_result_and_the_play_preset() {
     assert_eq!(plays[0].preset, plays[1].preset);
 }
 
-/// The tapestry preset's next and previous preset steps.
 const NEXT: Act = Act::Preset(PresetStep::Next);
 const PREV: Act = Act::Preset(PresetStep::Prev);
 
-/// The preset each play of each load used, by load.
 fn presets_played(rig: &Headless) -> Vec<Vec<String>> {
     rig.loads
         .iter()
@@ -2640,9 +2284,6 @@ fn presets_played(rig: &Headless) -> Vec<Vec<String>> {
         .collect()
 }
 
-/// A step on the select screen chooses the next chart's preset: from
-/// tapestry, Next chooses beatoraja-style, which selection is shown and
-/// the chart's play and its retry use, and which their records carry.
 #[test]
 fn a_select_step_sets_the_next_plays_preset() {
     let acts = vec![
@@ -2669,13 +2310,8 @@ fn a_select_step_sets_the_next_plays_preset() {
     assert_eq!(app.shelf().unwrap().chosen_name(), "beatoraja-style");
 }
 
-/// Steps taken in one batch before a choice apply to the chart it chose,
-/// and selection is shown them once; a step queued after the choice is
-/// not taken with it, and is dropped with the play's input. Back in
-/// selection, a step applies again.
 #[test]
 fn steps_before_a_choice_in_one_batch_apply_first() {
-    // Two steps and Enter, taken at once.
     let acts = vec![
         (0, NEXT),
         (0, NEXT),
@@ -2689,8 +2325,6 @@ fn steps_before_a_choice_in_one_batch_apply_first() {
     assert_eq!(rig.chosen_names, ["tapestry", "lr2-style"]);
     assert_eq!(presets_played(&rig), [["lr2-style"]]);
 
-    // Enter, then a step: the play keeps tapestry; the step after back
-    // chooses the second chart's.
     let acts = vec![
         (0, Act::Choose(0)),
         (0, NEXT),
@@ -2705,9 +2339,6 @@ fn steps_before_a_choice_in_one_batch_apply_first() {
     assert_eq!(presets_played(&rig), [["tapestry"], ["beatoraja-style"]]);
 }
 
-/// Steps that leave the chosen name as it was still show selection the
-/// shelf when their check reloaded the chosen file: `mine` changes, and
-/// Next then Prev, at once, come back to it reloaded.
 #[test]
 fn a_net_unchanged_batch_with_a_reload_still_shows_the_shelf() {
     let edited = CLOCK_START + 100 * MS;
@@ -2721,7 +2352,6 @@ fn a_net_unchanged_batch_with_a_reload_still_shows_the_shelf() {
         );
     });
     ran.unwrap();
-    // Shown at the entry, then at the steps, before any poll could.
     let [(t0, Ok((r0, None))), (t1, Ok((r1, None)))] = &rig.presets[..] else {
         panic!("{:?}", rig.presets);
     };
@@ -2731,11 +2361,8 @@ fn a_net_unchanged_batch_with_a_reload_still_shows_the_shelf() {
     assert_eq!(app.shelf().unwrap().chosen(), &mine(flat_normal()));
 }
 
-/// The practice of a chart after a step plays its rounds under the chosen
-/// preset, which its records carry.
 #[test]
 fn practice_uses_the_chosen_preset() {
-    // From tapestry, the previous preset wraps to lr2-style.
     let mut acts = vec![(0, PREV), (100, Act::Practice(P))];
     acts.extend(to_start(0));
     acts.extend([
@@ -2758,7 +2385,6 @@ fn practice_uses_the_chosen_preset() {
     );
 }
 
-/// An autoplay session plays under the chosen preset too.
 #[cfg(feature = "dev-tools")]
 #[test]
 fn autoplay_uses_the_chosen_preset() {
@@ -2770,9 +2396,6 @@ fn autoplay_uses_the_chosen_preset() {
     assert_eq!(presets_played(&rig), [["beatoraja-style"]]);
 }
 
-/// A shelf that cannot open (its preset names no file) refuses a chart;
-/// a step opens it on the default, beatoraja-style, and the refusal is
-/// over: selection built again does not show it, and the chart plays.
 #[test]
 fn a_step_recovers_a_shelf_that_cannot_open() {
     let acts = vec![
@@ -2805,22 +2428,17 @@ fn a_step_recovers_a_shelf_that_cannot_open() {
     assert_eq!(presets_played(&rig), [["beatoraja-style"]]);
 }
 
-/// Steps during a play, on its result and on the practice page are not
-/// taken; one in selection after them is, once.
 #[test]
 fn steps_outside_selection_are_ignored() {
     let mut acts = vec![
         (0, Act::Choose(0)),
-        // In play, then on the result.
         (500, NEXT),
         (9_000, NEXT),
         (100, Act::Back),
         (500, Act::Practice(0)),
-        // On the practice page.
         (100, NEXT),
         (100, Act::Page(PracticeInput::Back)),
     ];
-    // In selection: taken.
     acts.extend([(500, NEXT), (100, Act::Choose(1)), (9_000, Act::Close)]);
     let (rig, _, ran) = run(Refusal::Missing, acts, |_| {});
     ran.unwrap();
@@ -2841,8 +2459,6 @@ fn steps_outside_selection_are_ignored() {
     assert_eq!(presets_played(&rig), [["tapestry"], ["beatoraja-style"]]);
 }
 
-/// An input thread that fails while selection shows ends the run with its
-/// cause before anything is loaded.
 #[test]
 fn input_failure_in_selection_ends_the_run() {
     let acts = vec![(1_000, Act::Choose(0)), (4_000, Act::Close)];
@@ -2856,8 +2472,6 @@ fn input_failure_in_selection_ends_the_run() {
     assert!(rig.loads.is_empty());
 }
 
-/// An input thread that fails during play ends that play, which is saved
-/// and shown; the run ends with its cause when the player goes back.
 #[test]
 fn input_failure_in_play_ends_the_run_after_the_result() {
     let acts = vec![
@@ -2874,8 +2488,6 @@ fn input_failure_in_play_ends_the_run_after_the_result() {
     assert_eq!(r.end, PlayEnd::Aborted(AbortCause::InputFailed));
 }
 
-/// The screen fails in selection: it is built again and selection entered
-/// anew; one that cannot be built ends the run.
 #[test]
 fn screen_failure_in_selection_rebuilds_or_ends_the_run() {
     let acts = vec![(500, Act::Choose(0)), (9_000, Act::Close)];
@@ -2900,7 +2512,6 @@ fn screen_failure_in_selection_rebuilds_or_ends_the_run() {
     assert!(rig.loads.is_empty());
 }
 
-/// Audio that cannot play ends the run; it is not a refusal of the chart.
 #[test]
 fn audio_failure_ends_the_run() {
     let acts = vec![(0, Act::Choose(0)), (4_000, Act::Close)];
@@ -2913,12 +2524,6 @@ fn audio_failure_ends_the_run() {
     assert_eq!(rig.starts, 0);
 }
 
-/// ST7f: an entry whose wait a run-ending signal ended ends the run before
-/// selection's first look, with the signal's cause: an audio output
-/// failure as `LiveError::Output`, an input failure as `LiveError::Input`,
-/// a close as the run's ordinary end; selection never chooses. An entry
-/// that did not end keeps today's contract: an output failure set at the
-/// entry is found at the chosen chart's preparation, after selection chose.
 #[test]
 fn an_entry_a_signal_ended_ends_the_run() {
     for case in ["output", "input", "close"] {
@@ -2945,8 +2550,6 @@ fn an_entry_a_signal_ended_ends_the_run() {
         assert_eq!(rig.chose, 0, "{case}");
         assert_eq!(rig.seen, [Seen::Select], "{case}");
     }
-    // Not ended: selection chooses, and the chart's preparation finds the
-    // failure.
     let acts = vec![(0, Act::Choose(0)), (4_000, Act::Close)];
     let (rig, _, ran) = run(Refusal::Missing, acts, |r| r.output_failed = true);
     assert!(
@@ -2957,7 +2560,6 @@ fn an_entry_a_signal_ended_ends_the_run() {
     assert_eq!(rig.seen, [Seen::Select, Seen::Load(0)]);
 }
 
-/// The window closes while a chart loads: no play opens and the run ends.
 #[test]
 fn close_while_loading_ends_the_run() {
     let acts = vec![(0, Act::Choose(0)), (4_000, Act::Choose(1))];
@@ -2968,10 +2570,6 @@ fn close_while_loading_ends_the_run() {
     assert!(rig.refused_opens.is_empty());
 }
 
-/// A load the rig cancels (the quit key pressed while it loads) leaves the
-/// chart before anything more is prepared: no screen preparation or play
-/// for it, the quit taken with it, back to selection, where the next
-/// chart plays.
 #[test]
 fn a_cancelled_load_leaves_before_any_preparation() {
     let acts = vec![
@@ -3001,9 +2599,6 @@ fn a_cancelled_load_leaves_before_any_preparation() {
     assert_eq!(attempts(b), [1]);
 }
 
-/// A practice Start whose load is cancelled returns to the practice page
-/// before anything more is prepared; the quit that cancelled it does not
-/// also leave the page, whose next Start plays.
 #[test]
 fn a_cancelled_practice_load_returns_to_the_page() {
     let mut acts = vec![(0, Act::Practice(P))];
@@ -3025,7 +2620,6 @@ fn a_cancelled_practice_load_returns_to_the_page() {
             Seen::Load(P),
         ]
     );
-    // Prepared only for the second Start's rounds.
     assert!(!rig.prepared_for.contains(&1), "{:?}", rig.prepared_for);
     let [(P, cancelled), (P, played)] = &rig.loads[..] else {
         panic!("{:?}", rig.seen);
@@ -3034,20 +2628,15 @@ fn a_cancelled_practice_load_returns_to_the_page() {
     assert!(!played.is_empty());
 }
 
-/// Where a load starts: a chart chosen to play, or a practice Start.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Entry {
     Choice,
     Start,
 }
 
-/// How long each load takes in [`loading`], and when its event comes.
 const LOAD_MS: i64 = 1_000;
 const EVENT_MS: i64 = 500;
 
-/// A 1-second load from `entry` of chart A (the choice) or the practice
-/// chart (its Start), with `event` half-way through it, then a close long
-/// after.
 fn loading(
     entry: Entry,
     event: Option<InLoad>,
@@ -3073,7 +2662,6 @@ fn loading(
     (rig, ran)
 }
 
-/// The chart a load's entry loads.
 const fn loaded_chart(entry: Entry) -> usize {
     match entry {
         Entry::Choice => 0,
@@ -3081,28 +2669,6 @@ const fn loaded_chart(entry: Entry) -> usize {
     }
 }
 
-/// The play screen's loading state × event table (design.md "Play Lifecycle"),
-/// on a slow load from either entry, its page entered at the choice or
-/// the Start, before the load:
-///
-/// | event during the load | a chart chosen to play | a practice Start |
-/// |---|---|---|
-/// | none (ready) | its READY state replaces the page | the same |
-/// | quit key | the load is cancelled; selection | cancelled; the practice page |
-/// | close | cancelled; the run ends | the same |
-/// | focus loss | nothing: the play opens and completes | the same |
-/// | input-thread failure | the run ends with it, before any opening | the same |
-/// | audio failure | the run ends with it, before any opening | the same |
-/// | screen failure | the play's preparation builds it again; the play runs | the same |
-///
-/// Refusals are [`refusals_leave_the_loading_page`]'s; a retry loads
-/// nothing and shows no page ([`select_play_retry_back_select_again`]). On
-/// the select screen a load's events do not arise: its quit key, close
-/// and failures are [`commands_in_selection_are_ignored`],
-/// [`quit_leaves_the_chart_close_ends_the_run`],
-/// [`input_failure_in_selection_ends_the_run`] and
-/// [`screen_failure_in_selection_rebuilds_or_ends_the_run`]; focus loss
-/// and audio are not looked at there.
 #[test]
 fn the_loading_page_through_each_event_of_a_load() {
     for entry in [Entry::Choice, Entry::Start] {
@@ -3128,7 +2694,6 @@ fn the_loading_page_through_each_event_of_a_load() {
             let at = format!("{entry:?} {event:?}");
             let (rig, ran) = loading(entry, event, |_| {});
             assert!(rig.violations.is_empty(), "{at}: {:?}", rig.violations);
-            // The page was entered once, for the chart, before its load.
             assert_eq!(
                 rig.loading_pages.iter().map(|p| p.0).collect::<Vec<_>>(),
                 [chart],
@@ -3171,8 +2736,6 @@ fn the_loading_page_through_each_event_of_a_load() {
             if event == Some(InLoad::ScreenFails) {
                 assert!(!rig.prepared_for.is_empty(), "{at}");
             }
-            // The page is left for the play or the way back; only a run
-            // that ends during the load ends on it.
             let ended = matches!(
                 event,
                 Some(InLoad::Close | InLoad::InputFails | InLoad::AudioFails)
@@ -3182,10 +2745,6 @@ fn the_loading_page_through_each_event_of_a_load() {
     }
 }
 
-/// The flow ends the loading state after the play's preparation and
-/// before recording opens, at every play, a retry's too (with nothing to
-/// end); a screen that does not confirm it ends the run, as a failed
-/// preparation does, and recording never opens.
 #[test]
 fn recording_opens_only_once_the_loading_state_ended() {
     let acts = vec![
@@ -3197,8 +2756,6 @@ fn recording_opens_only_once_the_loading_state_ended() {
     ran.unwrap();
     assert_eq!(rig.loading_ended, [Some(0), None]);
     assert_eq!(rig.opens, 2);
-    // Each play's attempt is committed before its loading state ends, the
-    // retry's with no loading state.
     let one = ["attempt", "commit", "end loading", "open"];
     assert_eq!(rig.order, [one, one].concat());
     assert_eq!(rig.committed, [Some(0), None]);
@@ -3215,10 +2772,6 @@ fn recording_opens_only_once_the_loading_state_ended() {
     assert_eq!(rig.order, ["attempt", "commit", "end loading"]);
 }
 
-/// A refused load leaves its loading state for where the chart was chosen,
-/// with the reason: selection for a chart file that cannot be read, a bank
-/// that does not load and a play the logic step refuses at its opening;
-/// the practice page for a round whose restore is refused at its opening.
 #[test]
 fn refusals_leave_the_loading_page() {
     for (refusal, kind, seen) in [
@@ -3265,12 +2818,10 @@ fn refusals_leave_the_loading_page() {
     assert_eq!(rig.starts, 0);
 }
 
-/// The user preset `mine`'s file in `dir`.
 fn mine_path(dir: &Path) -> PathBuf {
     dir.join("presets").join("mine.toml")
 }
 
-/// The tapestry preset named `mine`, as `presets/mine.toml` loads it.
 fn mine(preset: rules::RulePreset) -> rules::RulePreset {
     rules::RulePreset {
         id: "mine".to_owned(),
@@ -3278,16 +2829,12 @@ fn mine(preset: rules::RulePreset) -> rules::RulePreset {
     }
 }
 
-/// The tapestry preset whose normal gauge gains nothing on a PERFECT.
 fn flat_normal() -> rules::RulePreset {
     let mut p = rules::tapestry();
     p.gauges[0].change.perfect = rules::GaugeDelta::Fixed(rules::GaugeValue(0));
     p
 }
 
-/// Runs the flow over `acts` with the user preset `mine`, holding the
-/// tapestry preset's rules, chosen; also the app, for its shelf, and the
-/// data root, for the files.
 fn run_mine(
     refusal: Refusal,
     acts: Vec<(i64, Act)>,
@@ -3300,7 +2847,6 @@ fn run_mine(
 ) {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(dir.path().join("presets")).unwrap();
-    // Refused as a preset: the file never loads.
     let text = if refusal == Refusal::Preset {
         "not a preset".to_owned()
     } else {
@@ -3314,16 +2860,12 @@ fn run_mine(
     (rig, app, dir, ran)
 }
 
-/// An edit of `path` to `text` at clock time `at`.
 fn edit(rig: &mut Headless, at: i64, path: &Path, text: String) {
     let path = path.to_owned();
     rig.edits
         .push((at, Box::new(move || common::rewrite(&path, &text))));
 }
 
-/// The chosen preset's file changes, then breaks, while selection shows:
-/// each is seen at the next poll, within one poll interval, and selection
-/// is shown the shelf's new state, then the file's error.
 #[test]
 fn select_screen_polls_the_shelf() {
     let (changed, broken) = (CLOCK_START + 500 * MS, CLOCK_START + 1_500 * MS);
@@ -3351,15 +2893,11 @@ fn select_screen_polls_the_shelf() {
     assert!(within(*t2, broken), "{t2}");
     assert!(r0 < r1 && r1 < r2, "{r0} {r1} {r2}");
     assert_eq!(e.path, mine_path(dir.path()));
-    // The reload is chosen; the broken file leaves it in use.
     let shelf = app.shelf().unwrap();
     assert_eq!(shelf.chosen(), &mine(flat_normal()));
     assert_eq!(shelf.chosen_error(), Some(e));
 }
 
-/// Chart A plays under `mine`; back in selection, `mine.toml` breaks, and
-/// chart B, chosen next, plays the last good `mine`, its first report
-/// naming the error. Fixing the file clears the error selection shows.
 #[test]
 fn shelf_survives_returning_to_select() {
     let acts = vec![
@@ -3390,7 +2928,6 @@ fn shelf_survives_returning_to_select() {
     assert_eq!(b[0].record.as_ref().unwrap().preset.sha256, good);
     let e = b[0].reload_error.as_ref().unwrap();
     assert_eq!(e.path, mine_path(dir.path()));
-    // Selection was shown the error, then its recovery.
     let errors: Vec<bool> = rig
         .presets
         .iter()
@@ -3402,12 +2939,6 @@ fn shelf_survives_returning_to_select() {
     assert_eq!(app.shelf().unwrap().chosen_error(), None);
 }
 
-/// However a chart ends, the run's shelf comes back as it was lent: a
-/// chart-load refusal, a bank refusal, a logic refusal, a close before
-/// recording opens, a quit mid-play, and a fatal screen failure. Before the
-/// chart, `mine` reloaded (a revision past 0) and then broke, so the shelf
-/// holds the last good `mine` with its error, which a shelf opened again
-/// would not: it would refuse to open.
 #[test]
 fn shelf_returns_on_every_outcome() {
     type Setup = fn(&mut Headless);
@@ -3487,7 +3018,6 @@ fn shelf_returns_on_every_outcome() {
             setup(r);
         });
         assert!(happened(&rig, &ran), "{name}: {ran:?} {:?}", rig.seen);
-        // What selection was shown last before the choice.
         let Some((_, Ok((revision, Some(error))))) = rig
             .presets
             .iter()
@@ -3506,10 +3036,6 @@ fn shelf_returns_on_every_outcome() {
     }
 }
 
-/// A chosen preset that never loaded refuses the chart with its error;
-/// once the file is fixed, the next poll opens the shelf, selection is
-/// shown it, and the refusal is over: a selection built again after a
-/// screen failure does not show it again, and the next chart plays.
 #[test]
 fn unloadable_chosen_preset_refuses_then_heals_on_select() {
     let acts = vec![
@@ -3535,8 +3061,6 @@ fn unloadable_chosen_preset_refuses_then_heals_on_select() {
     );
     let errs: Vec<bool> = rig.presets.iter().map(|(_, s)| s.is_err()).collect();
     assert_eq!(errs, [true, true, false, false], "{:?}", rig.presets);
-    // The refusal fixed the file: the next poll, within an interval of
-    // the entry, opens it.
     let entered = rig.presets[1].0;
     let healed = rig.presets[2].0;
     assert!(
@@ -3549,9 +3073,6 @@ fn unloadable_chosen_preset_refuses_then_heals_on_select() {
     assert_eq!(plays[0].preset, mine(rules::tapestry()));
 }
 
-/// The select screen's own wake, earlier than the idle wait and the poll
-/// deadline, ends the idle wait there; one later than them changes
-/// nothing.
 #[test]
 fn the_select_screens_wake_ends_its_idle_wait() {
     let wake = CLOCK_START + 150 * MS;
@@ -3570,12 +3091,8 @@ fn the_select_screens_wake_ends_its_idle_wait() {
     assert!(first.1 < late, "{:?}", rig.idle_waits);
 }
 
-/// A wake 1 µs before selection's poll deadline does not check; the wait
-/// after it ends at the deadline, where the check runs, not an idle wait
-/// later. The same holds for a shelf that cannot open yet.
 #[test]
 fn select_poll_runs_at_its_deadline_after_an_early_wake() {
-    // The first poll runs at the entry; the next is due an interval later.
     let deadline = CLOCK_START + game::POLL_INTERVAL.0;
     for refusal in [Refusal::Missing, Refusal::Preset] {
         let (rig, _, _, ran) = run_mine(refusal, vec![(1_000, Act::Close)], |r, dir| {
@@ -3602,16 +3119,12 @@ fn select_poll_runs_at_its_deadline_after_an_early_wake() {
     }
 }
 
-/// The practice chart's index.
 const P: usize = 3;
 
-/// `n` presses of `input` on the practice screen, 10 ms apart.
 fn page(input: PracticeInput, n: usize) -> impl Iterator<Item = (i64, Act)> {
     std::iter::repeat_n((10, Act::Page(input)), n)
 }
 
-/// The practice page opened on the practice chart, its displayed gauge,
-/// normal, set 5 % below its start, then the cursor on Start.
 fn gauge_set_below_start() -> Vec<(i64, Act)> {
     use PracticeInput::{Down, Left};
     let mut acts = vec![(0, Act::Practice(P))];
@@ -3621,8 +3134,6 @@ fn gauge_set_below_start() -> Vec<(i64, Act)> {
     acts
 }
 
-/// From the first row: the speed set `down` steps below 100 %, then the
-/// cursor on Start.
 fn to_start(down: usize) -> Vec<(i64, Act)> {
     use PracticeInput::{Down, Left};
     let mut acts: Vec<(i64, Act)> = page(Down, 2).collect();
@@ -3641,19 +3152,11 @@ fn notices(rig: &Headless) -> Vec<Option<String>> {
         .collect()
 }
 
-/// P on the practice chart opens its screen at 1×; 75 % with repeat on
-/// and Start load it at that speed and play round 1 to the end of its
-/// ring-out, then round 2 with no result between; the quit key while
-/// round 2 plays closes it, and the closed round shows its result and
-/// never starts round 3; the result's back returns to the practice
-/// screen, and Back to selection. Round 1's record is a section repeat at
-/// 15/20, attempt 1.
 #[test]
 fn practice_screen_repeats_and_quits() {
     let mut acts = vec![(0, Act::Practice(P))];
     acts.extend(to_start(5));
     acts.push((10, Act::Page(PracticeInput::Confirm)));
-    // Round 1 runs about 11 s at 75 %: the quit falls inside round 2.
     acts.push((14_000, Act::Quit));
     acts.push((1_500, Act::Back));
     acts.push((500, Act::Page(PracticeInput::Back)));
@@ -3672,9 +3175,6 @@ fn practice_screen_repeats_and_quits() {
             Seen::Select,
         ]
     );
-    // P begins the one play state: the Start, round 1 and the automatic
-    // round 2 keep it; round 2 goes on to its result, which pauses the
-    // turntable before its save, and the page resumes it.
     assert_eq!(rig.turntable, [Tt::Began(1), Tt::Paused(3), Tt::Resumed(4)]);
     assert_eq!(rig.paused_before_save, [1]);
     let speed = Speed::from_twentieths(15).unwrap();
@@ -3683,8 +3183,6 @@ fn practice_screen_repeats_and_quits() {
         panic!("{:?}", rig.seen);
     };
     assert_eq!(attempts(reports), [1, 2]);
-    // Each round's attempt is committed after its restore check and
-    // before recording opens; round 2, with no loading state, too.
     let round = ["attempt", "restore", "commit", "end loading", "open"];
     assert_eq!(rig.order, [round, round].concat());
     assert_eq!(rig.committed, [Some(P), None]);
@@ -3699,7 +3197,6 @@ fn practice_screen_repeats_and_quits() {
     assert_eq!(record.speed, speed);
     assert!(matches!(first.saved, Some(Ok(_))), "{:?}", first.saved);
     assert!(first.result.as_ref().unwrap().matches_live);
-    // Every tap of the chart is a target, and every one was hit.
     let judged = first
         .live
         .iter()
@@ -3713,14 +3210,12 @@ fn practice_screen_repeats_and_quits() {
     );
     let status = reports[1].record.as_ref().unwrap().status;
     assert_eq!(status.end, replay::EndStatus::EndedMidway);
-    // No result between the rounds; round 2's after the quit.
     let results: Vec<SessionEvent> = events
         .all()
         .into_iter()
         .filter(|e| matches!(e, SessionEvent::Result { .. }))
         .collect();
     assert_eq!(results, [SessionEvent::Result { attempt: 2 }]);
-    // The model came back as it was left: 75 %, its 1× measures.
     let [entered, back] = &rig.practice_entries[..] else {
         panic!("{:?}", rig.seen);
     };
@@ -3728,8 +3223,6 @@ fn practice_screen_repeats_and_quits() {
     assert_eq!(back.measures(), entered.measures());
 }
 
-/// The practice chart's page, its cursor on Start at 1×, Start (rounds
-/// repeat), then `after`, then the window closed.
 fn practice_round(after: &[(i64, Act)]) -> Vec<(i64, Act)> {
     let mut acts = vec![(0, Act::Practice(P))];
     acts.extend(to_start(0));
@@ -3739,16 +3232,9 @@ fn practice_round(after: &[(i64, Act)]) -> Vec<(i64, Act)> {
     acts
 }
 
-/// A retry within a practice session keeps its play state, as the
-/// source's practice stays in its play state across rounds
-/// (`BMSPlayer.java:740-741, 772-773` at `0.8.9`; docs/stage3.md, offset
-/// 1), on each of the flow's retry paths: no play state begins but P's,
-/// and a turntable a round's result paused resumes once, for the next
-/// round.
 #[test]
 fn a_practice_retry_keeps_the_play_state() {
     use game::MenuCommand::Retry;
-    // The retry during a round ends it and plays the next.
     let (rig, _, ran) = run(
         Refusal::Missing,
         practice_round(&[(500, Act::Retry)]),
@@ -3759,7 +3245,6 @@ fn a_practice_retry_keeps_the_play_state() {
     let [(P, reports)] = &rig.loads[..] else {
         panic!("{:?}", rig.seen);
     };
-    // Round 1 retried, round 2 closed with the window.
     let ends: Vec<PlayEnd> = reports.iter().map(|r| r.end).collect();
     assert_eq!(
         ends,
@@ -3768,16 +3253,12 @@ fn a_practice_retry_keeps_the_play_state() {
             PlayEnd::Aborted(AbortCause::Quit)
         ]
     );
-    // P began the one play state; the retry resumed once (the clock ran
-    // on), and the rounds' return on the close resumed once more.
     assert_eq!(
         rig.turntable,
         [Tt::Began(1), Tt::Resumed(3), Tt::Resumed(3)]
     );
     assert_eq!(rig.resumed_after, [1, 2]);
 
-    // The quit during round 2 shows its result; the retry withdrawing that
-    // result's preparation.
     let quit_then_retry = [(14_000, Act::Quit), (1_500, Act::Retry)];
     let (rig, _, ran) = run(Refusal::Missing, practice_round(&quit_then_retry), |r| {
         r.prep_pending = 30_000;
@@ -3786,14 +3267,9 @@ fn a_practice_retry_keeps_the_play_state() {
     assert!(rig.violations.is_empty(), "{:?}", rig.violations);
     assert_eq!(rig.withdrawals, [Some(Retry)], "{:?}", rig.seen);
     assert!(!rig.seen.iter().any(|s| matches!(s, Seen::Shown(_))));
-    // Round 1 ran out into round 2 (rounds repeat), round 2's quit went on
-    // to its result, whose retry played round 3, closed with the window.
     let ends = |rig: &Headless| -> Vec<PlayEnd> { rig.reports().map(|r| r.end).collect() };
     let quit = PlayEnd::Aborted(AbortCause::Quit);
     assert_eq!(ends(&rig), [PlayEnd::Completed, quit, quit]);
-    // P began the one play state; round 2's result paused it once; the
-    // retry resumed it once, before round 3 was prepared (2 plays prepared
-    // of 3); the rounds' return on the close resumed once more.
     assert_eq!(
         rig.turntable,
         [Tt::Began(1), Tt::Paused(3), Tt::Resumed(3), Tt::Resumed(3)]
@@ -3803,7 +3279,6 @@ fn a_practice_retry_keeps_the_play_state() {
         ([2, 3].as_slice(), 3)
     );
 
-    // The retry the shown result serves.
     let (rig, _, ran) = run(Refusal::Missing, practice_round(&quit_then_retry), |_| {});
     ran.unwrap();
     assert!(rig.violations.is_empty(), "{:?}", rig.violations);
@@ -3818,7 +3293,6 @@ fn a_practice_retry_keeps_the_play_state() {
         ]
     );
     assert_eq!(ends(&rig), [PlayEnd::Completed, quit, quit]);
-    // As above, the retry's resume after round 2's result showed.
     assert_eq!(
         rig.turntable,
         [Tt::Began(1), Tt::Paused(3), Tt::Resumed(4), Tt::Resumed(4)]
@@ -3829,9 +3303,6 @@ fn a_practice_retry_keeps_the_play_state() {
     );
 }
 
-/// The quit key in a round's READY state, before its section starts (its
-/// lead-in, already committed), aborts the round and returns to the
-/// practice page with no result and no Closing.
 #[test]
 fn practice_quit_in_ready_returns_to_the_page() {
     use PracticeInput::{Back, Confirm};
@@ -3868,19 +3339,12 @@ fn practice_quit_in_ready_returns_to_the_page() {
         events.count(|e| matches!(e, SessionEvent::Result { .. })),
         0
     );
-    // P begins the play state; the Start and the aborted round keep it,
-    // and the return to the page resumes nothing paused.
     assert_eq!(rig.turntable, [Tt::Began(1), Tt::Resumed(3)]);
 }
 
-/// Every Start loads the chart, at an unchanged speed too: a first entry
-/// at 100 % loads, a second Start loads again, and practicing A then B
-/// at the same speed loads B.
 #[test]
 fn start_always_loads_the_current_chart() {
     use PracticeInput::{Back, Confirm};
-    // Each quit falls while a round plays: it closes the round, its
-    // result shows, and back returns to the page.
     let mut acts = vec![(0, Act::Practice(0))];
     acts.extend(to_start(0));
     acts.extend([
@@ -3913,14 +3377,9 @@ fn start_always_loads_the_current_chart() {
     assert_eq!(rig.speeds, [Speed::NORMAL; 3]);
 }
 
-/// A Start refused for its restore, for a section without targets, and
-/// for the logic step's refusal at the opening each leave the player on
-/// the practice screen with the reason, entered again; a practice in an
-/// autoplay session is refused on the select screen.
 #[test]
 fn practice_refusals_stay_on_the_practice_screen() {
     use PracticeInput::{Back, Confirm, Down, Left, Up};
-    // The restore refused, then measure 1 alone, which has no targets.
     let mut acts = vec![(0, Act::Practice(P))];
     acts.extend(to_start(0));
     acts.push((10, Act::Page(Confirm)));
@@ -3944,15 +3403,12 @@ fn practice_refusals_stay_on_the_practice_screen() {
         "{:?}",
         n[2]
     );
-    // The restore was refused after the load and before any opening; the
-    // section without targets before any load.
     assert_eq!(rig.seen.iter().filter(|s| **s == Seen::Load(P)).count(), 1);
     assert_eq!(rig.starts, 0);
     assert!(rig.refused_opens.is_empty());
     assert_eq!(events.count(|e| matches!(e, SessionEvent::Start { .. })), 0);
     assert_eq!(rig.seen.last(), Some(&Seen::Select));
 
-    // The logic step refuses the 70-minute chart's round at its opening.
     let mut acts = vec![(0, Act::Practice(2))];
     acts.extend(to_start(0));
     acts.extend([
@@ -3975,8 +3431,6 @@ fn practice_refusals_stay_on_the_practice_screen() {
     assert_eq!(rig.seen.last(), Some(&Seen::Select));
 }
 
-/// An autoplay session's practice is refused on the select screen, which
-/// shows why; the chart's practice screen never opens.
 #[cfg(feature = "dev-tools")]
 #[test]
 fn an_autoplay_practice_is_refused_on_selection() {
@@ -3988,10 +3442,6 @@ fn an_autoplay_practice_is_refused_on_selection() {
     assert_eq!(rig.refusals, ["autoplay"]);
 }
 
-/// Every return to the practice screen enters it again with the model it
-/// opened with: after the logic step's refusal at the opening, and after
-/// a round's result (repeat off) is left with Back. The model is never
-/// built again from the chart at the round's speed.
 #[test]
 fn every_return_reenters_the_practice_screen() {
     use PracticeInput::{Confirm, Down, Right};
@@ -3999,11 +3449,9 @@ fn every_return_reenters_the_practice_screen() {
     acts.extend(page(Down, 2));
     acts.extend(page(PracticeInput::Left, 5));
     acts.extend(page(Down, 3));
-    // Repeat off.
     acts.push((10, Act::Page(Right)));
     acts.extend(page(Down, 1));
     acts.push((10, Act::Page(Confirm)));
-    // Round 1 completes and shows its result.
     acts.push((14_000, Act::Back));
     acts.extend([(500, Act::Page(PracticeInput::Back)), (500, Act::Close)]);
     let (rig, events, ran) = run(Refusal::Missing, acts, |_| {});
@@ -4036,13 +3484,11 @@ fn every_return_reenters_the_practice_screen() {
     let [entered, back] = &rig.practice_entries[..] else {
         panic!("{:?}", rig.seen);
     };
-    // The 1× measures the screen opened with, and the values left there.
     assert_eq!(back.measures(), entered.measures());
     assert_eq!(back.measures()[1], TimeUs(2_000 * MS));
     assert_eq!(back.speed(), Speed::from_twentieths(15).unwrap());
     assert!(!back.repeat());
 
-    // After a refusal at the opening too.
     let mut acts = vec![(0, Act::Practice(2))];
     acts.extend(to_start(0));
     acts.extend([
@@ -4059,9 +3505,6 @@ fn every_return_reenters_the_practice_screen() {
     assert!(back.notice().is_some());
 }
 
-/// A speed change whose chart file changed since the practice screen
-/// opened is refused on the screen, with no load and the screen as it was;
-/// opening practice again reads the new file and plays.
 #[test]
 fn a_changed_chart_file_refuses_a_speed_change() {
     use PracticeInput::{Back, Confirm};
@@ -4097,13 +3540,11 @@ fn a_changed_chart_file_refuses_a_speed_change() {
         "{:?}",
         rig.seen
     );
-    // The refused Start loaded nothing; the screen kept its 75 %.
     assert_eq!(rig.speeds, [Speed::NORMAL]);
     assert_eq!(
         rig.practice_entries[1].speed(),
         Speed::from_twentieths(15).unwrap()
     );
-    // Opened again, the new file's measures 3 and 4 are there.
     let reopened = &rig.practice_entries[2];
     assert_eq!(
         reopened.measures().len(),
@@ -4112,10 +3553,6 @@ fn a_changed_chart_file_refuses_a_speed_change() {
     assert_eq!(rig.loads.len(), 1);
 }
 
-/// The screen refuses to prepare the chosen chart's attempt: selection
-/// shows the refusal with its located reason, nothing opened or started,
-/// and selection stays usable: the next chart chosen plays, its attempt
-/// numbered 1.
 #[test]
 fn a_refused_preparation_returns_to_selection_which_stays_usable() {
     let acts = vec![
@@ -4138,7 +3575,6 @@ fn a_refused_preparation_returns_to_selection_which_stays_usable() {
             Seen::Shown(1),
         ]
     );
-    // The refused attempt opened nothing; the next chart's opened once.
     assert_eq!(rig.opens, 1);
     assert_eq!(events.count(|e| matches!(e, SessionEvent::Start { .. })), 1);
     let (1, plays) = rig.loads.last().unwrap() else {
@@ -4151,8 +3587,6 @@ fn a_refused_preparation_returns_to_selection_which_stays_usable() {
     );
 }
 
-/// A practice Start whose attempt the screen refuses returns to the
-/// practice page with the reason as its notice; no round opens.
 #[test]
 fn a_refused_round_preparation_shows_on_the_practice_page() {
     use PracticeInput::{Back, Confirm};
@@ -4178,17 +3612,12 @@ fn a_refused_round_preparation_shows_on_the_practice_page() {
     assert_eq!(rig.seen.last(), Some(&Seen::Select));
 }
 
-/// A practice Start the play screen is not ready for keeps the practice
-/// page with the reason as its notice: no loading state, no load, no
-/// attempt. The page's other controls go on (the speed changed after it is
-/// the one loaded), and the next Start, once ready, loads and plays.
 #[test]
 fn a_start_before_the_screen_is_ready_stays_on_the_practice_page() {
     use PracticeInput::{Confirm, Down, Left, Up};
     let mut acts = vec![(0, Act::Practice(P))];
     acts.extend(to_start(0));
     acts.push((10, Act::Page(Confirm)));
-    // From Start back to the speed row, one step down, then Start again.
     acts.extend(page(Up, 4));
     acts.extend(page(Left, 1));
     acts.extend(page(Down, 4));
@@ -4196,7 +3625,6 @@ fn a_start_before_the_screen_is_ready_stays_on_the_practice_page() {
     let (rig, _events, ran) = run(Refusal::Missing, acts, |rig| rig.unready_starts = 1);
     ran.unwrap();
     assert!(rig.violations.is_empty(), "{:?}", rig.violations);
-    // Both Starts asked, before any load.
     assert_eq!(rig.start_asks, [0, 0]);
     let n = notices(&rig);
     assert!(
@@ -4205,14 +3633,11 @@ fn a_start_before_the_screen_is_ready_stays_on_the_practice_page() {
             .is_some_and(|n| n.contains("skin.json:3: an unknown image")),
         "{n:?}"
     );
-    // Nothing of the refused Start began; the second loaded once, at the
-    // speed changed after the refusal.
     assert_eq!(rig.loading_pages.len(), 1, "{:?}", rig.loading_pages);
     assert_eq!(rig.speeds, [Speed::from_twentieths(19).unwrap()]);
     assert_eq!(rig.attempts.len(), 1, "{:?}", rig.seen);
 }
 
-/// What fails right after an attempt was prepared, before recording opens.
 #[derive(Clone, Copy, Debug)]
 enum AfterAttempt {
     Screen,
@@ -4220,22 +3645,13 @@ enum AfterAttempt {
     Input,
 }
 
-/// How the preparation a thread failed during ended.
 #[derive(Clone, Copy, Debug)]
 enum Ended {
     Ready,
-    /// The failure stopped it.
     Stopped,
-    /// The screen refused the attempt as well.
     Refused,
 }
 
-/// An audio or input thread that fails after the attempt was prepared and
-/// before recording opens ends the run with its cause: nothing opens, no
-/// play starts. So does one that stopped the preparation itself, or that
-/// came with the screen's refusal of the attempt, which then shows
-/// nowhere, on selection or on the practice page. (A screen lost there is
-/// rebuilt by the loading state: `a_screen_lost_after_the_preparation_is_rebuilt`.)
 #[test]
 fn a_failure_after_the_preparation_opens_nothing() {
     use PracticeInput::Confirm;
@@ -4270,8 +3686,6 @@ fn a_failure_after_the_preparation_opens_nothing() {
         assert!(cause_seen, "{after:?}: {ran:?}");
         assert_eq!(rig.attempts.len(), 1, "{after:?}");
         assert_eq!(rig.opens, 0, "{after:?}");
-        // The failure is seen before the commit: what the preparation
-        // readied is discarded and never installed.
         assert_eq!(rig.order, ["attempt", "discard"], "{after:?} {ended:?}");
         assert_eq!(
             events.count(|e| matches!(e, SessionEvent::Start { .. })),
@@ -4281,9 +3695,6 @@ fn a_failure_after_the_preparation_opens_nothing() {
     }
 }
 
-/// A screen lost after the attempt was prepared and before the commit: the
-/// loading state rebuilds it and opens the attempt on the rebuilt screen,
-/// never on the lost one, and with nothing else failed the play runs.
 #[test]
 fn a_screen_lost_after_the_preparation_is_rebuilt() {
     let choose = vec![(0, Act::Choose(0)), (4_000, Act::Close)];
@@ -4299,11 +3710,6 @@ fn a_screen_lost_after_the_preparation_is_rebuilt() {
     assert_eq!(rig.attempts.len(), 1);
 }
 
-/// The first attempt of a chart's load opens out of its loading state
-/// only once the loading minimum, the play skin's declared `loadend`, has
-/// passed, counted from the loading state's first presented frame: at the play choice, and at a practice
-/// Start, whose following round opens with no loading state of its own;
-/// each round's attempt carries its play's number.
 #[test]
 fn the_first_attempt_of_a_load_waits_the_loading_minimum() {
     let choose = vec![(0, Act::Choose(0)), (4_000, Act::Close)];
@@ -4322,7 +3728,6 @@ fn the_first_attempt_of_a_load_waits_the_loading_minimum() {
     let mut acts = vec![(0, Act::Practice(P))];
     acts.extend(to_start(5));
     acts.push((10, Act::Page(PracticeInput::Confirm)));
-    // Round 1 runs about 11 s at 75 %: the quit falls inside round 2.
     acts.push((15_000, Act::Quit));
     acts.push((1_500, Act::Back));
     acts.push((500, Act::Page(PracticeInput::Back)));
@@ -4337,16 +3742,13 @@ fn the_first_attempt_of_a_load_waits_the_loading_minimum() {
         rig.opened_at[0] - entered >= LOADEND,
         "{:?} from {entered}",
         rig.opened_at
-    ); // The first round, prepared before its play began, and the second,
-    // prepared after, each carry their play's number.
+    );
     assert_eq!(
         rig.attempts.iter().map(|a| a.number).collect::<Vec<_>>(),
         [1, 2]
     );
 }
 
-/// A chart refused before any play while the audio output has failed ends
-/// the run with the output's failure: selection shows no refusal.
 #[test]
 fn a_refused_chart_never_hides_a_failed_output() {
     let acts = vec![(0, Act::Choose(2)), (4_000, Act::Close)];
@@ -4356,14 +3758,9 @@ fn a_refused_chart_never_hides_a_failed_output() {
     assert_eq!(rig.opens, 0);
 }
 
-/// The play preset is refreshed before the first round too: the preset
-/// file edited while the practice page waits, its gauges reordered and one
-/// added, is the one the first round's attempt is prepared with and played
-/// under, and the initial value set on the page stays with its gauge.
 #[test]
 fn the_first_round_prepares_with_the_preset_edited_on_the_practice_page() {
     let mut acts = gauge_set_below_start();
-    // Start, back from the round's result to the page, and Start again.
     acts.extend([
         (500, Act::Page(PracticeInput::Confirm)),
         (3_000, Act::Quit),
@@ -4375,7 +3772,6 @@ fn the_first_round_prepares_with_the_preset_edited_on_the_practice_page() {
     let edited = reordered();
     let file = game::preset_to_toml(&edited);
     let (rig, _app, _dir, ran) = run_mine(Refusal::Missing, acts, |r, dir| {
-        // While the page waits, before Start.
         edit(r, CLOCK_START + 300 * MS, &mine_path(dir), file);
     });
     ran.unwrap();
@@ -4393,14 +3789,11 @@ fn the_first_round_prepares_with_the_preset_edited_on_the_practice_page() {
         .map(|g| if g.id == displayed.id { set } else { g.start })
         .collect();
     assert_eq!(section.initial_gauges, expected);
-    // A round's notes end at its section's end, at 1×.
     assert_eq!(first.last_note_end, section.end);
     let Some((P, rounds)) = rig.loads.first() else {
         panic!("{:?}", rig.seen);
     };
     assert_eq!(rounds[0].preset, mine(edited.clone()));
-    // Back on the page, it shows the gauge set where the edit moved it,
-    // with its value, and the next Start plays just that.
     let page = &rig.practice_entries[1];
     let at = edited.gauges.iter().position(|g| g.id == displayed.id);
     assert_eq!(Some(page.gauge()), at);
@@ -4412,8 +3805,6 @@ fn the_first_round_prepares_with_the_preset_edited_on_the_practice_page() {
     assert_eq!(again.initial_gauges, expected);
 }
 
-/// The tapestry preset's gauges reversed, with a copy of its first added
-/// at the end under another name and start.
 fn reordered() -> rules::RulePreset {
     let mut p = flat_normal();
     let mut extra = p.gauges[0].clone();
@@ -4425,20 +3816,12 @@ fn reordered() -> rules::RulePreset {
     p
 }
 
-/// When the preset file is rewritten during [`practice_with_edits`].
 #[derive(Clone, Copy, Debug)]
 enum EditAt {
-    /// As the screen preparation numbered so (from 0) begins, before
-    /// that play's preset refresh.
     Round(usize),
-    /// As the practice page is entered for the time numbered so (from 0).
     Page(usize),
 }
 
-/// The practice page's first gauge, normal, set to 15 %, 5 % below its
-/// start, then Start, then `after`; the preset file is rewritten with each
-/// preset of `edits` at its time, and the practice chart with `chart`
-/// first when there is one.
 fn practice_with_edits(
     chart: Option<&str>,
     after: Vec<(i64, Act)>,
@@ -4465,7 +3848,6 @@ fn practice_with_edits(
     rig
 }
 
-/// The section's initial gauges of each attempt.
 fn initial_gauges(rig: &Headless) -> Vec<Vec<rules::GaugeValue>> {
     rig.attempts
         .iter()
@@ -4480,15 +3862,12 @@ fn pct(n: i64) -> rules::GaugeValue {
     rules::GaugeValue(n * rules::GaugeValue::PERCENT)
 }
 
-/// The tapestry preset whose normal gauge accepts nothing below its start.
 fn narrowed() -> rules::RulePreset {
     let mut p = rules::tapestry();
     p.gauges[0].min = p.gauges[0].start;
     p
 }
 
-/// `preset` with a BAD window of ±3,000 s: within the edge cap at every
-/// fixed rank, past it at `#DEFEXRANK 200`.
 fn widened(mut preset: rules::RulePreset) -> rules::RulePreset {
     let bad = rules::Window::symmetric(3_000_000_000);
     preset.tables.keys.windows.bad = bad;
@@ -4498,14 +3877,12 @@ fn widened(mut preset: rules::RulePreset) -> rules::RulePreset {
     preset
 }
 
-/// The practice chart at `#DEFEXRANK 200`.
 fn defexrank_200() -> String {
     PRACTICE.replacen('\n', "\n#DEFEXRANK 200\n", 1)
 }
 
 const REFUSED_15: &str = "the gauge normal no longer accepts 15%; it starts at 20%";
 
-/// Start again, play into the round, leave its result and the page.
 fn start_again() -> Vec<(i64, Act)> {
     vec![
         (500, Act::Page(PracticeInput::Confirm)),
@@ -4516,9 +3893,6 @@ fn start_again() -> Vec<(i64, Act)> {
     ]
 }
 
-/// A Start's first round whose refreshed preset no longer accepts the
-/// value set does not open: its number goes back, the page shows the
-/// start with the reset's values, and the next Start plays what it shows.
 #[test]
 fn a_reset_stops_the_first_round() {
     let rig = practice_with_edits(None, start_again(), vec![(EditAt::Round(0), narrowed())]);
@@ -4526,23 +3900,16 @@ fn a_reset_stops_the_first_round() {
     assert_eq!(notices(&rig)[1].as_deref(), Some(REFUSED_15));
     let page = &rig.practice_entries[1];
     assert_eq!((page.gauge_name(), page.value()), (Some("normal"), pct(20)));
-    // The first Start's attempt was prepared at load-ready, before the
-    // edit reached its play, and never opened; the next Start's plays the
-    // reset value.
     assert_eq!(
         initial_gauges(&rig),
         [[pct(15), pct(100)], [pct(20), pct(100)]]
     );
-    // The stopped round's number went back: both are the first.
     assert_eq!(
         rig.attempts.iter().map(|a| a.number).collect::<Vec<_>>(),
         [1, 1]
     );
 }
 
-/// A repeated round whose refreshed preset no longer accepts the value set
-/// does not open: the rounds end with the reset on the page, which shows
-/// the start the next round plays.
 #[test]
 fn a_reset_stops_the_repeat() {
     let after = vec![(20_000, Act::Page(PracticeInput::Back)), (500, Act::Close)];
@@ -4554,10 +3921,6 @@ fn a_reset_stops_the_repeat() {
     assert_eq!((page.gauge_name(), page.value()), (Some("normal"), pct(20)));
 }
 
-/// A retry whose refreshed preset lost the gauge set does not open: the
-/// rounds end with the reset on the page, which shows the gauge at its
-/// place, at its start. The gauge's start moved off the 1 % steps first,
-/// keeping the value set, which no step back could have reached.
 #[test]
 fn a_reset_stops_the_retry() {
     let mut odd = rules::tapestry();
@@ -4586,9 +3949,6 @@ fn a_reset_stops_the_retry() {
     );
 }
 
-/// An edit that resets nothing the player set, reordering the gauges and
-/// adding one, does not stop the repeat: the next round plays the value
-/// set under its gauge, and the page shows it there, with no notice.
 #[test]
 fn a_sync_only_edit_keeps_the_repeat() {
     let after = vec![
@@ -4610,9 +3970,6 @@ fn a_sync_only_edit_keeps_the_repeat() {
     assert_eq!(notices(&rig)[1], None);
 }
 
-/// A value reset to its start stays reset when the rule is restored
-/// before the next Start's round: that round plays the start, and the
-/// page shows it, not the value the page held before the reset.
 #[test]
 fn a_reset_survives_the_rule_restored() {
     let edits = vec![
@@ -4621,9 +3978,6 @@ fn a_reset_survives_the_rule_restored() {
     ];
     let rig = practice_with_edits(None, start_again(), edits);
     assert_eq!(rig.opens, 1);
-    // The refused Start prepared the value set; the next Start prepared
-    // the reset value, and again, still reset, once the restored rule
-    // moved its key before its play began.
     assert_eq!(
         initial_gauges(&rig),
         [
@@ -4637,8 +3991,6 @@ fn a_reset_survives_the_rule_restored() {
     assert_eq!(notices(&rig)[2], None);
 }
 
-/// A preset the chart's section refuses, repaired while the page waits,
-/// is the one the next Start checks and plays.
 #[test]
 fn a_preset_repaired_on_the_page_plays_at_the_next_start() {
     let edits = vec![
@@ -4653,8 +4005,6 @@ fn a_preset_repaired_on_the_page_plays_at_the_next_start() {
         "{n:?}"
     );
     assert_eq!(rig.opens, 1);
-    // The refused Start's attempt was prepared before its play found the
-    // section refused; the repaired preset's Start plays the same values.
     assert_eq!(
         initial_gauges(&rig),
         [[pct(15), pct(100)], [pct(15), pct(100)]]
@@ -4662,8 +4012,6 @@ fn a_preset_repaired_on_the_page_plays_at_the_next_start() {
     assert_eq!(n[2], None);
 }
 
-/// A reset and a section refusal of the same edit are both stated, and the
-/// page shows the reset value.
 #[test]
 fn a_reset_with_a_section_refusal_states_both() {
     let edits = vec![(EditAt::Round(0), widened(narrowed()))];
@@ -4681,8 +4029,6 @@ fn a_reset_with_a_section_refusal_states_both() {
     assert_eq!((page.gauge_name(), page.value()), (Some("normal"), pct(20)));
 }
 
-/// A set gauge moved by one edit and lost in a later round's: the reset
-/// names the gauge now at its place, and the page shows that one.
 #[test]
 fn a_gauge_moved_then_lost_gives_way_to_the_one_named() {
     let moved = reordered();
@@ -4711,9 +4057,6 @@ fn a_gauge_moved_then_lost_gives_way_to_the_one_named() {
     );
 }
 
-/// A gauge removed, added back and then shown in place of the set gauge
-/// removed in a later round: the page shows the gauge the reset names,
-/// not one an older loss mapped it to.
 #[test]
 fn a_gauge_back_in_the_preset_ends_the_replacement() {
     let all = reordered();
@@ -4756,8 +4099,6 @@ fn act() -> impl Strategy<Value = Act> {
     ]
 }
 
-/// One action, or a practice: P on a chart (the practice chart among
-/// them), Start at 100 %, the quit key some time in, and Back on the page.
 fn step() -> impl Strategy<Value = Vec<(i64, Act)>> {
     let practice =
         (0..3_000_i64, 0..=P, 0..4_000_i64, 0..3_000_i64).prop_map(|(after, chart, quit, back)| {
@@ -4788,15 +4129,6 @@ fn refusal() -> impl Strategy<Value = Refusal> {
 proptest! {
     #![proptest_config(ProptestConfig { cases: 64, ..ProptestConfig::default() })]
 
-    /// Random selections, retries, quits, backs, preset switches and
-    /// steps, closes
-    /// and practices (P, Start, the quit key, Back) at random times, over
-    /// two built charts, one refused chart and the practice chart: the run
-    /// ends cleanly; every play that finalized anything has
-    /// a saved record that re-evaluates equal to live; attempts count from
-    /// 1 per chart; every play is reserved at its READY state's start, before
-    /// any wait and with nothing allocated after its handoff; and every
-    /// entry into selection is signaled.
     #[test]
     fn any_command_sequence_ends_cleanly(
         refusal in refusal(),
@@ -4813,8 +4145,6 @@ proptest! {
         prop_assert!(ran.is_ok(), "{:?}", ran);
         prop_assert!(rig.quitting);
         prop_assert!(rig.violations.is_empty(), "{:?}", rig.violations);
-        // A chart's plays count from 1; a practice's Starts go on counting
-        // the plays of its one load.
         for ((chart, plays), &practiced) in rig.loads.iter().zip(&rig.practiced) {
             let from = if practiced {
                 plays.first().map_or(1, |p| p.attempt)
@@ -4824,9 +4154,6 @@ proptest! {
             let expected: Vec<u32> = (from..).take(plays.len()).collect();
             prop_assert_eq!(attempts(plays), expected, "chart {}", chart);
         }
-        // Every play handed over was closed and reported, and each that
-        // finalized a watermark has a record, saved, that re-evaluates to
-        // its live stream.
         prop_assert_eq!(rig.starts, rig.reports().count());
         prop_assert_eq!(rig.finalized.len(), rig.starts);
         for (r, &finalized) in rig.reports().zip(&rig.finalized) {
@@ -4841,23 +4168,17 @@ proptest! {
             prop_assert_eq!(record.status.end == replay::EndStatus::PlayedToEnd,
                 r.end == PlayEnd::Completed);
         }
-        // Only the chart refused at the opening opens recording unplayed,
-        // and only admitted plays report a start.
         let at_opening = matches!(refusal, Refusal::Silent | Refusal::TooLong);
         prop_assert!(rig.refused_opens.iter().all(|&c| c == 2 && at_opening));
         prop_assert_eq!(events.count(|e| matches!(e, SessionEvent::Start { .. })), rig.starts);
         prop_assert_eq!(events.count(|e| *e == SessionEvent::Select), rig.entries);
         let shown = rig.seen.iter().filter(|s| matches!(s, Seen::Shown(_))).count();
         prop_assert_eq!(events.count(|e| matches!(e, SessionEvent::Result { .. })), shown);
-        // One entry at the start, and one for each chart chosen that
-        // was refused or left; the run ends in selection or in a chart.
         let returned = rig.chooses - usize::from(!rig.in_selection);
         prop_assert_eq!(rig.entries, 1 + returned);
     }
 }
 
-/// The input side as the adjustments' driver needs it: the rig's own, so a
-/// fence is answered at once.
 struct Pump<'a>(&'a mut SourceSet, TimeUs);
 
 impl game::InputPump for Pump<'_> {
@@ -4878,11 +4199,6 @@ impl game::InputPump for Pump<'_> {
     }
 }
 
-/// A long load: the chart's tempo, 150 BPM changing to 300 at 50 ms, is
-/// attached at the load's start with the head frozen at the opening, so
-/// Floating solves at the initial tempo however long the load runs: G 300
-/// and SUDDEN+ 200 give 144000 · 0.8 / (150 · 300) = 2.56 (design.md "Play
-/// Adjustments", tempo).
 #[test]
 fn a_long_load_solves_at_the_initial_tempo() {
     let acts = vec![(0, Act::Choose(0)), (30_000, Act::Close)];
@@ -4906,14 +4222,6 @@ fn a_long_load_solves_at_the_initial_tempo() {
     assert_eq!(rig.solved, [Some(game::Ratio::new(64, 25).unwrap())]);
 }
 
-// The chosen chart's load on its jobs (design.md "Play Lifecycle", who
-// loads): its read on a scoped thread of its own, the failures that end
-// the run, and a quit or a close while a job runs. Threads meet at
-// channels said from inside the probed ingest and the flow's asks; a
-// watchdog only fails a wait that never ends.
-
-/// A run whose charts are read through a [`Probe`], on a coordinator of
-/// its own the test looks at.
 struct ProbedRun {
     rig: Headless,
     events: Events,
@@ -4925,7 +4233,6 @@ struct ProbedRun {
 }
 
 impl ProbedRun {
-    /// The failure the run ended with.
     fn failure(&self) -> &LoadFailure {
         match &self.ran {
             Err(LiveError::Load(f)) => f,
@@ -4933,8 +4240,6 @@ impl ProbedRun {
         }
     }
 
-    /// The shelf came back to the app and the load's permits to the
-    /// coordinator; nothing was refused or noticed.
     fn assert_returned(&self) {
         assert!(self.rig.violations.is_empty(), "{:?}", self.rig.violations);
         assert!(self.app.shelf().is_ok(), "{:?}", self.app.shelf());
@@ -4948,17 +4253,12 @@ impl ProbedRun {
     }
 }
 
-/// The thread every chosen chart is read on.
 const READ_THREAD: &str = "load-read";
 
-/// The signal a gated read's clock stops at ([`Headless::freeze_on`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Freeze {
-    /// The decision screen seen waiting for the read.
     Waiting,
-    /// The run seen ending.
     Ending,
-    /// The stamped Back press taken.
     Taken,
 }
 
@@ -4997,13 +4297,10 @@ fn run_probed(
     }
 }
 
-/// Each call of the probed ingest ran on the read's thread, holding one
-/// foreground permit.
 fn read_on_jobs(n: usize) -> Vec<(Option<String>, usize)> {
     vec![(Some(READ_THREAD.to_owned()), 1); n]
 }
 
-/// The practice chart's page, Start at 1×, then the window closed.
 fn practice_start() -> Vec<(i64, Act)> {
     let mut acts = vec![(0, Act::Practice(P))];
     acts.extend(to_start(0));
@@ -5011,9 +4308,6 @@ fn practice_start() -> Vec<(i64, Act)> {
     acts
 }
 
-/// A chart chosen to play or to practice whose read's thread cannot
-/// start ends the run with that cause, never as a refusal: nothing was
-/// read, the shelf is back and no permit is held.
 #[test]
 fn an_ingest_thread_that_cannot_start_ends_the_run() {
     for pick in [Act::Choose(0), Act::Practice(P)] {
@@ -5040,7 +4334,6 @@ fn an_ingest_thread_that_cannot_start_ends_the_run() {
     }
 }
 
-/// A panic in the read ends the run with its message.
 #[test]
 fn an_ingest_panic_ends_the_run() {
     let acts = vec![(0, Act::Choose(0)), (4_000, Act::Close)];
@@ -5066,8 +4359,6 @@ fn an_ingest_panic_ends_the_run() {
     assert_eq!(run.rig.seen, [Seen::Select]);
 }
 
-/// A chart its read refuses on the read's thread returns to selection with
-/// the reason, the shelf back, where the next chart plays.
 #[test]
 fn a_chart_refused_by_its_read_job_returns_to_selection() {
     let acts = vec![
@@ -5100,9 +4391,6 @@ fn a_chart_refused_by_its_read_job_returns_to_selection() {
     assert_eq!(run.coord.held(Class::Foreground), 0);
 }
 
-/// A quit, or a close, while the read waits for its foreground permit
-/// (every one held elsewhere) ends it before it reads: the quit returns to
-/// selection, where the next chart plays; the close ends the run.
 #[test]
 fn a_quit_while_the_ingest_waits_for_a_permit_leaves() {
     for what in [InLoad::Quit, InLoad::Close] {
@@ -5115,8 +4403,6 @@ fn a_quit_while_the_ingest_waits_for_a_permit_leaves() {
         } else {
             vec![(0, Act::Choose(0)), (4_000, Act::Close)]
         };
-        // Gives the permits back if the flow never leaves the wait, which
-        // then fails below instead of hanging.
         let (done, finished) = mpsc::channel::<()>();
         let timed_out = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let mut guard = None;
@@ -5147,13 +4433,11 @@ fn a_quit_while_the_ingest_waits_for_a_permit_leaves() {
         let _ = done.send(());
         guard.unwrap().join().unwrap();
         assert!(!timed_out.load(Ordering::SeqCst), "{what:?}: the wait hung");
-        // A close ends the run with the permits still held here.
         run.rig.leases.lock().unwrap().clear();
         run.ran.as_ref().unwrap();
         run.assert_returned();
         assert_eq!(run.rig.asks_after_stop.get(), 0, "{what:?}");
         if what == InLoad::Quit {
-            // Only chart 1 was read.
             assert_eq!(run.probe.calls(), read_on_jobs(1));
             assert_eq!(
                 run.rig.seen,
@@ -5166,9 +4450,6 @@ fn a_quit_while_the_ingest_waits_for_a_permit_leaves() {
     }
 }
 
-/// The run with call `at` of the ingest gated, and `what` (the quit key or
-/// a close) pressed once that call started; the stop opens the gate from
-/// another thread. With `panics`, the call panics once the gate opens.
 fn run_stopped_read(acts: Vec<(i64, Act)>, at: usize, panics: bool, what: InLoad) -> ProbedRun {
     let (started_tx, started) = mpsc::channel();
     let (open_tx, open) = mpsc::channel();
@@ -5195,10 +4476,6 @@ fn run_stopped_read(acts: Vec<(i64, Act)>, at: usize, panics: bool, what: InLoad
     run
 }
 
-/// The quit key while the read runs: the flow stops it once and settles,
-/// asking nothing more, until the read's thread ends, which is before the
-/// flow leaves the chart; the read it made is dropped (no load) and
-/// selection, where the next chart plays, follows.
 #[test]
 fn a_quit_during_the_ingest_settles_its_thread_then_leaves() {
     let acts = vec![
@@ -5210,18 +4487,15 @@ fn a_quit_during_the_ingest_settles_its_thread_then_leaves() {
     run.ran.as_ref().unwrap();
     run.assert_returned();
     assert_eq!(run.rig.asks_after_stop.get(), 0, "settling asks nothing");
-    // The read had returned by the next entry into selection.
     assert_eq!(run.rig.ended_at_selection[..2], [0, 1]);
     assert_eq!(run.probe.calls(), read_on_jobs(2));
     assert_eq!(
         run.rig.seen,
         [Seen::Select, Seen::Select, Seen::Load(1), Seen::Shown(1)]
     );
-    // Only chart 1's read was used.
     assert_eq!(run.events.count(|e| *e == SessionEvent::Load), 1);
 }
 
-/// A panic in the read after the quit still ends the run.
 #[test]
 fn a_panic_after_a_quit_during_the_ingest_still_ends_the_run() {
     let acts = vec![(0, Act::Choose(0)), (4_000, Act::Close)];
@@ -5240,8 +4514,6 @@ fn a_panic_after_a_quit_during_the_ingest_still_ends_the_run() {
     assert_eq!(run.rig.seen, [Seen::Select]);
 }
 
-/// The window closing while the read runs: settled as at a quit, then the
-/// run ends, the read's thread over.
 #[test]
 fn closing_during_the_ingest_ends_the_run() {
     let acts = vec![(0, Act::Choose(0)), (4_000, Act::Close)];
@@ -5256,8 +4528,6 @@ fn closing_during_the_ingest_ends_the_run() {
     assert_eq!(run.events.count(|e| *e == SessionEvent::Load), 0);
 }
 
-/// Each failure a load's job can end with: a bank or measurement thread
-/// that cannot start, or one that panicked.
 fn load_failures() -> Vec<LoadFailure> {
     let mut all = Vec::new();
     for job in [JobKind::Bank, JobKind::Measure] {
@@ -5273,8 +4543,6 @@ fn load_failures() -> Vec<LoadFailure> {
     all
 }
 
-/// A chosen chart's load that fails ends the run with the failure, never
-/// as a refusal: nothing opens, the shelf is back.
 #[test]
 fn a_failed_load_ends_the_run() {
     for failure in load_failures() {
@@ -5295,8 +4563,6 @@ fn a_failed_load_ends_the_run() {
     }
 }
 
-/// A practice Start's load that fails ends the run with the failure, never
-/// as a notice on the page.
 #[test]
 fn a_failed_practice_load_ends_the_run_without_a_notice() {
     for failure in load_failures() {
@@ -5319,9 +4585,6 @@ fn a_failed_practice_load_ends_the_run_without_a_notice() {
     }
 }
 
-/// Two practice Starts at the speed the chart was read at read nothing
-/// again: the chart is read once, at the choice, and a file changed
-/// between them is not refused there.
 #[test]
 fn a_practice_start_at_the_same_speed_reads_the_chart_once() {
     use PracticeInput::{Back, Confirm};
@@ -5360,8 +4623,6 @@ fn a_practice_start_at_the_same_speed_reads_the_chart_once() {
     assert!(!first.is_empty() && !second.is_empty());
 }
 
-/// A practice Start at another speed reads the chart again once, on the
-/// read's thread, and plays at that speed.
 #[test]
 fn a_practice_start_at_another_speed_reads_once_through_a_job() {
     let mut acts = vec![(0, Act::Practice(P))];
@@ -5380,8 +4641,6 @@ fn a_practice_start_at_another_speed_reads_once_through_a_job() {
     assert_eq!(run.rig.speeds, [Speed::from_twentieths(15).unwrap()]);
 }
 
-/// A speed change whose chart file changed since it was read is refused on
-/// the page, read once more and loaded never; the page stays.
 #[test]
 fn a_changed_chart_refuses_a_speed_change_on_the_page() {
     let mut acts = vec![(0, Act::Practice(P))];
@@ -5424,8 +4683,6 @@ fn a_changed_chart_refuses_a_speed_change_on_the_page() {
     assert_eq!(run.rig.seen.last(), Some(&Seen::Select));
 }
 
-/// The quit key while a practice Start reads the chart again returns to
-/// the page, which stays usable; nothing was loaded.
 #[test]
 fn a_quit_during_a_practice_reread_returns_to_the_page() {
     let mut acts = vec![(0, Act::Practice(P))];
@@ -5452,7 +4709,6 @@ fn a_quit_during_a_practice_reread_returns_to_the_page() {
     );
 }
 
-/// A panic in a practice Start's read ends the run, never as a notice.
 #[test]
 fn an_ingest_panic_at_a_practice_start_ends_the_run() {
     let mut acts = vec![(0, Act::Practice(P))];
@@ -5480,8 +4736,6 @@ fn an_ingest_panic_at_a_practice_start_ends_the_run() {
     assert!(run.rig.speeds.is_empty());
 }
 
-/// A thread failure, `fail`, 500 ms into each 1 s load, then the first
-/// load cancelled (`cancel`) or chart 2's bank refused.
 fn failed_during_the_load(acts: Vec<(i64, Act)>, fail: InLoad, cancel: bool) -> ProbedRun {
     let refusal = if cancel {
         Refusal::Missing
@@ -5503,8 +4757,6 @@ fn failed_during_the_load(acts: Vec<(i64, Act)>, fail: InLoad, cancel: bool) -> 
     )
 }
 
-/// Chart 2 chosen to play, or Start on its practice page: its bank is
-/// refused.
 fn refused_bank_entries() -> [(bool, Vec<(i64, Act)>); 2] {
     let mut practice = vec![(0, Act::Practice(2))];
     practice.extend(to_start(0));
@@ -5515,9 +4767,6 @@ fn refused_bank_entries() -> [(bool, Vec<(i64, Act)>); 2] {
     ]
 }
 
-/// The input thread failing during a load the bank then refuses ends the
-/// run with the failure: the refusal shows neither on selection nor on the
-/// practice page.
 #[test]
 fn an_input_failure_during_the_load_beats_its_refusal() {
     for (practice, acts) in refused_bank_entries() {
@@ -5536,8 +4785,6 @@ fn an_input_failure_during_the_load_beats_its_refusal() {
     }
 }
 
-/// The audio output failing during a load the bank then refuses ends the
-/// run with the failure, looked at where the refusal would show.
 #[test]
 fn an_audio_failure_during_the_load_beats_its_refusal() {
     for (practice, acts) in refused_bank_entries() {
@@ -5559,8 +4806,6 @@ fn an_audio_failure_during_the_load_beats_its_refusal() {
     }
 }
 
-/// The input thread failing during a load that is then cancelled ends the
-/// run at the cancel, before selection or the page is entered again.
 #[test]
 fn an_input_failure_during_the_load_beats_its_cancel() {
     let choose = vec![(0, Act::Choose(0)), (4_000, Act::Close)];
@@ -5582,13 +4827,8 @@ fn an_input_failure_during_the_load_beats_its_cancel() {
     }
 }
 
-/// The audio output failing during a load that is then cancelled is not
-/// looked at by the cancel, which looks at the input thread only: the flow
-/// returns to selection or the page, and the failure ends the run at the
-/// next look at both threads, before the next play's recording opens.
 #[test]
 fn an_audio_failure_during_a_cancelled_load_ends_the_run_at_the_next_look() {
-    // The second choice, or Start, after the 1 s load.
     let choose = vec![
         (0, Act::Choose(0)),
         (1_500, Act::Choose(1)),
@@ -5628,8 +4868,6 @@ fn an_audio_failure_during_a_cancelled_load_ends_the_run_at_the_next_look() {
     }
 }
 
-/// The practice page polls its jobs on every pass with no input: one poll
-/// before each idle wait, and one at the pass that takes Back.
 #[test]
 fn the_page_polls_its_jobs_on_every_pass_with_no_input() {
     let acts = vec![
@@ -5648,8 +4886,6 @@ fn the_page_polls_its_jobs_on_every_pass_with_no_input() {
     );
 }
 
-/// A refused page read returns to selection with the refusal, and the
-/// page never opens.
 #[test]
 fn a_refused_page_read_returns_to_selection() {
     let acts = vec![(0, Act::Practice(P)), (500, Act::Close)];
@@ -5660,8 +4896,6 @@ fn a_refused_page_read_returns_to_selection() {
     assert!(rig.page_polls.is_empty());
 }
 
-/// A page job's failure the run ends with, found by a pass of the page
-/// with no input, ends the run with it.
 #[test]
 fn a_page_job_failure_ends_the_run_at_its_pass() {
     let acts = vec![(0, Act::Practice(P)), (5_000, Act::Close)];
@@ -5670,20 +4904,15 @@ fn a_page_job_failure_ends_the_run_at_its_pass() {
     assert_eq!(rig.page_polls.len(), 3);
 }
 
-/// The decision screen on, as the player's built-in presentation: 1.5 s.
 fn decided(rig: &mut Headless) {
     rig.shown = Some(DecisionShown::BuiltIn);
 }
 
-/// The decision screen on, its read's looks moving no time: the read's
-/// worker is real, so a test that holds a refusal to the deadline does not
-/// let a slow worker carry the clock to its scripted close.
 fn decided_read_in_time(rig: &mut Headless) {
     decided(rig);
     rig.read_step_ms = 0;
 }
 
-/// The choice's clock time on the decision screen of chart `i`.
 fn chosen_at(rig: &Headless, i: usize) -> i64 {
     let [(c, at)] = rig.decisions[..] else {
         panic!("{:?}", rig.decisions);
@@ -5692,9 +4921,6 @@ fn chosen_at(rig: &Headless, i: usize) -> i64 {
     at
 }
 
-/// E2: a load done during the decision screen opens only after its
-/// deadline: one step at the deadline, the loading state shown from it,
-/// the opening after it.
 #[test]
 fn a_load_done_in_decision_opens_after_the_deadline() {
     let acts = vec![(0, Act::Choose(0)), (6_000, Act::Close)];
@@ -5718,14 +4944,11 @@ fn a_load_done_in_decision_opens_after_the_deadline() {
     assert_eq!(rig.closed_epochs, 0, "a play's epoch ends at its step");
 }
 
-/// E1: the deadline met while the play's load still runs: the step runs
-/// inside the load's wait, once, and the load goes on to its end and opens.
 #[test]
 fn the_deadline_inside_a_load_wait_begins_loading_and_keeps_the_job() {
     let acts = vec![(0, Act::Choose(0)), (8_000, Act::Close)];
     let (rig, _events, ran) = run(Refusal::Missing, acts, |rig| {
         decided(rig);
-        // The read's looks move no time (no virtual time from poll counts).
         rig.read_step_ms = 0;
         rig.served_load_ms = Some(3_000);
     });
@@ -5748,9 +4971,6 @@ fn the_deadline_inside_a_load_wait_begins_loading_and_keeps_the_job() {
     assert!(rig.opened_at[0] >= choice + 3_000 * MS);
 }
 
-/// E3: a refusal met during the decision screen (the chart's read, its
-/// bank, the preset shelf) is held to the deadline, then selection shows
-/// it; no loading state, no step.
 #[test]
 fn a_refusal_in_decision_waits_for_the_deadline() {
     for (refusal, chart) in [
@@ -5783,9 +5003,6 @@ fn a_refusal_in_decision_waits_for_the_deadline() {
     }
 }
 
-/// E3, with the read held across 80 of its looks, as a slow worker would
-/// be: the clock stays at the choice while it waits, and the bank's refusal
-/// is still held to the deadline, before the scripted close.
 #[test]
 fn a_refusal_in_decision_waits_for_the_deadline_after_a_slow_read() {
     let acts = vec![(0, Act::Choose(2)), (6_000, Act::Close)];
@@ -5817,16 +5034,11 @@ fn a_refusal_in_decision_waits_for_the_deadline_after_a_slow_read() {
     assert_eq!(rig.closed_epochs, 1);
 }
 
-/// E3b: the bank's refusal in hand with the deadline due at the same look:
-/// selection at once, with no step, no loading state and no attempt
-/// prepared. The positive control, the same refusal before the deadline,
-/// is E3's: held.
 #[test]
 fn a_refusal_at_the_deadline_returns_without_loading() {
     let acts = vec![(0, Act::Choose(2)), (6_000, Act::Close)];
     let (rig, _events, ran) = run(Refusal::Bank, acts, |rig| {
         decided(rig);
-        // The read's looks move no time (no virtual time from poll counts).
         rig.read_step_ms = 0;
         rig.refuse_load_at_deadline = true;
     });
@@ -5840,14 +5052,11 @@ fn a_refusal_at_the_deadline_returns_without_loading() {
     assert!(rig.attempts.is_empty(), "an attempt prepared");
 }
 
-/// E4: a refusal after the deadline's step (the loading state entered,
-/// the load still running) returns at once, not held.
 #[test]
 fn a_refusal_after_the_deadline_returns_at_once() {
     let acts = vec![(0, Act::Choose(2)), (8_000, Act::Close)];
     let (rig, _events, ran) = run(Refusal::Bank, acts, |rig| {
         decided(rig);
-        // The read's looks move no time (no virtual time from poll counts).
         rig.read_step_ms = 0;
         rig.served_load_ms = Some(2_500);
     });
@@ -5874,14 +5083,11 @@ fn a_refusal_after_the_deadline_returns_at_once() {
     );
 }
 
-/// E6: a close during the decision screen ends the run: no step, no
-/// loading state.
 #[test]
 fn a_close_in_decision_ends_the_run() {
     let acts = vec![(0, Act::Choose(0)), (700, Act::Close)];
     let (rig, _events, ran) = run(Refusal::Missing, acts, |rig| {
         decided(rig);
-        // The read's looks move no time (no virtual time from poll counts).
         rig.read_step_ms = 0;
         rig.served_load_ms = Some(3_000);
     });
@@ -5891,14 +5097,11 @@ fn a_close_in_decision_ends_the_run() {
     assert!(rig.opened_at.is_empty());
 }
 
-/// E7: the input thread's failure during the decision screen ends the run
-/// with it, before the deadline's step.
 #[test]
 fn a_thread_failure_inside_a_decision_load_wait_ends_the_run() {
     let acts = vec![(0, Act::Choose(0)), (6_000, Act::Close)];
     let (rig, _events, ran) = run(Refusal::Missing, acts, |rig| {
         decided(rig);
-        // The read's looks move no time (no virtual time from poll counts).
         rig.read_step_ms = 0;
         rig.served_load_ms = Some(3_000);
         rig.input_fails_at = CLOCK_START + 700 * MS;
@@ -5907,8 +5110,6 @@ fn a_thread_failure_inside_a_decision_load_wait_ends_the_run() {
     assert!(rig.deadline_steps.is_empty(), "stepped");
 }
 
-/// Autoplay's P is refused on the select screen, before any decision
-/// screen.
 #[cfg(feature = "dev-tools")]
 #[test]
 fn an_autoplay_practice_is_refused_before_the_decision_screen() {
@@ -5922,14 +5123,9 @@ fn an_autoplay_practice_is_refused_before_the_decision_screen() {
     assert_eq!(rig.refusals, ["autoplay"]);
 }
 
-/// W2: a practice read done in time opens the page at the deadline, not
-/// earlier and not later.
 #[test]
 fn a_read_done_in_time_does_not_extend_the_decision_screen() {
     let acts = vec![(0, Act::Practice(P)), (3_000, Act::Close)];
-    // The read's looks move no time: the worker is real, so the read is
-    // done in time however it is scheduled, and the page opens at the
-    // deadline the App's own hold reaches.
     let (rig, _events, ran) = run(Refusal::Missing, acts, |rig| {
         decided(rig);
         rig.read_step_ms = 0;
@@ -5948,10 +5144,6 @@ fn a_read_done_in_time_does_not_extend_the_decision_screen() {
     );
 }
 
-/// A practice run whose read of the chart is held until the decision
-/// screen waits for it past its time; `setup` arms the rest. The read is
-/// let go once the wait is seen, and, with `after_end`, only once the run
-/// is also seen ending.
 fn run_late_read(
     acts: Vec<(i64, Act)>,
     after_end: bool,
@@ -5992,9 +5184,6 @@ fn run_late_read(
     run
 }
 
-/// W1, W6: the read outlasting the decision screen keeps it: no page and
-/// no epoch's end at the deadline; the read goes on, and the page opens
-/// once it is done, its epoch over then.
 #[test]
 fn a_slow_read_keeps_the_decision_screen_until_it_is_done() {
     let acts = vec![(0, Act::Practice(P)), (10_000, Act::Close)];
@@ -6014,9 +5203,6 @@ fn a_slow_read_keeps_the_decision_screen_until_it_is_done() {
     assert_eq!(run.probe.ended(), 1, "the read finished");
 }
 
-/// W3: past the decision screen's time, Back while it waits for the read
-/// cancels the read and returns to selection: no page. Before the time,
-/// the same press does nothing (the escape is asked only while waiting).
 #[test]
 fn quit_or_back_while_waiting_returns_to_selection() {
     let acts = vec![(0, Act::Practice(P)), (10_000, Act::Close)];
@@ -6034,9 +5220,6 @@ fn quit_or_back_while_waiting_returns_to_selection() {
         "{:?}",
         rig.seen
     );
-    // The positive control: the same press with the read done in time is
-    // never taken; the page opens at the deadline. The read's looks move no
-    // time, so the read is done in time however its worker is scheduled.
     let acts = vec![(0, Act::Practice(P)), (3_000, Act::Close)];
     let (rig, _events, ran) = run(Refusal::Missing, acts, |rig| {
         decided(rig);
@@ -6048,8 +5231,6 @@ fn quit_or_back_while_waiting_returns_to_selection() {
     assert_eq!(rig.page_entered_at.len(), 1);
 }
 
-/// W4: past the time, the page's read refused: selection with the reason
-/// at once.
 #[test]
 fn a_refusal_while_waiting_returns_at_once() {
     let acts = vec![(0, Act::Practice(P)), (10_000, Act::Close)];
@@ -6072,8 +5253,6 @@ fn a_refusal_while_waiting_returns_at_once() {
     );
 }
 
-/// W5: past the time, while it waits for the read, a close, the input
-/// thread's failure and the audio output's each end the run.
 #[test]
 fn a_failure_while_waiting_ends_the_run() {
     for what in ["close", "input", "audio"] {
@@ -6104,11 +5283,6 @@ fn a_failure_while_waiting_ends_the_run() {
     }
 }
 
-/// E8, ND1, ND2: the screen lost while practice waits past the deadline
-/// for its read is built again while the read is pending, the look before
-/// the recovery being the read's, its presentation sent again with no
-/// second decision screen (no second tone), and the page opens once the
-/// read is done, after the unchanged deadline.
 #[test]
 fn a_screen_lost_during_a_pending_read_is_rebuilt_with_no_second_tone() {
     let acts = vec![(0, Act::Practice(P)), (10_000, Act::Close)];
@@ -6121,8 +5295,6 @@ fn a_screen_lost_during_a_pending_read_is_rebuilt_with_no_second_tone() {
     let [(recovered, begun, _, _)] = rig.recoveries[..] else {
         panic!("{:?}", rig.recoveries);
     };
-    // The look that began the rebuild is the read's, not the page's hold
-    // after it.
     assert_eq!(
         rig.decision_looks.get(begun - 1).map(|&(o, _)| o),
         Some(game::Origin::Read),
@@ -6138,8 +5310,6 @@ fn a_screen_lost_during_a_pending_read_is_rebuilt_with_no_second_tone() {
     assert!(entered >= recovered, "{entered} {recovered}");
 }
 
-/// A second choice shows a second decision screen (its tone again); a
-/// recovery between them does not.
 #[test]
 fn each_choice_shows_its_own_decision_screen() {
     let acts = vec![
@@ -6150,7 +5320,6 @@ fn each_choice_shows_its_own_decision_screen() {
     ];
     let (rig, _events, ran) = run(Refusal::Missing, acts, |rig| {
         decided(rig);
-        // The read's looks move no time (no virtual time from poll counts).
         rig.read_step_ms = 0;
         rig.screen_fails_in_decision = Some(500);
     });
@@ -6159,17 +5328,12 @@ fn each_choice_shows_its_own_decision_screen() {
     assert_eq!(rig.recoveries.len(), 1, "{:?}", rig.recoveries);
 }
 
-/// A recovery's rebuild that fails while the input thread failed
-/// meanwhile ends the run with the input thread's failure, not the
-/// screen's; with nothing else failed (the positive control) the screen's
-/// error ends it.
 #[test]
 fn a_failed_recovery_reports_a_thread_failure_first() {
     for input_failed in [true, false] {
         let acts = vec![(0, Act::Choose(0)), (10_000, Act::Close)];
         let (_rig, _events, ran) = run(Refusal::Missing, acts, |rig| {
             decided(rig);
-            // The read's looks move no time (no virtual time from poll counts).
             rig.read_step_ms = 0;
             rig.screen_fails_in_decision = Some(500);
             rig.input_fails_in_decision = input_failed.then_some(500);
@@ -6183,16 +5347,11 @@ fn a_failed_recovery_reports_a_thread_failure_first() {
     }
 }
 
-/// The screen lost while the practice page's chart is read and its
-/// prerequisites still wait, held to the deadline: rebuilt during that
-/// hold, its presentation sent again, no second decision screen, and the
-/// page opens after the deadline.
 #[test]
 fn a_screen_lost_while_the_page_waits_is_rebuilt() {
     let acts = vec![(0, Act::Practice(P)), (10_000, Act::Close)];
     let (rig, _events, ran) = run(Refusal::Missing, acts, |rig| {
         decided(rig);
-        // The read's looks move no time (no virtual time from poll counts).
         rig.read_step_ms = 0;
         rig.screen_fails_in_jobs = true;
     });
@@ -6212,15 +5371,11 @@ fn a_screen_lost_while_the_page_waits_is_rebuilt() {
     assert!(entered >= recovered, "{entered} {recovered}");
 }
 
-/// A close seen inside the choice's own wait (its input fence) is routed
-/// by App before anything of the chart is read: the run quits, no read, no
-/// load, no loading state.
 #[test]
 fn a_leave_inside_the_entry_wait_is_routed_before_the_read() {
     let acts = vec![(0, Act::Choose(0)), (10_000, Act::Close)];
     let (rig, _events, ran) = run(Refusal::Missing, acts, |rig| {
         decided(rig);
-        // The read's looks move no time (no virtual time from poll counts).
         rig.read_step_ms = 0;
         rig.close_in_entry = true;
     });
@@ -6231,15 +5386,11 @@ fn a_leave_inside_the_entry_wait_is_routed_before_the_read() {
     assert!(rig.deadline_steps.is_empty());
 }
 
-/// A6: a step a wait inside the rig latched before App holds (here the
-/// page's read, past the deadline) ends the page's hold at once: the page
-/// opens, though every later look classifies only `Continue`.
 #[test]
 fn a_step_latched_in_a_wait_ends_the_hold() {
     let acts = vec![(0, Act::Practice(P)), (10_000, Act::Close)];
     let (rig, _events, ran) = run(Refusal::Missing, acts, |rig| {
         decided(rig);
-        // The read's looks move no time (no virtual time from poll counts).
         rig.read_step_ms = 0;
         rig.step_in_practice_read = true;
     });
@@ -6252,9 +5403,6 @@ fn a_step_latched_in_a_wait_ends_the_hold() {
     assert_eq!(rig.closed_epochs, 1);
 }
 
-/// The rebuild of the decision screen that `rig` recorded, alone: its
-/// answer's clock, its looks when it began and answered, and its idle
-/// waits when it answered.
 fn one_recovery(rig: &Headless) -> (i64, usize, usize, usize) {
     let [recovery] = rig.recoveries[..] else {
         panic!("{:?}", rig.recoveries);
@@ -6262,16 +5410,11 @@ fn one_recovery(rig: &Headless) -> (i64, usize, usize, usize) {
     recovery
 }
 
-/// B2s: the screen lost before the deadline, its rebuild running across
-/// it: the play's step runs inside the rebuild, once, and the look that
-/// recovers returns it itself as the rebuild answers, so the play goes on
-/// with no further idle wait of the decision screen.
 #[test]
 fn a_step_inside_a_rebuild_is_returned_by_it() {
     let acts = vec![(0, Act::Choose(0)), (8_000, Act::Close)];
     let (rig, _events, ran) = run(Refusal::Missing, acts, |rig| {
         decided(rig);
-        // The read's looks move no time (no virtual time from poll counts).
         rig.read_step_ms = 0;
         rig.screen_fails_in_decision = Some(500);
         rig.recovery_polls = 40;
@@ -6283,15 +5426,12 @@ fn a_step_inside_a_rebuild_is_returned_by_it() {
     let [step] = rig.deadline_steps[..] else {
         panic!("{:?}", rig.deadline_steps);
     };
-    // The step inside the rebuild: after it began, before it answered.
     let began_at = rig.decision_looks[begun - 1].1;
     assert!(began_at < choice + 1_500 * MS, "{began_at} from {choice}");
     assert!(
         step >= choice + 1_500 * MS && step < answered,
         "{step} {answered}"
     );
-    // Nothing of the decision screen after the answer: no look, and no
-    // idle wait at the answer.
     assert_eq!(rig.decision_looks.len(), looks, "a look after the rebuild");
     assert!(
         !rig.idle_waits[idles..]
@@ -6303,16 +5443,11 @@ fn a_step_inside_a_rebuild_is_returned_by_it() {
     assert!(rig.opened_at[0] >= answered);
 }
 
-/// B2p: the screen lost as the practice page's chart is read, its rebuild
-/// running across the deadline: the page's step is seen inside the
-/// rebuild and the page opens as the rebuild answers, with no idle wait
-/// between.
 #[test]
 fn the_page_entry_is_served_inside_a_rebuild() {
     let acts = vec![(0, Act::Practice(P)), (10_000, Act::Close)];
     let (rig, _events, ran) = run(Refusal::Missing, acts, |rig| {
         decided(rig);
-        // The read's looks move no time (no virtual time from poll counts).
         rig.read_step_ms = 0;
         rig.screen_fails_in_jobs = true;
         rig.recovery_polls = 40;
@@ -6321,7 +5456,6 @@ fn the_page_entry_is_served_inside_a_rebuild() {
     ran.unwrap();
     let choice = chosen_at(&rig, P);
     let (answered, begun, looks, idles) = one_recovery(&rig);
-    // A look inside the rebuild found the deadline.
     assert!(
         rig.decision_looks[begun..looks]
             .iter()
@@ -6343,24 +5477,17 @@ fn the_page_entry_is_served_inside_a_rebuild() {
     );
 }
 
-/// B3b: a refusal in hand with the deadline due, the screen lost: the one
-/// look classifies the reply first, so the run returns to selection with
-/// the reason, with no rebuild of the decision screen, no step and no
-/// loading state (selection's own entry builds the screen).
 #[test]
 fn a_refusal_in_hand_outranks_a_rebuild_and_the_deadline() {
     let acts = vec![(0, Act::Choose(2)), (6_000, Act::Close)];
     let (rig, _events, ran) = run(Refusal::Bank, acts, |rig| {
         decided(rig);
-        // The read's looks move no time: the refused load, at the
-        // deadline, comes before anything the clock brings.
         rig.read_step_ms = 0;
         rig.refuse_load_at_deadline = true;
         rig.screen_fails_in_decision = Some(500);
     });
     ran.unwrap();
     let choice = chosen_at(&rig, 2);
-    // Shown (again on selection's screen once selection built it).
     assert!(!rig.refused_at.is_empty(), "{:?}", rig.seen);
     assert!(rig.refused_at[0] >= choice + 1_500 * MS);
     assert!(rig.recoveries.is_empty(), "rebuilt: {:?}", rig.recoveries);
@@ -6368,15 +5495,11 @@ fn a_refusal_in_hand_outranks_a_rebuild_and_the_deadline() {
     assert!(rig.loading_pages.is_empty(), "the loading state shown");
 }
 
-/// B1r: the screen lost, its rebuild running long: a close inside the
-/// rebuild ends the run at the next look between its polls, before the
-/// rebuild answers, with no step and no loading state.
 #[test]
 fn a_terminal_event_ends_the_run_inside_a_rebuild() {
     let acts = vec![(0, Act::Choose(0)), (1_000, Act::Close)];
     let (rig, _events, ran) = run(Refusal::Missing, acts, |rig| {
         decided(rig);
-        // The read's looks move no time (no virtual time from poll counts).
         rig.read_step_ms = 0;
         rig.screen_fails_in_decision = Some(500);
         rig.recovery_polls = 200;
@@ -6393,16 +5516,11 @@ fn a_terminal_event_ends_the_run_inside_a_rebuild() {
     assert!(rig.loading_pages.is_empty());
 }
 
-/// B3: a refusal held to the deadline with the screen lost and its
-/// rebuild running past it: selection with the reason at the deadline,
-/// not after the rebuild.
 #[test]
 fn a_refusal_at_the_deadline_does_not_wait_for_a_rebuild() {
     let acts = vec![(0, Act::Choose(2)), (20_000, Act::Close)];
     let (rig, _events, ran) = run(Refusal::Bank, acts, |rig| {
         decided(rig);
-        // The read's looks move no time: the refused load comes at the
-        // choice, before the loss and the deadline the holds bring.
         rig.read_step_ms = 0;
         rig.screen_fails_in_decision = Some(500);
         rig.recovery_polls = 200;
@@ -6428,8 +5546,6 @@ fn a_refusal_at_the_deadline_does_not_wait_for_a_rebuild() {
     assert!(rig.deadline_steps.is_empty());
 }
 
-/// E2 (flow): a chart's load that failed with the screen (its device lost
-/// twice) ends the run with the screen's failure; no refusal is shown.
 #[test]
 fn a_screen_failure_in_the_chart_load_ends_the_run() {
     let acts = vec![(0, Act::Choose(0)), (10_000, Act::Close)];
@@ -6444,16 +5560,11 @@ fn a_screen_failure_in_the_chart_load_ends_the_run() {
     assert!(rig.refused_at.is_empty(), "refused: {:?}", rig.refused_at);
 }
 
-/// A look that leaves the decision screen begins no rebuild of a screen
-/// lost meanwhile (the next screen's own entry builds it): the close and
-/// the screen's loss seen by the same look, while the play's load holds
-/// for the deadline, end the run with no rebuild.
 #[test]
 fn a_leaving_look_begins_no_rebuild() {
     let acts = vec![(0, Act::Choose(0)), (500, Act::Close)];
     let (rig, _events, ran) = run(Refusal::Missing, acts, |rig| {
         decided(rig);
-        // The read's looks move no time (no virtual time from poll counts).
         rig.read_step_ms = 0;
         rig.screen_fails_in_decision = Some(500);
     });
@@ -6470,10 +5581,6 @@ fn a_leaving_look_begins_no_rebuild() {
     assert!(rig.recoveries.is_empty(), "rebuilt: {:?}", rig.recoveries);
 }
 
-/// A practice Start whose load failed with the screen (the device lost
-/// twice) shows a notice on the page and takes that failure with it: back
-/// on selection, another chart's ordinary refusal stays a refusal, and the
-/// run goes on.
 #[test]
 fn a_practice_screen_failure_is_not_a_later_loads() {
     let mut acts = vec![(0, Act::Practice(P))];
@@ -6499,21 +5606,10 @@ fn a_practice_screen_failure_is_not_a_later_loads() {
     assert!(!rig.refused_at.is_empty(), "the refusal: {:?}", rig.seen);
 }
 
-// The presentation chosen at the choice and its takeover (design.md "Play
-// Lifecycle", the decision screen): the screen's time is the skin's, a
-// takeover counts 1.5 s from the original choice while its lifetime is
-// active, and Back past the screen's time is judged against the deadline
-// then in force.
-
-/// A decision skin's presentation: `scene` then `fadeout` ms, taking
-/// commands only from its whole time on, as the built-in presentation
-/// does.
 fn skin(scene: i64, fadeout: i64) -> DecisionShown {
     skin_input(scene, fadeout, scene + fadeout)
 }
 
-/// A decision skin's presentation: `scene` then `fadeout` ms, taking
-/// commands from `input` ms on.
 fn skin_input(scene: i64, fadeout: i64, input: i64) -> DecisionShown {
     DecisionShown::Skin {
         slot: 0,
@@ -6524,13 +5620,11 @@ fn skin_input(scene: i64, fadeout: i64, input: i64) -> DecisionShown {
     }
 }
 
-/// The 2,500/500 ms decision skin, its read's looks moving no time.
 fn skinned(rig: &mut Headless) {
     rig.shown = Some(skin(2_500, 500));
     rig.read_step_ms = 0;
 }
 
-/// The one deadline step `rig` recorded.
 fn one_step(rig: &Headless) -> i64 {
     let [step] = rig.deadline_steps[..] else {
         panic!("{:?}", rig.deadline_steps);
@@ -6538,8 +5632,6 @@ fn one_step(rig: &Headless) -> i64 {
     step
 }
 
-/// A skinned screen ends at the choice plus `scene` plus `fadeout`: the
-/// play's step at 3,000 ms, not at 2,999 or at the built-in 1,500.
 #[test]
 fn skin_decision_ends_at_scene_plus_fadeout() {
     let acts = vec![(0, Act::Choose(0)), (9_000, Act::Close)];
@@ -6559,15 +5651,10 @@ fn skin_decision_ends_at_scene_plus_fadeout() {
     assert_eq!(rig.loading_pages, [(0, step)]);
 }
 
-/// The hook off (the default, every headless fixture): no decision
-/// screen, no step, no epoch, and the idle waits are those of a run
-/// without one; each choice is still given its own lifetime.
 #[test]
 fn hook_off_runs_no_decision_screen() {
     let acts = vec![
         (0, Act::Choose(0)),
-        // Back and close 4 s after each result, which shows 4.789 s later
-        // than it did before a full play held 5 s past its last note.
         (8_789, Act::Back),
         (500, Act::Choose(1)),
         (8_789, Act::Close),
@@ -6587,9 +5674,6 @@ fn hook_off_runs_no_decision_screen() {
     assert_eq!(rig.idle_waits, IDLE_WAITS_OFF, "{:?}", rig.idle_waits);
 }
 
-/// The idle waits of [`hook_off_runs_no_decision_screen`]'s run: each wait's
-/// clock and deadline. Each play's result shows after its 5 s hold past the
-/// last note (design.md "Play Lifecycle", Audio tail).
 const IDLE_WAITS_OFF: [(i64, i64); 17] = [
     (12_500_000, 12_500_000),
     (12_500_001, 12_750_001),
@@ -6610,9 +5694,6 @@ const IDLE_WAITS_OFF: [(i64, i64); 17] = [
     (22_939_001, 23_189_001),
 ];
 
-/// A skin refused 1,000 ms after the choice: the built-in presentation
-/// from then, the step at the choice plus 1,500 ms, not 1,500 ms after the
-/// refusal; the hold's wait woken at the refusal takes it.
 #[test]
 fn takeover_before_builtin_time_ends_at_1500() {
     let acts = vec![(0, Act::Choose(0)), (9_000, Act::Close)];
@@ -6631,9 +5712,6 @@ fn takeover_before_builtin_time_ends_at_1500() {
     assert_eq!(rig.decisions.len(), 1, "no second decision screen");
 }
 
-/// A takeover App's look takes reports the deadline it moved to, the
-/// choice plus 1,500 ms (development builds: a run record's mark); one of
-/// another lifetime reports nothing.
 #[cfg(feature = "dev-tools")]
 #[test]
 fn a_takeover_reports_the_moved_deadline() {
@@ -6654,9 +5732,6 @@ fn a_takeover_reports_the_moved_deadline() {
     assert!(rig.revised.is_empty(), "{:?}", rig.revised);
 }
 
-/// The hold of a practice page's entry takes a takeover at its next look:
-/// the look recorded at the refusal's time, then the page at the choice
-/// plus 1,500 ms.
 #[test]
 fn hold_applies_a_takeover_at_its_next_look() {
     let acts = vec![(0, Act::Practice(P)), (9_000, Act::Close)];
@@ -6676,9 +5751,6 @@ fn hold_applies_a_takeover_at_its_next_look() {
     assert_eq!(rig.page_entered_at, [choice + 1_500 * MS]);
 }
 
-/// A skin refused 2,000 ms after the choice, past the built-in time: the
-/// screen ends at once on its route: the play's loading state, the
-/// practice page (its chart read), selection for a held refused load.
 #[test]
 fn takeover_after_builtin_time_routes_at_once() {
     for (route, chart, refusal) in [
@@ -6709,8 +5781,6 @@ fn takeover_after_builtin_time_routes_at_once() {
     }
 }
 
-/// A takeover naming another lifetime changes nothing: the skin's own
-/// deadline holds.
 #[test]
 fn takeover_from_another_lifetime_is_ignored() {
     let acts = vec![(0, Act::Choose(0)), (9_000, Act::Close)];
@@ -6724,10 +5794,6 @@ fn takeover_from_another_lifetime_is_ignored() {
     assert_eq!(one_step(&rig) - choice, 3_000 * MS);
 }
 
-/// The lifetime ends at the step: a takeover of it arriving after the
-/// step (inside the load's wait) changes nothing, so a refused load after
-/// it returns at once rather than being held to a deadline moved to
-/// 1,500 ms.
 #[test]
 fn takeover_after_step_is_ignored() {
     let acts = vec![(0, Act::Choose(2)), (9_000, Act::Close)];
@@ -6747,8 +5813,6 @@ fn takeover_after_step_is_ignored() {
     assert_eq!(rig.refused_at, [choice + 1_300 * MS], "held after the step");
 }
 
-/// A takeover of a skin shorter than the built-in time lengthens the
-/// screen to the choice plus 1,500 ms.
 #[test]
 fn takeover_lengthens_a_short_skin_screen() {
     let acts = vec![(0, Act::Choose(0)), (9_000, Act::Close)];
@@ -6763,8 +5827,6 @@ fn takeover_lengthens_a_short_skin_screen() {
     assert_eq!(one_step(&rig) - choice, 1_500 * MS);
 }
 
-/// A practice run whose read is held until a stamped Back press is taken,
-/// the skin, the takeover and the press armed by `setup`.
 fn run_read_until_escape(setup: impl FnOnce(&mut Headless)) -> ProbedRun {
     let acts = vec![(0, Act::Practice(P)), (10_000, Act::Close)];
     let (started_tx, started) = mpsc::channel();
@@ -6790,10 +5852,6 @@ fn run_read_until_escape(setup: impl FnOnce(&mut Headless)) -> ProbedRun {
     run
 }
 
-/// A takeover shortening the screen (3,000 → 1,500 ms) while practice
-/// waits for its read: Back stamped at 2,000 ms, taken from the takeover's
-/// look on, is past the leave time then in force, the built-in
-/// presentation's, and goes back.
 #[test]
 fn escape_after_takeover_shortening() {
     let run = run_read_until_escape(|rig| {
@@ -6821,11 +5879,6 @@ fn escape_after_takeover_shortening() {
     assert_eq!(rig.closed_epochs, 1);
 }
 
-/// A takeover lengthening the screen (1,000 → 1,500 ms) while practice
-/// waits for its read: Back stamped at 1,200 ms, at the takeover's look,
-/// is judged against the built-in presentation's leave time, past it,
-/// and goes back at once, as that presentation has no fade-out to play:
-/// no page.
 #[test]
 fn escape_after_takeover_lengthening() {
     let run = run_read_until_escape(|rig| {
@@ -6852,22 +5905,12 @@ fn escape_after_takeover_lengthening() {
     assert_eq!(rig.closed_epochs, 1);
 }
 
-// Leaving the decision screen early (design.md "Play Lifecycle"): past a
-// decision skin's input time a skip or a cancel starts its fade-out, and
-// the screen ends when it has played, on the chosen route or back to
-// selection.
-
-/// The 2,500/500 ms decision skin taking commands from 800 ms, with the
-/// presses `keys` (ms after the choice).
 fn skinned_with(rig: &mut Headless, keys: &[(i64, game::DecisionCommand)]) {
     rig.shown = Some(skin_input(2_500, 500, 800));
     rig.read_step_ms = 0;
     rig.decision_keys = keys.iter().map(|&(ms, k)| (ms * MS, k)).collect();
 }
 
-/// A skip observed before the input time is discarded; one after it
-/// starts the fade-out when taken, and the play's loading state follows
-/// at the fade-out's end, not at the skin's 3,000 ms.
 #[test]
 fn a_skip_past_the_input_time_ends_the_decision_at_its_fade_out() {
     use game::DecisionCommand::Skip;
@@ -6890,9 +5933,6 @@ fn a_skip_past_the_input_time_ends_the_decision_at_its_fade_out() {
     assert_eq!(rig.loading_pages, [(0, end)]);
 }
 
-/// A cancel past the input time returns to selection once its fade-out
-/// has played: no loading state, the epoch closed, and a refusal held
-/// meanwhile dropped with it.
 #[test]
 fn a_cancel_past_the_input_time_returns_to_selection() {
     use game::DecisionCommand::Cancel;
@@ -6919,8 +5959,6 @@ fn a_cancel_past_the_input_time_returns_to_selection() {
     }
 }
 
-/// On the practice path a skip ends the decision screen at its fade-out's
-/// end: the page opens there, the read done.
 #[test]
 fn a_practice_skip_opens_the_page_at_its_fade_out() {
     use game::DecisionCommand::Skip;
@@ -6937,9 +5975,6 @@ fn a_practice_skip_opens_the_page_at_its_fade_out() {
     assert_eq!(rig.page_entered_at, [end]);
 }
 
-/// The quit key on the practice page while a value is edited ends the
-/// editing, as Back does, and the page stays; pressed again it returns to
-/// selection.
 #[test]
 fn the_quit_key_ends_a_practice_edit_first() {
     use PracticeInput::{Confirm, Down};
@@ -6957,9 +5992,6 @@ fn the_quit_key_ends_a_practice_edit_first() {
     assert_eq!(shown.row(), game::PracticeRow::Speed);
 }
 
-/// A skinned screen follows its own time on the play path whether the
-/// chart was ready before the scene ended, after it, or after the screen's
-/// end: the loading state from the step at 3,000 ms in each.
 #[test]
 fn chart_ready_before_and_after_scene_both_reach_loading() {
     for load in [None, Some(2_800), Some(3_500)] {
@@ -6979,8 +6011,6 @@ fn chart_ready_before_and_after_scene_both_reach_loading() {
     }
 }
 
-/// A refused load under a skinned screen is held to the skin's time, then
-/// selection shows it.
 #[test]
 fn refused_load_held_to_the_skin_time() {
     let acts = vec![(0, Act::Choose(2)), (9_000, Act::Close)];
@@ -6993,9 +6023,6 @@ fn refused_load_held_to_the_skin_time() {
     assert_eq!(rig.closed_epochs, 1);
 }
 
-/// B1: when a decided play's chart is read, the rig is told
-/// ([`AppRig::chart_read`]) before the bank's load begins: the read comes
-/// right before the load.
 #[test]
 fn chart_read_comes_before_the_bank_for_a_decided_play() {
     let acts = vec![(0, Act::Choose(0)), (6_000, Act::Close)];
@@ -7008,8 +6035,6 @@ fn chart_read_comes_before_the_bank_for_a_decided_play() {
     assert_eq!(rig.seen.get(before), Some(&Seen::Load(0)), "{:?}", rig.seen);
 }
 
-/// B2a: a chart chosen to practice is never read for the early
-/// preparation, with the decision screen on.
 #[test]
 fn no_chart_read_for_practice() {
     let acts = vec![(0, Act::Practice(P)), (3_000, Act::Close)];
@@ -7022,8 +6047,6 @@ fn no_chart_read_for_practice() {
     assert!(rig.chart_reads.is_empty(), "{:?}", rig.chart_reads);
 }
 
-/// B2b: with the decision screen off, a chart chosen to play loads without
-/// the early preparation's read.
 #[test]
 fn no_chart_read_with_the_decision_off() {
     let acts = vec![(0, Act::Choose(0)), (6_000, Act::Close)];
@@ -7080,9 +6103,6 @@ fn a_chosen_plays_best_is_read_once_before_its_load() {
     }
 }
 
-/// B9a: an early refusal published before the deadline, whether the load
-/// ended before it or still runs, returns to selection at the deadline
-/// with its reason: no step, no loading state.
 #[test]
 fn an_early_refusal_before_the_deadline_returns_with_its_reason() {
     for served in [None, Some(3_000)] {
@@ -7110,10 +6130,6 @@ fn an_early_refusal_before_the_deadline_returns_with_its_reason() {
         assert!(rig.deadline_steps.is_empty(), "{served:?}: stepped");
         assert!(rig.loading_pages.is_empty(), "{served:?}: loading shown");
         assert!(rig.opened_at.is_empty(), "{served:?}: opened");
-        // App's look that reads the refusal withdraws the render thread's
-        // armed reveal, before the deadline it would reveal at. A load's own
-        // wait reads it through the early gate, which withdraws it on the
-        // worker as the refusal is published (the player's gate tests).
         if served.is_none() {
             assert!(
                 rig.reveal_refused_at
@@ -7126,10 +6142,6 @@ fn an_early_refusal_before_the_deadline_returns_with_its_reason() {
     }
 }
 
-/// The decision's end: App's look that reads a close, or a thread's
-/// failure, before the deadline withdraws the render thread's armed reveal
-/// there, before the waits of the run's end, so no loading state is drawn
-/// past the deadline while they run.
 #[test]
 fn a_terminal_look_withdraws_the_armed_reveal() {
     for fails in [false, true] {
@@ -7154,9 +6166,6 @@ fn a_terminal_look_withdraws_the_armed_reveal() {
     }
 }
 
-/// The reveal word: a deadline step answering pending (the render thread
-/// reveals by itself and has not yet) steps nothing and shows nothing: the
-/// screen goes on, its next look a short wait later, which steps it.
 #[test]
 fn a_pending_step_steps_at_a_later_look() {
     let acts = vec![(0, Act::Choose(0)), (6_000, Act::Close)];
@@ -7180,9 +6189,6 @@ fn a_pending_step_steps_at_a_later_look() {
     );
 }
 
-/// B9b: the deadline's step itself answers refused: nothing revealed, the
-/// decision unstepped, and selection with the reason, whether the step is
-/// App's or the load wait's.
 #[test]
 fn a_refusal_at_the_step_is_not_revealed() {
     for served in [None, Some(3_000)] {
@@ -7199,7 +6205,6 @@ fn a_refusal_at_the_step_is_not_revealed() {
             rig.violations
         );
         assert_eq!(rig.refusals, ["preparation"], "{served:?}");
-        // The step's own reason, with no early refusal to read.
         assert_eq!(rig.refusal_reasons, ["refused at the step"], "{served:?}");
         assert!(rig.deadline_steps.is_empty(), "{served:?}: stepped");
         assert!(rig.loading_pages.is_empty(), "{served:?}: loading shown");
@@ -7207,9 +6212,6 @@ fn a_refusal_at_the_step_is_not_revealed() {
     }
 }
 
-/// B9e: a close at the look that reads an early refusal ends the run: the
-/// refusal is never shown, also when the close comes at the deadline's own
-/// look inside the chart's load, where no hold of the refusal follows.
 #[test]
 fn a_close_is_not_masked_by_an_early_refusal() {
     for (served, close) in [(None, 300), (Some(3_000), 300), (Some(3_000), 1_500)] {
@@ -7229,8 +6231,6 @@ fn a_close_is_not_masked_by_an_early_refusal() {
     }
 }
 
-/// B17: practice's step is committed on its own path: the page opens
-/// once, the decision's epoch closes once, and no play step runs.
 #[test]
 fn practice_steps_once_and_opens_the_page() {
     let acts = vec![(0, Act::Practice(P)), (3_000, Act::Close)];

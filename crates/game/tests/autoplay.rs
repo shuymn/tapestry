@@ -1,8 +1,3 @@
-//! Autoplay sessions (design.md "Autoplay"), headless: the generated input
-//! fed by the input side's own feeder on a virtual clock, plays planned
-//! with the built-in key config and an input offset of 0, nothing saved,
-//! and key sounds scheduled ahead with the BGM.
-
 mod common;
 
 use std::collections::HashMap;
@@ -22,7 +17,6 @@ use input::{AutoplayInput, DeviceKind, InputAdapter, ScriptedInput, SourceConfig
 use replay::{BuildProvenance, ReceiveMethod};
 use rules::Judgment;
 
-/// Reads any `.chart` file as the chart it was built with.
 struct Built(Chart);
 
 impl ChartIngest for Built {
@@ -51,7 +45,6 @@ impl ChartIngest for Built {
     }
 }
 
-/// A data root in the build's temporary directory, never the real one.
 fn temp_root() -> (tempfile::TempDir, DataRoot) {
     let dir = tempfile::Builder::new()
         .prefix("autoplay")
@@ -83,10 +76,6 @@ fn config() -> SessionConfig {
     }
 }
 
-/// Every lane: taps, a chord on lanes 1, 2 and 5 at 1.6 s, long notes on
-/// the scratch and lane 3, a mine on lane 4 between its taps, and a
-/// soundless tap on lane 6; three sounds, each note sounded by its lane,
-/// and BGM at 1.0 s and 2.0 s.
 fn chart() -> Chart {
     let mut b = ChartBuilder::new(150_000)
         .sound("a.wav")
@@ -117,7 +106,6 @@ fn chart() -> Chart {
     chart
 }
 
-/// The notes autoplay judges: every tap and long note head.
 fn judgeable(chart: &Chart) -> usize {
     chart
         .lanes
@@ -127,7 +115,6 @@ fn judgeable(chart: &Chart) -> usize {
         .count()
 }
 
-/// A loaded autoplay session of `chart` with `device` in `device.toml`.
 fn load(root: &DataRoot, chart: &Chart, device: &DeviceSettings, saved: bool) -> Loaded {
     game::save_settings(&root.device_settings(), device).unwrap();
     let settings = Settings::load(root).unwrap();
@@ -143,14 +130,8 @@ fn load(root: &DataRoot, chart: &Chart, device: &DeviceSettings, saved: bool) ->
     Loaded::load(root.clone(), settings, &chart_file(root), config(), parts).unwrap()
 }
 
-/// Changes the settings before the play with the given index.
 type BeforePlay = Box<dyn FnMut(&mut Settings, usize)>;
 
-/// The input side of an autoplay session on a virtual clock: the feeder
-/// polled at every 1 ms wait on the play's timeline, as the clocked input
-/// thread's hook does, on one source set for the whole session. Audio is
-/// left out: the key sounds the logic sends are counted, and the tail ends
-/// at the seal.
 struct AutoRig {
     clock: VirtualClock,
     sources: SourceSet,
@@ -161,9 +142,7 @@ struct AutoRig {
     screen: Option<RenderSide>,
     key_commands: usize,
     sealed: bool,
-    /// The play time at which the next play is retried, once.
     retry_at: Option<TimeUs>,
-    /// Called before each play with the play's index.
     before: BeforePlay,
     plays: usize,
 }
@@ -209,7 +188,6 @@ impl Rig for AutoRig {
             Some(origin) => self
                 .feeder
                 .poll(TimeUs(now.0 - origin.0), &mut self.sources),
-            // Recording closed: the focus check alone.
             None => self.sources.end_batch(now),
         }
         if let Some(sounds) = &mut self.sounds {
@@ -317,7 +295,6 @@ fn play(loaded: &mut Loaded, rig: &mut AutoRig) -> PlayReport {
     game::live::play(loaded, rig).unwrap().unwrap()
 }
 
-/// Each judgment's (judgment, deviation) of a report's live stream.
 fn live_judgments(report: &PlayReport) -> Vec<(Judgment, Option<i64>)> {
     report
         .live
@@ -333,8 +310,6 @@ fn live_judgments(report: &PlayReport) -> Vec<(Judgment, Option<i64>)> {
         .collect()
 }
 
-/// A completed play that judged every note PERFECT on time, re-evaluated
-/// to the same.
 fn assert_all_perfect(report: &PlayReport, notes: usize) {
     assert_eq!(report.end, PlayEnd::Completed);
     assert_eq!(
@@ -354,10 +329,6 @@ fn assert_all_perfect(report: &PlayReport, notes: usize) {
     );
 }
 
-/// G1: an unsaved session keeps its record in memory, re-evaluates it to
-/// the live play (every note PERFECT, both long notes held and judged by
-/// their release at their end), and writes no records folder; the same
-/// session with the standard parts saves (the positive control).
 #[test]
 fn unsaved_session_keeps_no_records_and_judges_every_note_perfect() {
     let chart = chart();
@@ -372,8 +343,6 @@ fn unsaved_session_keeps_no_records_and_judges_every_note_perfect() {
         let record = report.record.as_ref().unwrap();
         assert_eq!(record.events.len(), 2 * notes);
         let evaluation = report.result.as_ref().unwrap().evaluation.as_ref().unwrap();
-        // Each long note is held, then judged by its release exactly at
-        // its end.
         let count = |f: fn(&JudgeEventKind) -> bool| {
             evaluation.events.iter().filter(|e| f(&e.kind)).count()
         };
@@ -408,8 +377,6 @@ fn unsaved_session_keeps_no_records_and_judges_every_note_perfect() {
     }
 }
 
-/// An autoplay attempt's notes end where a played one's do, at the last
-/// note: background sounds after it do not move the end.
 #[test]
 fn autoplay_notes_end_at_the_last_note() {
     let (_dir, root) = temp_root();
@@ -422,10 +389,6 @@ fn autoplay_notes_end_at_the_last_note() {
     assert_eq!(loaded.attempt().last_note_end, TimeUs(2_000 * MS));
 }
 
-/// G2: whatever `device.toml` binds (no keyboard lanes, or lanes on other
-/// keys, with a controller config playing the scratch on an axis),
-/// autoplay plays all eight lanes with its own keys, and the settings
-/// written back keep `device.toml`'s bindings.
 #[test]
 fn autoplay_keys_play_every_lane_whatever_device_toml_binds() {
     let chart = chart();
@@ -450,7 +413,6 @@ fn autoplay_keys_play_every_lane_whatever_device_toml_binds() {
         quit: Some(0x01),
         ..KeyConfig::default()
     };
-    // Q W E R T Y U I.
     let remapped = KeyConfig {
         lanes: (0..8)
             .map(|lane| LaneKey {
@@ -487,17 +449,12 @@ fn autoplay_keys_play_every_lane_whatever_device_toml_binds() {
             })
             .collect();
         assert_eq!(lanes.len(), 8);
-        // What the player writes when a play ends.
         loaded.settings().save(&root).unwrap();
         let back = Settings::load(&root).unwrap().device;
         assert_eq!(back, device);
     }
 }
 
-/// G3: with an input offset of 50 ms and an audio offset of -30 ms set,
-/// and the input offset raised ten steps (F8) between two plays, every
-/// note of both plays is judged with a deviation of exactly 0, and the
-/// new input offset is what the settings keep.
 #[test]
 fn autoplay_ignores_the_input_offset_and_keeps_its_changes() {
     let chart = chart();
@@ -535,13 +492,9 @@ fn autoplay_ignores_the_input_offset_and_keeps_its_changes() {
         Settings::load(&root).unwrap().device.input_offset_us,
         60 * MS
     );
-    // The logic sent no key sound: autoplay's are on the schedule.
     assert_eq!(rig.key_commands, 0);
 }
 
-/// A retry mid-chart, while the scratch's long note is held: the next
-/// play starts from the first event on a released source and judges
-/// every note PERFECT again.
 #[test]
 fn a_retry_mid_long_note_starts_over_released() {
     let chart = chart();
@@ -561,11 +514,6 @@ fn a_retry_mid_long_note_starts_over_released() {
     assert_all_perfect(&second, judgeable(&chart));
 }
 
-/// The play's judgment bins on the production route (design.md
-/// "Rendering and Skins", the note snapshot): the play maps its notes to
-/// its profile's bins before READY, so autoplay counts every note PERFECT
-/// in its second's bin, 14 in second 1 and one in second 2; a retry's
-/// attempt starts from empty bins and counts only its own.
 #[test]
 fn the_judgment_bins_count_every_autoplayed_note_and_a_retry_starts_empty() {
     let mut chart = chart();
@@ -592,10 +540,6 @@ fn the_judgment_bins_count_every_autoplayed_note_and_a_retry_starts_empty() {
     assert_eq!(total(&bins), 15);
 }
 
-/// The key sounds on the schedule are exactly the sounds the evaluator
-/// plays for the generated input (ids and multiplicities, at the same
-/// times), with taps, long note heads, mines, soundless notes and chords;
-/// BGM stays as it was, first at equal times.
 #[test]
 fn scheduled_key_sounds_are_the_sounds_the_evaluator_plays() {
     let chart = chart();
@@ -632,10 +576,8 @@ fn scheduled_key_sounds_are_the_sounds_the_evaluator_plays() {
     }
     scheduled.retain(|_, n| *n > 0);
     assert_eq!(scheduled, played);
-    // 15 pressed notes, one soundless.
     assert_eq!(made.schedule.len(), chart.bgm.len() + 14);
     assert!(made.schedule.windows(2).all(|w| w[0].time <= w[1].time));
-    // At 1.0 s: the BGM, then the scratch's long note head (sound 0).
     let at_one: Vec<u16> = made
         .schedule
         .iter()
@@ -645,8 +587,6 @@ fn scheduled_key_sounds_are_the_sounds_the_evaluator_plays() {
     assert_eq!(at_one, [2, 0]);
 }
 
-/// The audio side of an autoplay session: the merged schedule in the
-/// engine, a session that sends no judgment-driven key sound.
 type Out = RecordingOutput<SimDevice>;
 
 fn session(
@@ -683,10 +623,6 @@ fn script(events: &[eval::PhysicalInputEvent], commands: Vec<(TimeUs, Command)>)
     }
 }
 
-/// AU1: a key sound and a BGM sound at the same chart time (2.0 s, sounds
-/// 1 and 2) start on the same frame with an audio offset of -30 ms, and no
-/// key sound comes from a judgment; again after a retry that cancelled a
-/// play mid-chart.
 #[test]
 fn autoplay_key_sounds_start_with_the_bgm() {
     let chart = chart();
@@ -709,7 +645,6 @@ fn autoplay_key_sounds_start_with_the_bgm() {
     };
     let first = session.play(script(&events, Vec::new())).unwrap();
     assert_eq!(first.end, PlayEnd::Completed);
-    // The BGM's sound 2, then lane 4's tap with its sound 1.
     let pair = frames(&mut session);
     assert_eq!(pair.iter().map(|p| p.0).collect::<Vec<_>>(), [2, 1]);
     assert_eq!(pair[0].1, pair[1].1, "{pair:?}");

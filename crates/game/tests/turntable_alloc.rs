@@ -1,10 +1,3 @@
-//! The turntable's per-frame work allocates nothing (design.md "Scope of
-//! No Allocation"; "Autoplay", Turntable): autoplay's presses updated over
-//! taps, long notes and charge ends, with repeated times, a step back and
-//! resets, read with the devices' directions, and the clock's ticks. This
-//! file holds a single test, so the harness's other threads are not
-//! tracked.
-
 mod counting;
 
 use bms_model::TimeUs;
@@ -58,7 +51,6 @@ fn turntable_frames_allocate_nothing() {
                 ScratchInput::NONE
             };
             auto.update(&notes, TimeUs(ms * MS));
-            // The same chart time again changes nothing.
             auto.update(&notes, TimeUs(ms * MS));
             let pressed = auto.pressed();
             let [positive, negative] = pressed;
@@ -66,7 +58,6 @@ fn turntable_frames_allocate_nothing() {
             let now = TimeUs((ms + 1_000 + round * 30_000) * MS);
             clock.tick(now, scratch.direction(now, pressed));
         }
-        // A step back scans the notes again.
         auto.update(&notes, TimeUs(5_000 * MS));
         auto.update(&notes, TimeUs(1_100 * MS));
         std::hint::black_box(auto.pressed());

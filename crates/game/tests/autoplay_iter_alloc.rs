@@ -1,8 +1,3 @@
-//! The 1× autoplay schedule as an iterator allocates nothing, however long
-//! the chart: the loudness analysis walks it in memory independent of the
-//! chart's duration (design.md "Algorithms"). The counting allocator sums
-//! every tracked thread, so this file holds a single test.
-
 mod counting;
 
 use bms_model::{ChartBuilder, Lane, SoundId, TimeUs};

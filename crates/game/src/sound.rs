@@ -1,6 +1,3 @@
-//! What the logic thread hands to audio: key sounds through a queue to the
-//! audio thread's [`AudioEngine`].
-
 #![deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
 
 use std::sync::Arc;
@@ -12,43 +9,21 @@ use eval::{JudgeEvent, JudgeEventKind};
 
 use crate::logic::EventSink;
 
-/// Sends each key sound (`PlaySound`, and each press of the audio tail's
-/// feedback, [`EventSink::key_sound`]) to the audio command queue, with
-/// the receive time of the press behind it as the command's origin
-/// (design.md "Latency Figures"). Other events are not audio's concern.
-///
-/// The queue is bounded and never blocks the logic thread. It is sized
-/// from the play's event bound ([`Logic::max_events`]), which the judged
-/// play's sounds stay within; the audio tail's presses are not recorded,
-/// so nothing bounds them but the audio thread draining the queue every
-/// period. A sound that finds the queue full is dropped and counted
-/// ([`AudioQueue::dropped`]); each command it takes is counted too
-/// ([`AudioQueue::accepted`]), so the audio thread's report that the
-/// play's audio ended names the commands it had taken by then
-/// ([`crate::AudioControl::done`]).
-///
-/// [`Logic::max_events`]: crate::Logic::max_events
 #[derive(Debug)]
 pub struct AudioSink {
     cmds: rtrb::Producer<SoundCmd>,
     dropped: Arc<AtomicU64>,
     accepted: Arc<AtomicU64>,
-    /// Where the play's time 0 lies on the output's timeline.
     shift: TimeUs,
-    /// Whether key sounds are sent; not when they are scheduled ahead with
-    /// the BGM.
     keys: bool,
 }
 
 impl AudioSink {
-    /// Whether the audio side's end of the queue has been dropped.
     #[must_use]
     pub fn is_abandoned(&self) -> bool {
         self.cmds.is_abandoned()
     }
 
-    /// The sink of a session that schedules its key sounds ahead with the
-    /// BGM (autoplay, design.md "Autoplay"): it sends nothing.
     #[must_use]
     pub fn without_key_sounds(self) -> Self {
         Self {
@@ -63,8 +38,6 @@ impl EventSink for AudioSink {
         let JudgeEventKind::PlaySound { lane, sound } = ev.kind else {
             return;
         };
-        // A key sound always comes from a press; the event time stands in
-        // only if an origin is ever missing.
         self.key_sound(lane, sound, ev.origin.unwrap_or(ev.time));
     }
 
@@ -84,7 +57,6 @@ impl EventSink for AudioSink {
     }
 }
 
-/// The audio thread's end of the command queue.
 #[derive(Debug)]
 pub struct AudioQueue {
     cmds: rtrb::Consumer<SoundCmd>,
@@ -93,52 +65,41 @@ pub struct AudioQueue {
 }
 
 impl AudioQueue {
-    /// The commands, for [`AudioEngine::step`].
     pub fn commands(&mut self) -> &mut rtrb::Consumer<SoundCmd> {
         &mut self.cmds
     }
 
-    /// Whether no key sound is waiting.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.cmds.is_empty()
     }
 
-    /// Key sounds waiting.
     #[must_use]
     pub fn len(&self) -> usize {
         self.cmds.slots()
     }
 
-    /// Sounds dropped because the queue was full.
     #[must_use]
     pub fn dropped(&self) -> u64 {
         self.dropped.load(Ordering::Relaxed)
     }
 
-    /// Commands the queue has taken so far, read with `Acquire`.
     #[must_use]
     pub fn accepted(&self) -> u64 {
         self.accepted.load(Ordering::Acquire)
     }
 
-    /// The count behind [`accepted`](Self::accepted), shared with the side
-    /// that hands the queue on, which reads it after the queue has gone.
     #[must_use]
     pub fn accepted_count(&self) -> Arc<AtomicU64> {
         Arc::clone(&self.accepted)
     }
 }
 
-/// The link between logic and audio: a command queue holding `capacity`
-/// sounds, for a play whose time is the output's.
 #[must_use]
 pub fn audio_link(capacity: usize) -> (AudioSink, AudioQueue) {
     audio_link_at(capacity, TimeUs(0))
 }
 
-/// [`audio_link`] for a play whose time 0 lies at `origin` on the output's
-/// timeline: each command's origin is moved onto that timeline.
 #[must_use]
 pub fn audio_link_at(capacity: usize, origin: TimeUs) -> (AudioSink, AudioQueue) {
     let (producer, consumer) = rtrb::RingBuffer::new(capacity);
@@ -160,9 +121,6 @@ pub fn audio_link_at(capacity: usize, origin: TimeUs) -> (AudioSink, AudioQueue)
     )
 }
 
-/// The runner's audio side: an engine playing into a simulated or recording
-/// output, which the runner wakes whenever the output's next buffer event is
-/// due. `O` is [`::audio::SimDevice`] or [`::audio::RecordingOutput`] around one.
 #[derive(Debug)]
 pub struct RunnerAudio<O> {
     engine: AudioEngine,
@@ -170,36 +128,25 @@ pub struct RunnerAudio<O> {
 }
 
 impl<O: AudioOutput + Wakes> RunnerAudio<O> {
-    /// `engine` playing into `output`; the engine's chart time 0 is the
-    /// runner clock's 0.
     #[must_use]
     pub fn new(engine: AudioEngine, output: O) -> Self {
         Self { engine, output }
     }
 
-    /// The engine.
     #[must_use]
     pub fn engine(&self) -> &AudioEngine {
         &self.engine
     }
 
-    /// The engine, to restart or adjust it between plays.
     pub(crate) fn engine_mut(&mut self) -> &mut AudioEngine {
         &mut self.engine
     }
 
-    /// The output.
     #[must_use]
     pub fn output(&self) -> &O {
         &self.output
     }
 
-    /// Runs every engine step whose buffer event is due before `now` (with
-    /// `through`, at `now` too), in time order.
-    ///
-    /// # Errors
-    ///
-    /// The output's failure.
     pub(crate) fn step(
         &mut self,
         now: TimeUs,
@@ -215,29 +162,16 @@ impl<O: AudioOutput + Wakes> RunnerAudio<O> {
         }
     }
 
-    /// When the output's next buffer event is due.
     pub(crate) fn next_wake(&self) -> TimeUs {
         self.output.next_wake()
     }
 
-    /// Runs one engine step, for the output's next buffer event.
-    ///
-    /// # Errors
-    ///
-    /// The output's failure.
     pub(crate) fn wake(&mut self, queue: &mut AudioQueue) -> Result<(), OutputError> {
         self.engine
             .step(&mut self.output, queue.commands())
             .map(|_| ())
     }
 
-    /// [`wake`](Self::wake), asking `admit` for a held transport in the
-    /// pass whose block reaches its commit point
-    /// ([`AudioEngine::step_admitting`]): what that pass did with it.
-    ///
-    /// # Errors
-    ///
-    /// The output's failure.
     pub(crate) fn wake_admitting(
         &mut self,
         queue: &mut AudioQueue,
@@ -248,18 +182,13 @@ impl<O: AudioOutput + Wakes> RunnerAudio<O> {
             .map(|r| r.transport)
     }
 
-    /// Stops the play's audio (an abort): voices, pending starts and the
-    /// remaining BGM stop, and queued key sounds are discarded.
     pub(crate) fn cancel(&mut self, queue: &mut AudioQueue) {
         self.engine.stop();
         while queue.commands().pop().is_ok() {}
     }
 }
 
-/// An output whose next buffer event time is known in advance, so a
-/// threadless runner can wake it at the right moment.
 pub trait Wakes {
-    /// When the next buffer event happens.
     fn next_wake(&self) -> TimeUs;
 }
 
@@ -307,14 +236,12 @@ mod tests {
             })
         );
         assert!(queue.commands().pop().is_err());
-        // Without an origin, the event time stands in.
         sink.receive(&event(play, None));
         assert_eq!(queue.commands().pop().unwrap().origin, TimeUs(5_000));
     }
 
     #[test]
     fn a_play_away_from_the_output_origin_moves_each_origin_onto_it() {
-        // The play's time 0 is at 2.5 s on the output's timeline.
         let (mut sink, mut queue) = audio_link_at(2, TimeUs(2_500_000));
         let play = JudgeEventKind::PlaySound {
             lane: Lane::SCRATCH,

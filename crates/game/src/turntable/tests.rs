@@ -10,8 +10,6 @@ use crate::settings::{DeviceSettings, LaneKey};
 
 const MS: i64 = 1_000;
 
-/// A controller whose scratch is its turntable axis and two buttons,
-/// button 1 its Positive and button 2 its Negative direction.
 fn plan(reversed: bool, quantum: Option<AxisQuantum>) -> AdjustmentPlan {
     let mut k = KeyConfigs::from(&DeviceSettings::default());
     k.controller.lanes = [axis_control(0x01, 0x30).0, 1, 2]
@@ -74,7 +72,6 @@ fn digital_flags_follow_holds_losses_and_verified_resyncs() {
     assert_eq!(flags(&d), (true, false));
     d.observe(&at(2, TapEvent::Press(neg)));
     assert_eq!(flags(&d), (true, true));
-    // Both are published; the frame applies the priority.
     assert_eq!(d.input().direction(TimeUs(0), [false; 2]), Turn::Negative);
     d.observe(&at(3, TapEvent::Release(neg)));
     assert_eq!(flags(&d), (true, false));
@@ -101,9 +98,6 @@ fn digital_flags_follow_holds_losses_and_verified_resyncs() {
     assert_eq!(flags(&d), (false, false));
 }
 
-/// Every axis turns the mark, with or without a cover-adjustment
-/// quantum: the plan drops a relative or non-wrapping axis without one,
-/// the device does not.
 #[test]
 fn the_turn_step_takes_every_axis_before_the_quantum() {
     for quantum in [None, AxisQuantum::per_step(5)] {
@@ -116,7 +110,6 @@ fn the_turn_step_takes_every_axis_before_the_quantum() {
                 quantum.is_some() || revolution != 0
             );
             d.observe(&o);
-            // The default press threshold is 2 and the release 100 ms.
             assert_eq!(
                 d.input().analog,
                 Some(AnalogTurn {
@@ -125,7 +118,6 @@ fn the_turn_step_takes_every_axis_before_the_quantum() {
                 }),
                 "{quantum:?} {revolution}"
             );
-            // A reversal presses the other way.
             d.observe(&axis(&plan, 20, -2, revolution));
             assert_eq!(
                 d.input().analog,
@@ -136,7 +128,6 @@ fn the_turn_step_takes_every_axis_before_the_quantum() {
             );
         }
     }
-    // The adjustment's reversal turns it the other way.
     let plan = plan(true, None);
     let mut d = ScratchDevice::new(&plan);
     d.observe(&axis(&plan, 10, 3, 0));
@@ -157,20 +148,15 @@ fn a_frame_expires_the_analog_press_then_takes_negative_first() {
         analog,
     };
     let none = [false; 2];
-    // Analog Negative over digital Positive until its deadline.
     let a = s(true, false, analog(true));
     assert_eq!(a.direction(TimeUs(99), none), Turn::Negative);
     assert_eq!(a.direction(TimeUs(100), none), Turn::Positive);
-    // Digital Negative throughout.
     let b = s(false, true, analog(false));
     assert_eq!(b.direction(TimeUs(99), none), Turn::Negative);
     assert_eq!(b.direction(TimeUs(100), none), Turn::Negative);
-    // Nothing digital: idle after it.
     let c = s(false, false, analog(true));
     assert_eq!(c.direction(TimeUs(99), none), Turn::Negative);
     assert_eq!(c.direction(TimeUs(100), none), Turn::Idle);
-    // Autoplay's presses join: a Negative of either wins over a Positive
-    // of the other.
     let d = s(false, true, None);
     assert_eq!(d.direction(TimeUs(0), [true, false]), Turn::Negative);
     let e = s(true, false, None);
@@ -210,9 +196,6 @@ fn scratch_notes_mark_charge_ends_by_the_charts_mode() {
     }
 }
 
-// The probes of the pinned source (`KeyInputProccessor.input` at chosen
-// times): the clock reproduces their printed values.
-
 fn clock_at(ticks: impl IntoIterator<Item = (i64, Turn)>) -> super::TurntableClock {
     let mut c = super::TurntableClock::default();
     c.adopt(1);
@@ -222,8 +205,6 @@ fn clock_at(ticks: impl IntoIterator<Item = (i64, Turn)>) -> super::TurntableClo
     c
 }
 
-/// Idle for 600 ms: the source's `scratch` is 1 560 (−100°), and the
-/// follower adds +100°.
 #[test]
 fn idle_600_ms_turns_minus_100_degrees() {
     let c = clock_at((0..=60).map(|i| (i * 10, Turn::Idle)));
@@ -235,8 +216,6 @@ fn idle_600_ms_turns_minus_100_degrees() {
     );
 }
 
-/// A first tick 500 ms after the play state began adds 0: the angle
-/// counts from it.
 #[test]
 fn a_late_first_tick_adds_nothing() {
     let mut c = super::TurntableClock::default();
@@ -249,8 +228,6 @@ fn a_late_first_tick_adds_nothing() {
     assert_eq!(c.source_sixths(), 1_560);
 }
 
-/// Positive for 300 ms turns −150°, then Negative +50°, then both
-/// (Negative wins) +50° more.
 #[test]
 fn positive_then_negative_then_both() {
     let both = ScratchInput {
@@ -279,7 +256,6 @@ fn positive_then_negative_then_both() {
 fn pause_resume_and_another_play_state() {
     let mut c = clock_at([(0, Turn::Idle), (100, Turn::Idle)]);
     let held = c.source_sixths();
-    // Another number's pause is ignored.
     c.pause(2);
     c.tick(TimeUs(200 * MS), Turn::Idle);
     assert_eq!(c.source_sixths(), held - 100);
@@ -287,7 +263,6 @@ fn pause_resume_and_another_play_state() {
     c.pause(1);
     c.tick(TimeUs(5_000 * MS), Turn::Idle);
     assert_eq!(c.source_sixths(), held);
-    // Another number's resume is ignored; its own sets a fresh baseline.
     c.resume(2);
     c.tick(TimeUs(6_000 * MS), Turn::Idle);
     assert_eq!(c.source_sixths(), held);
@@ -296,18 +271,15 @@ fn pause_resume_and_another_play_state() {
     assert_eq!(c.source_sixths(), held);
     c.tick(TimeUs(7_010 * MS), Turn::Idle);
     assert_eq!(c.source_sixths(), held - 10);
-    // A resume of a running clock keeps its baseline.
     c.resume(1);
     c.tick(TimeUs(7_020 * MS), Turn::Idle);
     assert_eq!(c.source_sixths(), held - 20);
-    // Another play state starts it over.
     c.adopt(2);
     assert_eq!(c.source_sixths(), 0);
     c.tick(TimeUs(8_000 * MS), Turn::Idle);
     assert_eq!(c.source_sixths(), 0);
 }
 
-/// A note for the state-machine fixtures.
 fn note(ms: i64, kind: ScratchNoteKind) -> ScratchNote {
     ScratchNote {
         time: TimeUs(ms * MS),
@@ -319,7 +291,6 @@ fn tap(ms: i64) -> ScratchNote {
     note(ms, ScratchNoteKind::Tap)
 }
 
-/// A long note from `from` to `to` ms: its start and end events.
 fn ln(from: i64, to: i64, charge: bool) -> [ScratchNote; 2] {
     [
         note(
@@ -340,15 +311,11 @@ fn every(from: i64, to: i64, step: i64) -> Vec<i64> {
         .collect()
 }
 
-/// One update of `s` at chart µs `t` over `notes`, and the presses it
-/// gives.
 fn update(s: &mut super::AutoplayScratch, notes: &[ScratchNote], t: i64) -> [bool; 2] {
     s.update(notes, TimeUs(t));
     s.pressed()
 }
 
-/// The direction autoplay alone gives at each chart µs of `times`,
-/// updated in that order, and at each from a fresh state.
 fn turns(notes: &[ScratchNote], times: &[i64]) -> Vec<Turn> {
     let direction = |pressed| ScratchInput::NONE.direction(TimeUs(0), pressed);
     let mut s = super::AutoplayScratch::NEW;
@@ -401,8 +368,6 @@ fn a_long_note_turns_for_its_length_at_least_80_ms() {
     );
 }
 
-/// A charge note's end turns the turntable back, the reverse turn that
-/// end is played with.
 // Source: SF-010
 #[test]
 fn a_charge_end_turns_back_for_80_ms() {
@@ -414,11 +379,9 @@ fn a_charge_end_turns_back_for_80_ms() {
     );
 }
 
-/// Presses closer than 80 ms join, Negative first.
 #[test]
 fn presses_overlap_as_a_union() {
     use Turn::{Idle, Negative, Positive};
-    // Two taps: Positive over [1 000, 1 120) ms.
     let times = [
         999_999, 1_000_000, 1_079_999, 1_080_000, 1_119_999, 1_120_000,
     ];
@@ -426,15 +389,11 @@ fn presses_overlap_as_a_union() {
         turns(&[tap(1_000), tap(1_040)], &times),
         [Idle, Positive, Positive, Positive, Positive, Idle]
     );
-    // A charge end, then a tap: Negative over [1 000, 1 080), then
-    // Positive to 1 120.
     let [s, e] = ln(500, 1_000, true);
     assert_eq!(
         turns(&[s, e, tap(1_040)], &times),
         [Positive, Negative, Negative, Positive, Positive, Idle]
     );
-    // A charge end, then a long note: Negative over [1 000, 1 080), then
-    // Positive to 1 500.
     let [c, d] = ln(1_040, 1_500, false);
     let times = [1_000_000, 1_079_999, 1_080_000, 1_499_999, 1_500_000];
     assert_eq!(
@@ -443,8 +402,6 @@ fn presses_overlap_as_a_union() {
     );
 }
 
-/// Plain long notes 1 ms apart, a frame every ms: both turn, idle for the
-/// millisecond between.
 #[test]
 fn adjacent_long_notes_both_turn() {
     let [a, b] = ln(500, 1_000, false);
@@ -463,8 +420,6 @@ fn adjacent_long_notes_both_turn() {
     assert_eq!(turns(&[a, b, c, d], &times), want);
 }
 
-/// The presses at chart µs `t` by definition: the notes' intervals that
-/// hold `t`, over every note.
 fn defined(notes: &[ScratchNote], t: i64) -> [bool; 2] {
     let hold = 80 * MS;
     let mut out = [false; 2];
@@ -483,9 +438,6 @@ fn defined(notes: &[ScratchNote], t: i64) -> [bool; 2] {
     out
 }
 
-/// Whatever the calls before, the presses at a chart time are the
-/// definition's: frames every ms, at 60 Hz, irregular with repeated
-/// times and steps back, and first calls late in the chart.
 #[test]
 fn the_press_depends_on_chart_time_alone() {
     let mut notes = vec![tap(0), tap(1_000), tap(1_040)];
@@ -521,13 +473,10 @@ fn the_press_depends_on_chart_time_alone() {
             );
         }
     }
-    // A first call at 5 s, its tap at 1 s long past: idle.
     let mut st = super::AutoplayScratch::NEW;
     assert_eq!(update(&mut st, &[tap(1_000)], 5_000 * MS), [false; 2]);
 }
 
-/// The Positive intervals equal the generated input's presses of the
-/// scratch key: a tap held 80 ms, a long note held to its end.
 #[test]
 fn a_tap_turns_as_long_as_autoplay_holds_it() {
     let chart = ChartBuilder::new(120_000)
@@ -575,10 +524,6 @@ fn a_tap_turns_as_long_as_autoplay_holds_it() {
     assert_eq!(turned, held);
 }
 
-/// A press whose deadline passed before a movement is released first, as
-/// the evaluator releases it: a movement below the press threshold then
-/// presses nothing. At the deadline itself the movement comes first and
-/// holds the press.
 #[test]
 fn an_expired_press_is_released_before_a_later_movement() {
     for (late_ms, held) in [(101, false), (100, true)] {
@@ -586,7 +531,6 @@ fn an_expired_press_is_released_before_a_later_movement() {
         let mut d = ScratchDevice::new(&plan);
         d.observe(&axis(&plan, 0, 2, 0));
         assert!(d.input().analog.is_some());
-        // The hold threshold is 1, the press threshold 2.
         d.observe(&axis(&plan, late_ms, 1, 0));
         assert_eq!(d.input().analog.is_some(), held, "{late_ms} ms");
     }

@@ -58,9 +58,8 @@ pub fn remove_name(path: &Path) -> io::Result<()> {
     }
 }
 
-/// Removes the symbolic link or junction at `path`: a file link is removed
-/// as a file, a folder link or junction as a folder; either removes only
-/// the link.
+/// A file link is removed as a file, a folder link or junction as a folder;
+/// either removes only the link.
 fn remove_link(path: &Path) -> io::Result<()> {
     fs::remove_file(path).or_else(|e| fs::remove_dir(path).map_err(|_| e))
 }

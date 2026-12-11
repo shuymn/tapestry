@@ -1,7 +1,3 @@
-//! The logic step against source queues: the consumer order of design.md
-//! "Watermark", staging, retirement, the input budget, abort, and the guards
-//! that keep the record honest.
-
 mod common;
 
 use bms_model::{Chart, ChartBuilder, TimeUs};
@@ -20,7 +16,6 @@ const CONFIG: LogicConfig = LogicConfig {
     effects: 64,
 };
 
-/// A budget of `inputs` control events, plus one disconnect per source.
 fn budget(inputs: usize) -> LogicConfig {
     LogicConfig {
         judge: eval::JudgeAssist::Off,
@@ -66,9 +61,6 @@ fn disconnected(at: i64, source: u16) -> PhysicalInputEvent {
     }
 }
 
-/// A reader whose producer pushes and publishes a press right after the
-/// consumer's first empty pop: between that pop and the next watermark
-/// read.
 struct Racing {
     reader: SourceReader,
     writer: SourceWriter,
@@ -98,8 +90,6 @@ impl SourceRead for Racing {
 
 #[test]
 fn boundary_press_published_between_pop_and_watermark_read_is_judged() {
-    // A tap at 1 s; the tapestry preset's late BAD edge is 180 ms, so its
-    // miss deadline, and the press, are at 1 180 000 µs.
     let chart = taps(&[(1, 1_000)]);
     let rule = rules::tapestry();
     let dev = device(&[0]);
@@ -122,8 +112,6 @@ fn boundary_press_published_between_pop_and_watermark_read_is_judged() {
     )
     .unwrap();
 
-    // The watermark was read before the empty pop, so the miss at the late
-    // edge is not final yet.
     let first = logic.advance_to(TimeUs(late_edge + 500));
     assert_eq!(first.watermark, Some(TimeUs(late_edge - 1)));
     assert_eq!(first.emitted, 0);
@@ -144,7 +132,6 @@ fn event_beyond_published_watermark_stays_staged() {
     let rule = rules::tapestry();
     let dev = device(&[0]);
     let (mut writer, reader) = source_queue(16);
-    // Pushed, but the publication is still behind the first of them.
     writer.push(press(1_000_000, 0, lane(1))).unwrap();
     writer.push(press(1_100_000, 0, lane(2))).unwrap();
     writer.publish(TimeUs(999_999));
@@ -153,7 +140,6 @@ fn event_beyond_published_watermark_stays_staged() {
     let a = logic.advance_to(TimeUs(1_000_500));
     assert_eq!(a.watermark, Some(TimeUs(999_999)));
     assert_eq!(a.emitted, 0);
-    // Popping stopped after the first event beyond the watermark.
     assert_eq!(logic.record().events, vec![press(1_000_000, 0, lane(1))]);
 
     writer.publish(TimeUs(1_000_000));
@@ -200,7 +186,6 @@ fn removed_source_drains_then_retires_while_another_remains() {
     kept.publish(TimeUs(450_000));
     let mut logic = logic(&chart, &rule, &dev, vec![r0, r1], CONFIG);
 
-    // The closed source still bounds the watermark while it drains.
     let a = logic.advance_to(TimeUs(451_000));
     assert_eq!(a.watermark, Some(TimeUs(450_000)));
     assert_eq!(
@@ -210,7 +195,6 @@ fn removed_source_drains_then_retires_while_another_remains() {
     kept.publish(TimeUs(700_000));
     let b = logic.advance_to(TimeUs(701_000));
     assert_eq!(b.watermark, Some(TimeUs(500_000)));
-    // Drained and retired: the open source alone sets the watermark.
     kept.push(press(900_000, 1, lane(2))).unwrap();
     kept.publish(TimeUs(950_000));
     let c = logic.advance_to(TimeUs(951_000));
@@ -237,8 +221,6 @@ fn losing_every_source_aborts_before_advancing() {
         Some(TimeUs(200_000))
     );
 
-    // Both devices go in the same batch, after the note's miss deadline
-    // (480 000 µs): their final watermarks would finalize the miss.
     let mut writers = [w0, w1];
     for (s, w) in (0..).zip(&mut writers) {
         w.push(disconnected(500_000, s)).unwrap();
@@ -250,7 +232,6 @@ fn losing_every_source_aborts_before_advancing() {
     assert_eq!(a.aborted, Some(AbortCause::LastSourceRemoved));
     assert_eq!(logic.finalized(), Some(TimeUs(200_000)));
     let record = logic.record();
-    // The tails are recorded, not evaluated.
     assert_eq!(
         record.events,
         vec![disconnected(500_000, 0), disconnected(500_000, 1)]
@@ -284,7 +265,6 @@ fn equal_time_group_beyond_the_budget_aborts_unevaluated() {
     let rule = rules::tapestry();
     let dev = device(&[0]);
     let (mut writer, reader) = source_queue(4);
-    // One batch of two presses, and a budget of one input (the one source's disconnect allowance).
     writer.push(press(1_000_000, 0, lane(1))).unwrap();
     writer.push(press(1_000_000, 0, lane(2))).unwrap();
     writer.publish(TimeUs(1_000_000));
@@ -296,7 +276,6 @@ fn equal_time_group_beyond_the_budget_aborts_unevaluated() {
     assert!(logic.overflowed());
     let record = logic.record();
     assert_eq!(record.events, vec![press(1_000_000, 0, lane(1))]);
-    // Nothing was finalized, so there is nothing to re-evaluate.
     assert_eq!(record.finalized, None);
     assert_eq!(record.eval_input(), None);
     assert_eq!(logic.advance_to(TimeUs(2_000_000)).watermark, None);
@@ -313,9 +292,6 @@ fn input_beyond_the_budget_aborts_at_the_finalized_watermark() {
     w1.publish(TimeUs(999_999));
     let mut logic = logic(&chart, &rule, &dev, vec![r0, r1], budget(1));
     logic.advance_to(TimeUs(1_000_000));
-    // Four inputs over two sources against a budget of three (one control
-    // event and two disconnect allowances), which is
-    // shared: no single source exceeds it.
     w0.push(press(1_000_000, 0, lane(1))).unwrap();
     w0.push(press(1_100_000, 0, lane(2))).unwrap();
     w1.push(press(1_200_000, 1, lane(3))).unwrap();
@@ -348,7 +324,6 @@ fn input_at_or_before_the_finalized_watermark_aborts() {
     writer.publish(TimeUs(1_000_000));
     let mut logic = logic(&chart, &rule, &dev, vec![reader], CONFIG);
     logic.advance_to(TimeUs(1_000_500));
-    // A producer breaking the protocol: an event below its publication.
     writer.push(press(900_000, 0, lane(1))).unwrap();
     writer.publish(TimeUs(1_100_000));
     let a = logic.advance_to(TimeUs(1_100_500));
@@ -391,7 +366,6 @@ fn abort_keeps_queued_events_and_stops_advancing() {
     let mut logic = logic(&chart, &rule, &dev, vec![reader], CONFIG);
     logic.advance_to(TimeUs(1_200_500));
     assert_eq!(judgments(logic.events()).len(), 1);
-    // Queued and published, then the play aborts before the next step.
     writer.push(press(1_500_000, 0, lane(2))).unwrap();
     writer.publish(TimeUs(1_600_000));
     logic.abort(AbortCause::FocusLoss);
@@ -400,7 +374,6 @@ fn abort_keeps_queued_events_and_stops_advancing() {
 
     assert_eq!(a.watermark, None);
     assert_eq!(a.emitted, 0);
-    // The first cause stays.
     assert_eq!(a.aborted, Some(AbortCause::FocusLoss));
     assert!(!logic.overflowed());
     let record = logic.record();
@@ -431,13 +404,9 @@ fn abort_tail_beyond_the_budget_marks_overflow() {
 
 #[test]
 fn disconnect_after_a_full_d8_window_fits_the_budget() {
-    // A tap at 3 s on lane 1; the inputs below play lane 7, which has none.
     let chart = taps(&[(1, 3_000)]);
     let rule = rules::tapestry();
     let dev = device(&[0, 0]);
-    // design.md "Recording Capacity": one bound button per source, pressed and
-    // released 30 times a second over a 2 s window: 2 × 60 × 2 = 240 control
-    // events.
     let inputs = common::window_capacity(TimeUs(0), TimeUs(2_000_000), 2);
     assert_eq!(inputs, 240);
     let (mut w0, r0) = source_queue(256);
@@ -461,7 +430,6 @@ fn disconnect_after_a_full_d8_window_fits_the_budget() {
     let mut logic = logic(&chart, &rule, &dev, vec![r0, r1], budget(inputs));
     logic.advance_to(TimeUs(2_000_000));
     assert_eq!(logic.record().events.len(), 240);
-    // The window is spent; source 0 is then removed while source 1 stays.
     w0.push(disconnected(2_000_000, 0)).unwrap();
     w0.close(TimeUs(2_000_000));
     w1.publish(TimeUs(2_100_000));
@@ -480,8 +448,6 @@ fn source_beyond_its_share_of_the_window_aborts() {
     let dev = device(&[0, 0]);
     let (mut w0, r0) = source_queue(4);
     let (w1, r1) = source_queue(4);
-    // No control events in the window: each source may stage only its
-    // disconnect, though the shared budget (two) has room for both.
     w0.push(press(1_000_000, 0, lane(1))).unwrap();
     w0.push(press(1_100_000, 0, lane(2))).unwrap();
     w0.publish(TimeUs(1_200_000));
@@ -507,7 +473,6 @@ fn overflow_abort_from_the_caller_marks_overflow() {
     assert!(logic.overflowed());
 }
 
-/// A source that never publishes anything.
 struct Silent;
 
 impl SourceRead for Silent {
@@ -568,11 +533,6 @@ fn evaluator_refusal_is_reported() {
     );
 }
 
-/// A frozen step (`Logic::hold`) takes the queued input into the record
-/// and stages it, with no evaluation, emission or new watermark; over
-/// several frozen steps, input beyond the budget aborts the play
-/// (overflow) as an advance does, at the watermark the last advance
-/// finalized.
 #[test]
 fn frozen_steps_take_input_and_overflow_as_advances_do() {
     let chart = taps(&[(1, 1_000), (2, 1_100), (3, 1_200)]);
@@ -596,8 +556,6 @@ fn frozen_steps_take_input_and_overflow_as_advances_do() {
     w.push(press(1_100_000, 0, lane(2))).unwrap();
     w.publish(TimeUs(1_150_000));
     assert_eq!(logic.hold().aborted, None);
-    // The budget holds two control events and the source's disconnect
-    // allowance: the third press fills it, the fourth overflows.
     w.push(press(1_200_000, 0, lane(3))).unwrap();
     w.push(press(1_250_000, 0, lane(3))).unwrap();
     w.publish(TimeUs(1_300_000));
@@ -608,9 +566,6 @@ fn frozen_steps_take_input_and_overflow_as_advances_do() {
     assert_eq!(logic.record().finalized, Some(TimeUs(500_000)));
 }
 
-/// A frozen step finds the last source closed as an advance does: the
-/// play is aborted (last source removed) at the watermark already
-/// finalized, its tail recorded.
 #[test]
 fn a_frozen_step_finds_the_last_source_removed() {
     let chart = taps(&[(1, 1_000)]);
@@ -629,9 +584,6 @@ fn a_frozen_step_finds_the_last_source_removed() {
     assert_eq!(logic.record().events, [disconnected(300_000, 0)]);
 }
 
-/// A fade-out started with `Logic::enter_fade` is in both views at once:
-/// the one the logic side reads (`Logic::view`) and the one the render side
-/// acquires; before it, neither has one.
 #[test]
 fn enter_fade_reaches_both_views() {
     let chart = taps(&[(1, 1_000)]);

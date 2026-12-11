@@ -1,14 +1,3 @@
-//! What a play reserves right after recording opens, before it is handed
-//! to audio and the screen, measured: the bytes the
-//! constructors allocate for the logic step and the live play's buffers match
-//! [`Reservation`], the recording policy's account (design.md "Recording
-//! Capacity").
-//!
-//! A global allocator sums the bytes allocated on threads that opted in;
-//! this file holds a single test. It runs in the dev profile only: it
-//! measures a buffer that is built and dropped unread, which an optimized
-//! build may leave out.
-
 mod common;
 
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -64,7 +53,6 @@ static GLOBAL: Summing = Summing;
 
 #[test]
 fn reservation_matches_what_a_play_allocates() {
-    // 300 taps, 40 long notes and 25 mines, over three sources.
     let mut b = ChartBuilder::new(150_000);
     for i in 0..300 {
         let l = lane(u8::try_from(i % 6).unwrap() + 1);
@@ -85,9 +73,6 @@ fn reservation_matches_what_a_play_allocates() {
     let dev = device(&[0, 0, 0]);
     let effects = 1_000;
     let r = Reservation::of(&chart, &rule, bms_model::LnMode::Ln, &dev, effects).unwrap();
-    // The judgment bins' terms, from the actual sizes and counts: the six
-    // copies of the bins and 2 bytes for each of the 365 objects, mines
-    // included, each of them in the fixed part.
     assert_eq!(size_of::<JudgeBins>(), 18_448);
     assert_eq!(r.judge_bins, JUDGE_BIN_COPIES * size_of::<JudgeBins>());
     assert_eq!(JUDGE_BIN_COPIES, 1 + VIEW_NOTE_COPIES);
@@ -107,8 +92,6 @@ fn reservation_matches_what_a_play_allocates() {
     assert_eq!(r10.note_bins, 20_000);
     assert_eq!(r10.judge_bins, r.judge_bins);
     assert!(r10.fixed >= r10.judge_bins + r10.note_bins + SMALL_PARTS_BYTES);
-    // A play's reservations, as `live` makes them: the logic step, the
-    // audio command queue and the copy of the events.
     let measure = |inputs: usize| {
         let readers: Vec<_> = (0..3).map(|_| source_queue(4).1).collect();
         let config = LogicConfig {
@@ -133,7 +116,6 @@ fn reservation_matches_what_a_play_allocates() {
         assert!(logic.bin_judgments(&chart, &profile));
         let audio = audio_link_at(logic.max_events(), TimeUs(0));
         let live: Vec<JudgeEvent> = Vec::with_capacity(logic.max_events());
-        // The view the play's end takes.
         let view = logic.view();
         TRACK.with(|t| t.set(false));
         drop((logic, side, audio, live, view));
@@ -141,10 +123,7 @@ fn reservation_matches_what_a_play_allocates() {
     };
     let (small, large) = (1_000, 101_000);
     let (at_small, at_large) = (measure(small), measure(large));
-    // Every byte that grows with the capacity is counted exactly.
     assert_eq!(at_large - at_small, r.per_input * (large - small));
-    // The rest is the chart's tables and small fixed parts, within their
-    // allowances.
     assert!(
         at_small <= r.bytes(small),
         "{at_small} > {}",
@@ -155,10 +134,6 @@ fn reservation_matches_what_a_play_allocates() {
         "{} unaccounted",
         r.bytes(small) - at_small
     );
-    // Every copy of the note facts, the evaluator's and the view's, is
-    // counted at its exact size: a chart one note longer on a lane whose
-    // bits fill their words takes one more word in each, and the
-    // reservation's fixed part still covers it.
     let lane_of = |notes: i64| {
         let mut b = ChartBuilder::new(150_000);
         for i in 0..notes {
@@ -201,10 +176,6 @@ fn reservation_matches_what_a_play_allocates() {
         full <= full_r && over <= over_r,
         "{full} {full_r} {over} {over_r}"
     );
-    // The evaluator's tables grow by the same bytes per note across a
-    // power of two (127, 128, 129 notes on one lane), within the per-object
-    // allowance: reserved at their size, never grown by doubling. Its note
-    // facts' bits, whole words per lane, are taken out.
     let tables = |notes: i64| {
         let mut b = ChartBuilder::new(150_000);
         for i in 0..notes {

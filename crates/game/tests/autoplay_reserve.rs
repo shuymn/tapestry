@@ -1,14 +1,3 @@
-//! An autoplay session's own buffers in the recording reservation (design.md
-//! "Autoplay", "Recording Capacity"), measured: the source queue that holds the
-//! whole stream, the generated events and the merged schedule are charged as
-//! allocated, at their peak, and a chart whose charges take it just over the
-//! budget is refused before any of them is allocated.
-//!
-//! A global allocator sums the bytes allocated on threads that opted in;
-//! this file holds a single test. It runs in the dev profile only: it
-//! measures buffers that are built and dropped unread, which an optimized
-//! build may leave out.
-
 mod common;
 
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -67,7 +56,6 @@ unsafe impl GlobalAlloc for Summing {
 #[global_allocator]
 static GLOBAL: Summing = Summing;
 
-/// The bytes `f` allocates, and what it returns.
 fn measured<T>(f: impl FnOnce() -> T) -> (usize, T) {
     BYTES.store(0, Ordering::Relaxed);
     TRACK.with(|t| t.set(true));
@@ -106,8 +94,6 @@ impl ChartIngest for Built {
 
 const EFFECTS: usize = 4_096;
 
-/// `notes` sounded taps over the eight lanes, 1 ms apart, and `bgm` BGM
-/// events at the start.
 fn chart(notes: i64, bgm: usize) -> Chart {
     let mut b = ChartBuilder::new(150_000).sound("k.wav");
     for i in 0..notes {
@@ -154,9 +140,6 @@ fn loaded(dir: &Path, chart: &Chart) -> Loaded {
     Loaded::load(root, settings, &path, config, parts).unwrap()
 }
 
-/// What an autoplay play of `chart` reserves, counted here on its own: the
-/// play's reservation for a window of exactly its events, plus the queue
-/// holding them all, the generated events and the merged schedule.
 fn expected(chart: &Chart) -> (usize, usize) {
     let device = DeviceSettings {
         keyboard: KeyConfig::autoplay(),
@@ -187,10 +170,6 @@ fn autoplay_buffers_are_charged_and_admitted_before_they_exist() {
         .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
         .unwrap();
 
-    // What the session allocates for itself is what is charged: the
-    // events and the schedule in `autoplay` (beyond its plan's probe, which
-    // is freed), and the queue the input side makes for each play. Each
-    // returns the bytes allocated beyond the charge.
     let unaccounted = |c: &Chart| {
         let session = loaded(dir.path(), c);
         let (plan_bytes, plan) = measured(|| session.plan(&[DeviceKind::Keyboard], &[Vec::new()]));
@@ -212,19 +191,12 @@ fn autoplay_buffers_are_charged_and_admitted_before_they_exist() {
         assert!(own >= charge, "{own} allocated, {charge} charged");
         own - charge
     };
-    // Beyond the charges, only small fixed parts (the recorded control
-    // list, the queue's shared state, copies of the key config while
-    // planning): the same for a chart twice the size, so nothing that
-    // grows with the chart (a sort's workspace, a vector grown by
-    // doubling, a second copy of the schedule) is left uncharged.
     let (a, b) = (
         unaccounted(&chart(3_000, 40)),
         unaccounted(&chart(6_000, 80)),
     );
     assert_eq!(a, b);
     assert!(a <= 1_024, "{a} bytes unaccounted");
-    // The audio engine takes the schedule as it is: building it with the
-    // schedule allocates what it does with none.
     let small = chart(3_000, 40);
     let schedule = loaded(dir.path(), &small).autoplay().unwrap().schedule;
     let bank = common::bank(&small);
@@ -239,12 +211,6 @@ fn autoplay_buffers_are_charged_and_admitted_before_they_exist() {
     assert!(!schedule.is_empty());
     assert_eq!(engine(schedule), engine(Vec::new()));
 
-    // A chart whose autoplay charges take it just over the budget (by at
-    // most one schedule entry) is refused, and allocates nothing beyond
-    // its plan's probe; one BGM event fewer fits. Without any one of the
-    // charges it would fit.
-    // The bytes per note as a ratio: the note facts' whole words per lane
-    // make it fractional.
     let (base, _) = expected(&chart(1_000, 0));
     let (double, _) = expected(&chart(2_000, 0));
     let notes = (RECORDING_MEMORY - base) * 1_000 / (double - base) + 1_000 - 2;
@@ -281,10 +247,6 @@ fn autoplay_buffers_are_charged_and_admitted_before_they_exist() {
     assert!(session.plan(&[DeviceKind::Keyboard], &[Vec::new()]).is_ok());
     drop(session);
 
-    // The same over-budget chart with a rank the evaluator refuses
-    // (`#DEFEXRANK 3000000`, edges past 2^32 µs): the refusal comes from the
-    // plan too, before the stream is made, never an admission that skipped
-    // the check.
     let mut unranked = over;
     unranked.meta.judgment_headers = vec![JudgmentHeader {
         name: JudgmentHeaderName::DefExRank,

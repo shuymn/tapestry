@@ -1,8 +1,3 @@
-//! Sound sets: the scan, each kind's resolution, the recovery state that
-//! quarantines a set a launch ended while decoding, and one pick's decode
-//! under its markers (design.md "Audio", system sounds; "Threat Model",
-//! T18). The sounds are tiny WAV files written here.
-
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -23,7 +18,6 @@ fn tmp() -> tempfile::TempDir {
         .unwrap()
 }
 
-/// A 16-bit mono WAV at 48 kHz holding `frames` frames of `value`.
 fn wav(frames: usize, value: i16) -> Vec<u8> {
     let data = u32::try_from(frames * 2).unwrap();
     let mut b = Vec::new();
@@ -45,7 +39,6 @@ fn wav(frames: usize, value: i16) -> Vec<u8> {
     b
 }
 
-/// Writes a short sound at `dir/name`, making its folders.
 fn put(dir: &Path, name: &str) -> PathBuf {
     put_bytes(dir, name, &wav(64, 100))
 }
@@ -61,7 +54,6 @@ fn canon(p: &Path) -> PathBuf {
     p.canonicalize().unwrap()
 }
 
-/// A folder link: a junction on Windows, a symbolic link elsewhere.
 fn link_dir(link: &Path, target: &Path) {
     #[cfg(windows)]
     {
@@ -80,7 +72,6 @@ fn link_dir(link: &Path, target: &Path) {
     std::os::unix::fs::symlink(target, link).unwrap();
 }
 
-/// A file link, or `None` when this system does not let the test make one.
 fn link_file(link: &Path, target: &Path) -> Option<()> {
     #[cfg(windows)]
     let made = std::os::windows::fs::symlink_file(target, link);
@@ -96,15 +87,11 @@ fn link_file(link: &Path, target: &Path) -> Option<()> {
     }
 }
 
-/// The hard links the tests made, as pairs of canonical names. The
-/// standard library reads a file's count of names only on Unix, and `game`
-/// holds no Windows code, so on Windows the count is this record's (the
-/// player's own count is tested in `player`).
+/// The standard library reads a file's count of names only on Unix, so on
+/// Windows the count is the hard links the tests recorded here.
 #[cfg(windows)]
 static LINKED: Mutex<Vec<(PathBuf, PathBuf)>> = Mutex::new(Vec::new());
 
-/// The count of names of `path`'s file: the system's on Unix; on Windows 1
-/// plus the hard links [`hard_link`] recorded with it.
 fn links(path: &Path) -> Option<u64> {
     #[cfg(unix)]
     {
@@ -120,17 +107,14 @@ fn links(path: &Path) -> Option<u64> {
     }
 }
 
-/// The probe every test reads identities with.
 const LINKS: LinkCount = links;
 
-/// Makes `link` a second name of `original`'s file.
 fn hard_link(original: &Path, link: &Path) {
     fs::hard_link(original, link).unwrap();
     #[cfg(windows)]
     LINKED.lock().unwrap().push((canon(original), canon(link)));
 }
 
-/// Renames `from` over `to`, ending any hard link `to` was a name of.
 fn rename_over(from: &Path, to: &Path) {
     #[cfg(windows)]
     {
@@ -140,8 +124,6 @@ fn rename_over(from: &Path, to: &Path) {
     fs::rename(from, to).unwrap();
 }
 
-/// The disk with [`LINKS`]: every test opens the recovery state through
-/// it, so a pick's identities count names as [`resolve`]'s here do.
 #[derive(Debug)]
 struct DiskFs(game::sound_sets::DiskFs);
 
@@ -192,10 +174,6 @@ fn found(r: &Resolution, kind: SystemKind) -> (PathBuf, Source) {
     }
 }
 
-/// ST1: a set is a folder whose own marker resolves, at any depth and the
-/// root included; a folder holding only other kinds is not one; a link or
-/// junction is never entered, a linked root included. A link back to the
-/// root would run the scan down to its depth cap if it were entered.
 // Covers: T18
 #[test]
 fn scan_finds_sets_at_any_depth_and_never_enters_links() {
@@ -212,7 +190,6 @@ fn scan_finds_sets_at_any_depth_and_never_enters_links() {
     let scanned = scan(&root, SetRole::Sound, &limits);
     assert_eq!(scanned.sets, [canon(&root), canon(&root.join("a/b/c"))]);
     assert_eq!(scanned.caps, []);
-    // The BGM marker is `select`: none here.
     assert_eq!(
         scan(&root, SetRole::Bgm, &limits).sets,
         Vec::<PathBuf>::new()
@@ -229,13 +206,6 @@ fn scan_finds_sets_at_any_depth_and_never_enters_links() {
     );
 }
 
-/// ST2: the default caps are depth 8, 4 096 folders and 65 536 entries.
-/// Each cap, set small, at its bound: a set at the deepest depth is found
-/// and one deeper is not, while a set listed after that deep branch is
-/// still found (the depth cap prunes, it does not stop the scan); the last
-/// folder allowed is listed and the next is not; the last entry allowed is
-/// listed and the next is not, so a folder whose listing it cuts is not a
-/// set. Each cap is named once.
 #[test]
 fn scan_caps_stop_at_their_bounds() {
     let defaults = ScanLimits::default();
@@ -262,8 +232,6 @@ fn scan_caps_stop_at_their_bounds() {
     );
     assert_eq!(scanned.caps, [ScanCap::Depth]);
 
-    // The root and 4 folders under a cap of 4: the root is listed first, so
-    // the last folder in order is the 5th.
     let limits = ScanLimits {
         folders: 4,
         ..defaults
@@ -282,9 +250,6 @@ fn scan_caps_stop_at_their_bounds() {
     );
     assert_eq!(scanned.caps, [ScanCap::Folders]);
 
-    // Under a cap of 8 entries, the root lists 5 files and the folders `a`
-    // and `b`; `a` lists its marker, the 8th entry, and `b`'s marker is the
-    // 9th.
     let limits = ScanLimits {
         entries: 8,
         ..defaults
@@ -305,8 +270,6 @@ fn scan_caps_stop_at_their_bounds() {
     assert_eq!(scanned.caps, [ScanCap::Entries]);
 }
 
-/// ST3: the marker is looked up in the folder alone: an empty folder is not
-/// a set though `defaultsound\` holds the marker.
 #[test]
 fn markers_are_set_local() {
     let base = tmp();
@@ -317,10 +280,6 @@ fn markers_are_set_local() {
     assert_eq!(scanned.sets, Vec::<PathBuf>::new());
 }
 
-/// ST4: a kind's file is its `.wav` name, then `.flac`, `.ogg` and `.mp3`,
-/// in the picked set and then in `defaultsound\`, where the four
-/// extensions are tried too; a name without an extension is not a
-/// candidate.
 #[test]
 fn resolution_follows_the_sources_order() {
     let base = tmp();
@@ -366,7 +325,6 @@ fn resolution_follows_the_sources_order() {
     );
     assert_eq!(resolved(&r, SystemKind::Decide), &Resolved::Silent);
 
-    // One kind with all four: each removed in turn gives the next.
     let four = base.path().join("four");
     for ext in ["mp3", "ogg", "flac", "wav"] {
         put(&four, &format!("scratch.{ext}"));
@@ -389,10 +347,6 @@ fn resolution_follows_the_sources_order() {
     }
 }
 
-/// ST5: a candidate that is a folder or a link out of its folder is
-/// refused without being opened, named once, and the next location is
-/// tried; a kind whose every candidate is refused is silent, not missing.
-/// A FIFO is `sound_sets_fifo`'s.
 // Covers: T18
 #[test]
 fn refused_candidates_are_named_and_skipped() {
@@ -434,19 +388,15 @@ fn refused_candidates_are_named_and_skipped() {
     assert_eq!(got, want, "each refused once");
 }
 
-/// What the recovery seam and the decode seam saw, in order.
 #[derive(Default)]
 struct Seen {
     ops: Vec<String>,
     writes: usize,
 }
 
-/// The disk, with each lock, read and write logged and chosen writes
-/// failing.
 struct SeamFs {
     disk: DiskFs,
     seen: Arc<Mutex<Seen>>,
-    /// Writes (from 1) that fail.
     fail_writes: Vec<usize>,
 }
 
@@ -495,7 +445,6 @@ impl RecoveryFs for SeamFs {
     }
 }
 
-/// The real decode, with each file logged.
 struct LoggedDecode(Arc<Mutex<Seen>>);
 
 impl DecodeFile for LoggedDecode {
@@ -517,7 +466,6 @@ fn ops(seen: &Arc<Mutex<Seen>>) -> Vec<String> {
     std::mem::take(&mut seen.lock().unwrap().ops)
 }
 
-/// A data root with a sound set holding `clear.wav` and `fail.wav`.
 struct Fixture {
     _base: tempfile::TempDir,
     data: DataRoot,
@@ -566,16 +514,11 @@ fn state(f: &Fixture) -> String {
     fs::read_to_string(f.data.sound_sets()).unwrap()
 }
 
-/// A change made to a fixture's set, giving the set's folder after it.
 type Change = fn(&Fixture) -> PathBuf;
 
-/// ST10: the recovery cases, through the file-system seam.
 // Covers: T18
 #[test]
 fn recovery_cases() {
-    // Q2: no file: it is created and committed before the first decode; a
-    // pick commits a marker before reading the set's files and clears it
-    // after.
     let f = fixture();
     let seen = Arc::new(Mutex::new(Seen::default()));
     let mut recovery = Recovery::open(&f.data, SeamFs::new(&seen, &[]))
@@ -602,7 +545,6 @@ fn recovery_cases() {
     );
     assert_eq!(state(&f), "version = 1\n");
 
-    // Q1: a second owner cannot take the lock and decodes nothing.
     let second = Recovery::open(&f.data, Box::new(DiskFs::default()));
     assert!(
         matches!(second, Err(Unavailable::Locked { .. })),
@@ -614,7 +556,6 @@ fn recovery_cases() {
         "the lock ends with its owner"
     );
 
-    // Q3: another version, or garbage: refused, the file untouched.
     for (text, version) in [("version = 2\n", true), ("not = [toml", false)] {
         fs::write(f.data.sound_sets(), text).unwrap();
         let got = Recovery::open(&f.data, Box::new(DiskFs::default()));
@@ -631,8 +572,6 @@ fn recovery_cases() {
     assert!(e.contains("move it aside"), "{e}");
     fs::remove_file(f.data.sound_sets()).unwrap();
 
-    // Q4: a marker left by a launch that ended while decoding is
-    // quarantined at the next launch: the set is not decoded again.
     let identity = identity_of(&f);
     {
         let mut r = Recovery::open(&f.data, Box::new(DiskFs::default()))
@@ -661,9 +600,6 @@ fn recovery_cases() {
     assert_eq!(generation.sound(SystemKind::Clear), None);
     drop(recovery);
 
-    // Q8: a change of name, size, modification time or path makes another
-    // identity: the set is tried again, and its stale entry is dropped at
-    // the next commit.
     let changes: [(&str, Change); 4] = [
         ("name", |f| {
             put(&f.set, "scratch.wav");
@@ -727,8 +663,6 @@ fn recovery_cases() {
         );
     }
 
-    // An interrupted decode of `defaultsound\` alone, across two launches
-    // with no set: the next launch quarantines it.
     let f = fixture();
     put(&f.data.default_sounds(), "decide.wav");
     let defaults = pick(None, None, &f.data.default_sounds());
@@ -759,7 +693,6 @@ fn recovery_cases() {
     assert_eq!(generation.sound(SystemKind::Decide), None);
     drop(recovery);
 
-    // Q5: the marker's commit fails: nothing of the set is read.
     let f = fixture();
     let seen = Arc::new(Mutex::new(Seen::default()));
     let mut recovery = Recovery::open(&f.data, SeamFs::new(&seen, &[2]))
@@ -774,8 +707,6 @@ fn recovery_cases() {
     assert_eq!(ops(&seen), ["lock", "read", "commit", "mark failed"]);
     drop(recovery);
 
-    // Q6: the clear fails, after a ready decode and after a refusal: the
-    // recovery is unavailable, whatever the decode came to.
     for refused in [false, true] {
         let f = fixture();
         if refused {
@@ -796,7 +727,6 @@ fn recovery_cases() {
         assert_eq!(ops(&seen).last().map(String::as_str), Some("commit failed"));
     }
 
-    // Q7: the quarantine's commit fails at startup.
     let f = fixture();
     let identity = identity_of(&f);
     {
@@ -810,14 +740,10 @@ fn recovery_cases() {
     assert!(matches!(got, Err(Unavailable::Commit { .. })), "{got:?}");
 }
 
-/// ST10b: a pick cancelled mid-file clears its marker and reports
-/// `Cancelled` with the recovery whole; with the clear failing, the
-/// recovery is unavailable.
 #[test]
 fn a_cancelled_pick_clears_its_marker() {
     for clear_fails in [false, true] {
         let f = fixture();
-        // 20 s: many packets.
         put_bytes(&f.set, "clear.wav", &wav(960_000, 300));
         let seen = Arc::new(Mutex::new(Seen::default()));
         let fail: &[usize] = if clear_fails { &[3] } else { &[] };
@@ -825,7 +751,6 @@ fn a_cancelled_pick_clears_its_marker() {
             .unwrap()
             .recovery;
         let asked = std::sync::atomic::AtomicUsize::new(0);
-        // The tenth question is inside the first file's packets.
         let cancel = || asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1 >= 10;
         let budget = PickBudget::new(game::sound_sets::PICK_BYTES);
         let report = decode_pick(
@@ -869,7 +794,6 @@ fn a_cancelled_pick_clears_its_marker() {
     }
 }
 
-/// A set whose identity is quarantined is never chosen; the others are.
 #[test]
 fn choose_leaves_out_quarantined_sets() {
     let f = fixture();
@@ -899,8 +823,6 @@ fn choose_leaves_out_quarantined_sets() {
     assert!(random_index(3) < 3);
 }
 
-/// The real decode, except that at the file `at` it copies the recovery
-/// state as it stands: what a launch that crashed there would leave.
 struct CrashAt {
     at: &'static str,
     state: PathBuf,
@@ -923,10 +845,6 @@ impl DecodeFile for CrashAt {
     }
 }
 
-/// One folder as the sound root, the BGM root and `defaultsound\`: a launch
-/// that crashes decoding its BGM file quarantines the folder for every
-/// role, and it stays quarantined across launches while each role chooses
-/// again; a healthy sound set beside it is still chosen.
 // Covers: T18
 #[test]
 fn a_folder_quarantined_in_one_role_stays_so_in_every_role() {
@@ -939,8 +857,6 @@ fn a_folder_quarantined_in_one_role_stays_so_in_every_role() {
     put_bytes(&other, "clear.wav", &wav(120, 50));
     let both = pick(Some(&shared), Some(&shared), &shared);
 
-    // The first launch crashes decoding `select.wav`, its BGM marker
-    // committed.
     let crash = CrashAt {
         at: "select.wav",
         state: data.sound_sets(),
@@ -1006,10 +922,6 @@ fn a_folder_quarantined_in_one_role_stays_so_in_every_role() {
     }
 }
 
-/// A set whose candidates link out of its folder stays quarantined while
-/// the links' targets change: its identity stamps what the folder holds,
-/// not what lies outside it, so a set cannot expire its own quarantine
-/// through a folder or file that changes between launches.
 // Covers: T18
 #[test]
 fn a_link_out_of_the_set_cannot_expire_its_quarantine() {
@@ -1033,8 +945,6 @@ fn a_link_out_of_the_set_cannot_expire_its_quarantine() {
     assert_eq!(opened.quarantined, Some(identity));
     let mut recovery = opened.recovery;
 
-    // The targets change between launches: the folder gains a file and
-    // the file grows.
     put(&folder, "new.wav");
     if file_linked {
         put_bytes(outside.path(), "file.wav", &wav(500, 7));
@@ -1050,14 +960,6 @@ fn a_link_out_of_the_set_cannot_expire_its_quarantine() {
     assert_eq!(recovery.quarantined().len(), 1, "the quarantine dropped");
 }
 
-/// The recovery state inside the selected set cannot expire its own
-/// quarantine: a launch that crashes decoding `clear.wav` leaves a marker,
-/// and the marker and quarantine commits write `sound-sets.toml` through a
-/// temporary file in the data root, which changes that folder's times. The
-/// identity follows a candidate's link only to a regular file of its
-/// extension inside the set, so neither `fail.wav`, a junction to the set
-/// folder itself, nor `scratch.wav`, a link to `sound-sets.toml`, nor
-/// `fail.wav` as the folder holding the data root, carries those times.
 // Covers: T18
 #[test]
 fn the_recovery_state_in_a_set_cannot_expire_its_quarantine() {
@@ -1077,7 +979,6 @@ fn the_recovery_state_in_a_set_cannot_expire_its_quarantine() {
         ),
     ] {
         put_bytes(&set, "clear.wav", &wav(480, 200));
-        // The lock and the state file exist before any identity is read.
         drop(Recovery::open(&data, Box::new(DiskFs::default())).unwrap());
         if layout == "the data root is the set" {
             link_dir(&set.join("fail.wav"), &set);
@@ -1137,12 +1038,6 @@ fn the_recovery_state_in_a_set_cannot_expire_its_quarantine() {
     }
 }
 
-/// A candidate that shares its file with another name, as a hard link
-/// does, counts by its name alone: a set whose `scratch.wav` is a hard
-/// link to a file rewritten in place at each launch (as the log is when
-/// its rotation is blocked) stays quarantined across those launches. A
-/// candidate with one name still expires it when edited (`recovery_cases`,
-/// Q8).
 // Covers: T18
 #[test]
 fn a_hard_link_to_a_written_file_cannot_expire_its_quarantine() {
@@ -1159,7 +1054,6 @@ fn a_hard_link_to_a_written_file_cannot_expire_its_quarantine() {
         r.mark(&identity).unwrap();
     }
     for launch in 2..=4 {
-        // Truncated and rewritten in place: longer, and later.
         let mut file = fs::File::create(&log).unwrap();
         io::Write::write_all(&mut file, "run\n".repeat(launch).as_bytes()).unwrap();
         let then = file.metadata().unwrap().modified().unwrap();
@@ -1188,11 +1082,6 @@ fn a_hard_link_to_a_written_file_cannot_expire_its_quarantine() {
     }
 }
 
-/// Ending a hard link (a rename over its other name, as log rotation does)
-/// changes the set's identity once, from the candidate's name alone to its
-/// file's stamp. The name renamed over is then another file, so later
-/// writes to it change nothing: a link made by hand costs at most one more
-/// launch.
 // Covers: T18
 #[test]
 fn ending_a_hard_link_changes_the_identity_once() {
@@ -1222,9 +1111,6 @@ fn ending_a_hard_link_changes_the_identity_once() {
     }
 }
 
-/// A candidate whose count of names cannot be read counts by its name
-/// alone, as with the disk's default probe: a size change leaves the
-/// identity, and only a change of names makes another.
 // Covers: T18
 #[test]
 fn a_candidate_with_no_count_counts_by_its_name() {
@@ -1251,20 +1137,10 @@ fn identity_of_set(set: &Path) -> game::sound_sets::SourceIdentity {
         .unwrap()
 }
 
-/// The length in frames of the WAV a test writes for `kind` in the source
-/// numbered `source` (1 the first pick, 2 the second, 3 `defaultsound\`):
-/// what a decoded sound's length says it came from, which normalization
-/// leaves as it is.
 fn length(source: u64, kind: SystemKind) -> u64 {
     64 + source * 16 + kind.index() as u64
 }
 
-/// A pick is a whole: after a pick of sets A (every kind), the next pick of
-/// sets B (the sound set with `clear`, `scratch` and `fail`, the BGM set
-/// with `select`) plays B's files, `defaultsound\`'s where B lacks the kind
-/// (here `o-close.flac` and `playstop.ogg`), and nothing for every other
-/// kind (the decision sound then falls back to the tone): none of A's
-/// sounds, and only B's and the defaults' bytes charged.
 #[test]
 fn a_pick_plays_only_its_sets_and_defaults() {
     let base = tmp();
@@ -1333,9 +1209,6 @@ fn a_pick_plays_only_its_sets_and_defaults() {
     assert_eq!(b.bytes(), bytes, "only B's and the defaults' sounds");
 }
 
-/// A file with the same bytes as a refused one is refused and named too,
-/// in the same source and in `defaultsound\`: the pick never takes it as
-/// the same contents as a sound it does not hold.
 // Covers: T18
 #[test]
 fn a_copy_of_a_refused_file_is_named_too() {
@@ -1371,17 +1244,10 @@ fn a_copy_of_a_refused_file_is_named_too() {
     assert_eq!(budget.used(), 0);
 }
 
-/// Whether `path` is a symbolic link or junction itself.
 fn is_link(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
 }
 
-/// A file each run writes afresh is a new file with no other name: a link
-/// to a set's file, a junction to a set's folder, a dangling link and
-/// another file's second name are each removed, never written through, so
-/// the set's files keep their bytes and times (design.md T18). A folder
-/// at the name is refused. The file link cases need the right to make
-/// one; without it they are skipped and the rest still run.
 // Covers: T18
 #[test]
 fn a_fresh_file_never_writes_through_a_link() {
@@ -1407,27 +1273,22 @@ fn a_fresh_file_never_writes_through_a_link() {
         assert_eq!(fs::read(&path).unwrap(), b"run 1\n", "{name}");
     };
 
-    // A junction to the set's folder.
     link_dir(&logs.join("junction.log"), &set);
     written("junction.log");
     assert_eq!(stamp(&scratch), kept, "the set's file through the junction");
     assert!(set.is_dir());
 
-    // A second name of the set's file.
     fs::hard_link(&scratch, logs.join("hard.log")).unwrap();
     written("hard.log");
     assert_eq!(stamp(&scratch), kept, "the set's file through a hard link");
 
-    // An old file of its own.
     put_bytes(&logs, "old.log", b"run 0, a longer line\n");
     written("old.log");
 
-    // A folder.
     fs::create_dir(logs.join("folder.log")).unwrap();
     assert!(game::create_fresh(&logs.join("folder.log")).is_err());
     assert!(logs.join("folder.log").is_dir());
 
-    // A link to the set's file, and a dangling one into the set.
     if link_file(&logs.join("linked.log"), &scratch).is_none() {
         println!("skipped the file links: no right to make one here");
         return;
@@ -1440,13 +1301,6 @@ fn a_fresh_file_never_writes_through_a_link() {
     assert!(!missing.exists(), "the link's target was created");
 }
 
-/// A lock file is opened only once a link at its name is removed: a link
-/// to a set's file, a dangling link into the set, a junction and a second
-/// name of a set's file (counted by the probe). The set's files keep their
-/// bytes, none is created, and none is held by the lock (design.md T18).
-/// A lock file with one name keeps its bytes, so a lock another process
-/// holds is never removed. The file link cases need the right to make
-/// one; without it they are skipped and the rest still run.
 // Covers: T18
 #[test]
 fn a_lock_never_lands_on_another_file() {
@@ -1484,7 +1338,6 @@ fn a_lock_never_lands_on_another_file() {
         "the set's file is held"
     );
 
-    // Without a count, a second name is left as it is.
     put_bytes(&locks, "unknown.lock", b"held");
     let unknown = game::sound_sets::DiskFs::default().links();
     game::clear_link(&locks.join("unknown.lock"), unknown).unwrap();
@@ -1506,11 +1359,6 @@ fn a_lock_never_lands_on_another_file() {
     assert!(!missing.exists(), "the link's target was created");
 }
 
-/// With the data root in a set, `sound-sets.lock` as a dangling link into
-/// the set does not add a candidate: the recovery state removes the link
-/// and locks its own file, so the set's identity is unchanged (design.md
-/// T18). Making the link needs the right to; without it the test is
-/// skipped.
 // Covers: T18
 #[test]
 fn the_recovery_lock_adds_no_candidate() {

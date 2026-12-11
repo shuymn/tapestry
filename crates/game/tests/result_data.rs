@@ -1,8 +1,3 @@
-//! What a result skin's graphs read beside the built-in ones (design.md
-//! "Play Lifecycle", the result's views): the timing statistics' samples
-//! by ms, the key lanes' judge areas and the judged notes per timeline
-//! bin, through `ViewSummary::of` and `ResultBasis::of`.
-
 mod common;
 
 use bms_model::{Chart, ChartBuilder, HeaderValue, JudgmentHeader, JudgmentHeaderName, TimeUs};
@@ -30,7 +25,6 @@ fn judged(deviation: Option<i64>, release: Option<i64>) -> JudgeEvent {
     }
 }
 
-/// An evaluation holding `events` and nothing else.
 fn evaluation(events: Vec<JudgeEvent>) -> Evaluation {
     Evaluation {
         events,
@@ -41,7 +35,6 @@ fn evaluation(events: Vec<JudgeEvent>) -> Evaluation {
     }
 }
 
-/// The summary of `e` on `chart` under `preset`, the play's own.
 fn summary(e: &Evaluation, chart: &Chart, preset: &RulePreset) -> ViewSummary {
     ViewSummary::of(
         e,
@@ -66,15 +59,6 @@ fn one_tap() -> Chart {
         .unwrap()
 }
 
-/// C11: the histogram holds the timing statistics' samples (early
-/// positive) in centred 1 ms bins, each from 500 µs below its ms up to
-/// 500 µs above, excluded: 150 000 µs early in slot 300, as late in slot
-/// 0, 150 001 µs either way in none; 499 µs either way and 500 µs late in
-/// slot 150; 500 µs and 999 µs early in slot 151; 999 µs late in slot
-/// 149; a long note by the tally's side (its release when farther, or on
-/// a tie, else its head); a miss and an empty POOR in none. It counts as
-/// many samples as the statistics, and the built-in 2 ms histogram is the
-/// presses' as before.
 #[test]
 fn the_histogram_holds_the_timing_samples_by_centred_ms() {
     let empty_poor = JudgeEvent {
@@ -96,11 +80,8 @@ fn the_histogram_holds_the_timing_samples_by_centred_ms() {
         judged(Some(500), None),
         judged(Some(-999), None),
         judged(Some(999), None),
-        // The release 40 ms early is farther than the head 30 ms late.
         judged(Some(30_000), Some(-40_000)),
-        // The head 50 ms late is farther than the release 10 ms early.
         judged(Some(50_000), Some(-10_000)),
-        // A tie: the release, 20 ms late.
         judged(Some(-20_000), Some(20_000)),
         judged(None, None),
         empty_poor,
@@ -124,8 +105,6 @@ fn the_histogram_holds_the_timing_samples_by_centred_ms() {
     assert_eq!(s.graphs.timing.samples(), 13);
 }
 
-/// A preset whose key and scratch tables differ, each edge asymmetric,
-/// scaled to half at `#RANK 0` and unchanged without a rank.
 fn asymmetric() -> RulePreset {
     let mut p = rules::tapestry();
     let w = |early, late| Window {
@@ -159,9 +138,6 @@ fn asymmetric() -> RulePreset {
     p
 }
 
-/// C12: the areas are the key lanes' windows as the chart's rank prepares
-/// them, `[−late, early]` in ms truncated toward 0, and the empty POOR
-/// range, never scaled, `[−behind, ahead]`.
 #[test]
 fn the_areas_are_the_key_windows_for_the_charts_rank() {
     let preset = asymmetric();
@@ -178,20 +154,12 @@ fn the_areas_are_the_key_windows_for_the_charts_rank() {
         value: HeaderValue::integer(0),
     }];
     let s = summary(&e, &ranked, &preset);
-    // Halved and truncated: 15 999 µs late is 15 ms, 20 999.5 µs early
-    // 20 ms, 40 001 µs late 40 ms.
     assert_eq!(
         s.figures.areas,
         [[-15, 10], [-30, 20], [-40, 50], [-110, 75], [0, 150]]
     );
 }
 
-/// C13: each judged note counts in its bin on the final axis. Lane 1's
-/// notes at 10.5 s and 20 s are scanned before lane 7's at 600 s widens
-/// the bins to 2 s: they count in bins 5 and 10 of 301. A practice
-/// section from 10 s to 30 s keeps 1 s bins from its start; a mine and a
-/// long note ending past the section count in none. A bin holds 65 536
-/// notes without saturating.
 #[test]
 fn notes_count_in_their_final_bins() {
     let s = |ms: i64| TimeUs(ms * 1_000);
@@ -211,7 +179,7 @@ fn notes_count_in_their_final_bins() {
     let mut want = [0_u32; 512];
     want[5] = 1;
     want[10] = 1;
-    want[14] = 1; // the long note at 29 s
+    want[14] = 1;
     want[300] = 1;
     assert_eq!(basis.notes_per_bin, want);
     assert_eq!(basis.notes_used(), &want[..301]);
@@ -233,8 +201,6 @@ fn notes_count_in_their_final_bins() {
     want[0] = 1;
     want[10] = 1;
     assert_eq!(section.notes_per_bin, want);
-    // 65 536 taps in one 1 s bin, 8 192 a lane over the 8 lanes: one more
-    // than a `u16` holds.
     let mut b = ChartBuilder::new(150_000);
     for l in 0..8 {
         for i in 0..8_192 {

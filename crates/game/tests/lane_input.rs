@@ -1,9 +1,3 @@
-//! Lane input in the play view through the logic step (design.md "Rendering
-//! and Skins", lane input): every lane's held state and latest edges as
-//! the step's conversion left them, frozen where an abort stops the play
-//! (focus loss or a lost last source; after completion the audio tail's
-//! feedback carries them on, `tail_feedback.rs`).
-
 mod common;
 
 use bms_model::{ChartBuilder, Lane, TimeUs};
@@ -39,9 +33,6 @@ fn input(held: bool, pressed: Option<i64>, released: Option<i64>) -> LaneInput {
     }
 }
 
-/// A focus loss aborts the play: the view keeps the lanes as the last
-/// step left them, whatever input arrives after; losing the last source
-/// does the same, its disconnect never converted.
 #[test]
 fn an_abort_freezes_the_lanes_where_the_last_step_left_them() {
     let chart = ChartBuilder::new(150_000)

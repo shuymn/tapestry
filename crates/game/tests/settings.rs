@@ -1,5 +1,3 @@
-//! Settings files, local records and the atomic write they share.
-
 use std::fs;
 use std::path::PathBuf;
 
@@ -26,7 +24,6 @@ fn temp_root() -> (tempfile::TempDir, DataRoot) {
     (dir, root)
 }
 
-/// Settings with every field away from its default, each value distinct.
 fn changed() -> Settings {
     Settings {
         device: DeviceSettings {
@@ -61,7 +58,6 @@ fn changed() -> Settings {
                         control: 9,
                         lane: 6,
                     },
-                    // The X axis plays the scratch.
                     LaneKey {
                         control: 0x1_0030,
                         lane: 0,
@@ -150,7 +146,6 @@ fn changed() -> Settings {
     }
 }
 
-/// Writes `player.toml` under `root` as `version = 2` and `text`.
 fn write_player(root: &DataRoot, text: impl AsRef<str>) -> std::io::Result<()> {
     fs::write(
         root.player_settings(),
@@ -158,7 +153,6 @@ fn write_player(root: &DataRoot, text: impl AsRef<str>) -> std::io::Result<()> {
     )
 }
 
-/// An absolute path on this system ending in `tail`.
 fn absolute(tail: &str) -> PathBuf {
     if cfg!(windows) {
         PathBuf::from(r"D:\").join(tail)
@@ -167,10 +161,6 @@ fn absolute(tail: &str) -> PathBuf {
     }
 }
 
-/// ST23: `[sounds]` takes absolute roots; an empty one finds no set of its
-/// kind and an absent one is the data root's folder; a relative root and an
-/// unknown key are refused naming the table and key; a file without
-/// `[sounds]` writes none back.
 #[test]
 fn sounds_load_and_refuse_by_table_and_key() {
     let (_dir, root) = temp_root();
@@ -229,9 +219,6 @@ fn sounds_load_and_refuse_by_table_and_key() {
     }
 }
 
-/// C27-5 (design.md "Settings Files"): `[sounds] loop_result` reads as
-/// written, is `false` when absent, is written back only when `true`, and
-/// leaves an unknown `[sounds]` key refused.
 #[test]
 fn loop_result_reads_and_defaults_to_false() {
     let (_dir, root) = temp_root();
@@ -269,7 +256,6 @@ fn loop_result_reads_and_defaults_to_false() {
     }
 }
 
-/// A play skin's choice with an option and a file choice.
 fn play_choice() -> SkinChoice {
     SkinChoice {
         root: r"D:\skins\Mine".into(),
@@ -279,11 +265,6 @@ fn play_choice() -> SkinChoice {
     }
 }
 
-/// `[skins.play]` as a person writes it reads as its choice; an unknown
-/// key in a kind's table, or in `[skins]`, is refused naming it; an empty
-/// root, and an entry that is empty, absolute, drive-relative, UNC,
-/// verbatim, a stream, or climbs out of the folder, are refused naming
-/// the table and key; a file without `[skins]` chooses no skin.
 #[test]
 fn skin_choices_load_and_refuse_by_table_and_key() {
     let (_dir, root) = temp_root();
@@ -306,7 +287,6 @@ fn skin_choices_load_and_refuse_by_table_and_key() {
         ],
         [&None; 3]
     );
-    // Only the two keys it needs; the other kinds have the same shape.
     let s = load("[skins.result]\nroot = 'D:/r'\nentry = 'a/../r.json'\n").unwrap();
     let result = s.player.skins.result.unwrap();
     assert_eq!(
@@ -388,7 +368,6 @@ fn skin_choices_load_and_refuse_by_table_and_key() {
             "play.json:stream",
             "is not a name relative to root",
         ),
-        // A NUL, escaped in the TOML text.
         (
             "play",
             "entry",
@@ -424,7 +403,6 @@ fn skin_choices_load_and_refuse_by_table_and_key() {
             other => panic!("{other:?} for {text}"),
         }
     }
-    // Without `[skins]`, no kind has a skin, and none is written back.
     let s = load("preset = \"tapestry\"\n").unwrap();
     assert_eq!(s.player.skins, SkinChoices::default());
     save_settings(&root.player_settings(), &s.player).unwrap();
@@ -448,14 +426,12 @@ fn device_and_player_settings_round_trip() {
     let s = changed();
     s.save(&root).unwrap();
     assert_eq!(Settings::load(&root).unwrap(), s);
-    // Only the two files: no temporary file is left behind.
     let mut names: Vec<String> = fs::read_dir(root.path())
         .unwrap()
         .map(|e| e.unwrap().file_name().into_string().unwrap())
         .collect();
     names.sort();
     assert_eq!(names, ["device.toml", "player.toml"]);
-    // A hand-written file in the same units reads the same.
     write_player(
         &root,
         "preset = \"wide\"\ndisplayed_gauge = 1\non_failure = \"play-to-end\"\n\
@@ -476,8 +452,6 @@ fn device_and_player_settings_round_trip() {
     )
     .unwrap();
     assert_eq!(Settings::load(&root).unwrap().player, s.player);
-    // `[library] roots` as a person writes it; an unknown key in the table
-    // is refused like any other.
     fs::write(
         root.device_settings(),
         "version = 3\n[library]\nroots = ['D:\\BMS', \"songs/new\"]\n",
@@ -487,8 +461,6 @@ fn device_and_player_settings_round_trip() {
         Settings::load(&root).unwrap().device.library,
         s.device.library
     );
-    // The scratch's menu direction as a person writes it; absent, it is
-    // not reversed.
     fs::write(
         root.device_settings(),
         "version = 3\n[scratch]\nmenu_reversed = true\n",
@@ -512,11 +484,6 @@ fn device_and_player_settings_round_trip() {
     ));
     s.save(&root).unwrap();
 
-    // The settings keys' values, stepped and written as the game does at
-    // the end of a play, come back the same: volume down once (key 20 − 5
-    // = 15 %, background 99.9, rounded to 100, − 5 = 95 %, the system
-    // volume untouched), display offset up once (16.7 + 1 = 17.7 ms) and
-    // input offset down three times (4.5 − 3 = 1.5 ms).
     let mut t = Tuning::of(&s);
     for a in [
         Adjust::VolumeDown,
@@ -537,13 +504,11 @@ fn device_and_player_settings_round_trip() {
     assert_eq!(back.device.system_volume.to_bits(), 0.45f32.to_bits());
     assert_eq!(back.device.display_offset_us, 17_700);
     assert_eq!(back.device.input_offset_us, 1_500);
-    // Everything else is as it was.
     assert_eq!(back.device.keyboard, s.device.keyboard);
     assert_eq!(back.device.controller, s.device.controller);
     assert_eq!(back.device.controller_device, s.device.controller_device);
     assert_eq!(back.device.audio_offset_us, -12_000);
     assert_eq!(back.player, s.player);
-    // Read back, a volume is what was written, with no write intent.
     let loaded = |v: Volume| Volume { intent: false, ..v };
     assert_eq!(
         Tuning::of(&back),
@@ -570,7 +535,6 @@ fn unreadable_settings_are_errors_not_defaults() {
         load_settings::<PlayerSettings>(&root.player_settings()),
         Err(SettingsError::Parse(e)) if e.message().contains("volume")
     ));
-    // A directory where the file should be.
     fs::create_dir_all(root.device_settings()).unwrap();
     assert!(matches!(
         load_settings::<DeviceSettings>(&root.device_settings()),
@@ -585,14 +549,11 @@ fn unreadable_settings_are_errors_not_defaults() {
 #[test]
 fn key_config_gives_profiles_and_recorded_controls() {
     let s = changed().device;
-    // START, SELECT and the auxiliary keys are recorded; the scratch's
-    // direction is its lane key already.
     assert_eq!(
         s.keyboard.recorded(),
         [0x1e, 0x39, 0x13, 0x22, 0x23, 0x24, 0x25].map(ControlId)
     );
     assert_eq!(s.controller.recorded(), [7, 9, 0x1_0030, 11].map(ControlId));
-    // The controller declares X with 255 values; the file's 1024 wins.
     let declared = vec![AxisCap {
         control: ControlId(0x1_0030),
         relative: false,
@@ -604,10 +565,6 @@ fn key_config_gives_profiles_and_recorded_controls() {
     }];
     let kinds = [DeviceKind::Controller, DeviceKind::Keyboard];
     let profile = s.profile(&kinds, std::slice::from_ref(&declared));
-    // The menu direction never reaches play: with it either way the
-    // evaluator reads the same profile, so it converts the same presses
-    // and the record is the same, and the input thread counts against the
-    // same range.
     assert!(s.scratch.menu_reversed);
     let mut forward = s.clone();
     forward.scratch.menu_reversed = false;
@@ -662,14 +619,12 @@ fn key_config_gives_profiles_and_recorded_controls() {
             },
         ]
     );
-    // A lane the game does not have binds nothing.
     let mut keys = s.keyboard;
     keys.lanes.push(LaneKey {
         control: 0x50,
         lane: 8,
     });
     assert_eq!(keys.bindings(DeviceKind::Keyboard).len(), 2);
-    // A keyboard has no axes: a scan code that looks like one is a key.
     keys.lanes.push(LaneKey {
         control: 0x1_0031,
         lane: 2,
@@ -694,9 +649,7 @@ fn scratch_settings_resolve_from_the_device_unless_set() {
     };
     let auto = ScratchConfig::default();
     let mode = |c: &ScratchConfig, declared: Option<AxisCap>| c.settings(declared.as_ref()).mode;
-    // Nothing declared: the defaults.
     assert_eq!(auto.settings(None), ScratchSettings::DEFAULT);
-    // A 0..254 axis has 255 values a revolution, a 16-bit one 65536.
     assert_eq!(
         mode(&auto, Some(cap(false, 255))),
         AxisMode::Absolute { wrap: 255 }
@@ -706,7 +659,6 @@ fn scratch_settings_resolve_from_the_device_unless_set() {
         AxisMode::Absolute { wrap: 65_536 }
     );
     assert_eq!(mode(&auto, Some(cap(true, 0))), AxisMode::Relative);
-    // The file overrides each.
     let set = ScratchConfig {
         relative: Some(false),
         wrap: Some(300),
@@ -721,7 +673,6 @@ fn scratch_settings_resolve_from_the_device_unless_set() {
         ..auto
     };
     assert_eq!(mode(&relative, Some(cap(false, 255))), AxisMode::Relative);
-    // The thresholds always come from the file.
     let s = ScratchConfig {
         press_threshold: 7,
         ..auto
@@ -750,21 +701,16 @@ fn scratch_range_is_the_one_its_conversion_uses() {
         wrap: Some(w),
         ..auto
     };
-    // As declared, unless the file sets a revolution.
     assert_eq!(auto.range(&cap(false, 3, 200)), Some((3, 200)));
     assert_eq!(auto.range(&cap(true, 0, 0)), None);
     assert_eq!(wrap(256).range(&cap(false, 3, 200)), Some((0, 255)));
     assert_eq!(wrap(1_024).range(&cap(false, -100, 100)), Some((-512, 511)));
-    // A revolution of 0 does not wrap, and a relative axis has no range,
-    // whichever way it is relative.
     assert_eq!(wrap(0).range(&cap(false, 3, 200)), None);
     let relative = ScratchConfig {
         relative: Some(true),
         ..auto
     };
     assert_eq!(relative.range(&cap(false, 3, 200)), None);
-    // Set absolute: the declared relative axis has no declared revolution,
-    // so only a set one gives it a range.
     let absolute = ScratchConfig {
         relative: Some(false),
         ..auto
@@ -794,12 +740,10 @@ fn default_key_config_binds_every_lane_once() {
 #[test]
 fn failed_rename_leaves_no_temporary_file() {
     let (dir, _root) = temp_root();
-    // The target is a directory holding a file, so the rename fails.
     let target = dir.path().join("target");
     fs::create_dir_all(target.join("inside")).unwrap();
     assert!(write_atomic(&target, b"bytes").is_err());
     assert_eq!(names(dir.path()), ["target"]);
-    // Without its directory, nothing is written.
     assert!(write_atomic(&dir.path().join("missing").join("file"), b"bytes").is_err());
 }
 
@@ -840,7 +784,6 @@ fn two_writers_never_replace_each_others_records() {
     all.sort();
     all.dedup();
     assert_eq!(all.len(), 50);
-    // Each file holds the record its writer saved there.
     for (w, paths) in saved.iter().enumerate() {
         for (i, path) in paths.iter().enumerate() {
             assert_eq!(fs::read(path).unwrap(), replay::encode(&rec(w, i)));
@@ -848,8 +791,6 @@ fn two_writers_never_replace_each_others_records() {
     }
     let dir = all[0].parent().unwrap();
     assert_eq!(names(dir).len(), 50);
-    // Each writer numbers after the highest it sees; two saved in the same
-    // moment may share a number, never a name.
     for paths in &saved {
         let numbers: Vec<u64> = paths
             .iter()
@@ -880,7 +821,6 @@ fn a_record_numbered_last_leaves_no_number_to_save_under() {
     assert_eq!(names(&dir).len(), 1);
 }
 
-/// A record file's number: its name up to its id.
 fn number(name: &str) -> u64 {
     let stem = name.trim_end_matches(".tprl");
     stem.split_once('-')
@@ -889,9 +829,6 @@ fn number(name: &str) -> u64 {
         .unwrap()
 }
 
-/// Deleting the newest record gives its number again with a new random id:
-/// an identical play saved then lands at a new path, so it counts as another
-/// play (design.md "Personal Bests").
 #[test]
 fn a_deleted_record_gets_a_new_name() {
     let (_dir, root) = temp_root();
@@ -921,7 +858,6 @@ fn records_are_numbered_per_chart() {
         ..sample()
     };
     let a1 = records.save(&rec(0xab)).unwrap();
-    // Files that are not numbered records do not count.
     let dir = a1.path.parent().unwrap().to_owned();
     fs::write(dir.join("notes.txt"), b"x").unwrap();
     fs::write(dir.join("7.tmp"), b"x").unwrap();
@@ -932,7 +868,6 @@ fn records_are_numbered_per_chart() {
     assert_eq!(number(&name(&a2.path)), 2);
     assert_eq!(number(&name(&b1.path)), 1);
     assert_eq!(dir.file_name().unwrap().to_str().unwrap(), "ab".repeat(32));
-    // A number beyond a gap continues from the highest.
     fs::write(dir.join("9-1.tprl"), b"x").unwrap();
     assert_eq!(number(&name(&records.save(&rec(0xab)).unwrap().path)), 10);
 }
@@ -971,7 +906,6 @@ fn sample() -> replay::PlayRecord {
     }
 }
 
-/// Writes both files and loads them as the game does.
 fn load_written(
     device: &DeviceSettings,
     player: &PlayerSettings,
@@ -987,7 +921,6 @@ fn assert_invalid(device: &DeviceSettings, player: &PlayerSettings, says: &str) 
     assert_invalid_all(device, player, &[says]);
 }
 
-/// Loads once; the refusal holds every piece of `says`.
 #[track_caller]
 fn assert_invalid_all(device: &DeviceSettings, player: &PlayerSettings, says: &[&str]) {
     match load_written(device, player) {
@@ -1031,8 +964,6 @@ fn key_configs_that_reuse_a_control_or_bind_a_reserved_key_are_refused_on_load()
     let player = PlayerSettings::default();
     assert!(load_written(&DeviceSettings::default(), &player).is_ok());
 
-    // One key on two lanes, on a lane and retry, on a lane and quit, and
-    // on retry and quit.
     let cases = [
         (
             with(|d| set_lane(d, 5, lane_key(2))),
@@ -1076,9 +1007,6 @@ fn key_configs_that_reuse_a_control_or_bind_a_reserved_key_are_refused_on_load()
         );
     }
 
-    // The settings keys F1 (first) and F8 (last), the overlay key F9, the
-    // preset keys F11 and F12 (also the keep key), as a lane, retry and
-    // quit; F10 is free.
     let reserved = [
         (with(|d| set_lane(d, 1, 0x3b)), 0x3b, "hi-speed"),
         (
@@ -1112,7 +1040,6 @@ fn key_configs_that_reuse_a_control_or_bind_a_reserved_key_are_refused_on_load()
     }
     assert!(load_written(&with(|d| set_lane(d, 1, 0x44)), &player).is_ok());
 
-    // A lane the game does not have.
     let lane_8 = with(|d| d.keyboard.lanes[0].lane = 8);
     assert_eq!(
         lane_8.keyboard.check(DeviceKind::Keyboard),
@@ -1120,8 +1047,6 @@ fn key_configs_that_reuse_a_control_or_bind_a_reserved_key_are_refused_on_load()
     );
     assert_invalid(&lane_8, &player, "lane 8 does not exist");
 
-    // Controllers: lanes may use any control, F1's and F12's numbers
-    // included, but not one control twice, and never retry or quit.
     let pad = |lanes: &[(u32, u8)], retry, quit| {
         with(|d| {
             d.controller = KeyConfig {
@@ -1187,7 +1112,6 @@ fn controller_bindings_without_their_controller_are_refused_on_load() {
 fn settings_outside_their_ranges_are_refused_on_load() {
     let player = PlayerSettings::default();
     let device = DeviceSettings::default();
-    // The edges load; one step past each does not.
     for ok in [
         with(|d| d.input_offset_us = 1_000_000),
         with(|d| d.input_offset_us = -1_000_000),
@@ -1251,8 +1175,6 @@ fn settings_outside_their_ranges_are_refused_on_load() {
     for (d, says) in &refused {
         assert_invalid(d, &player, says);
     }
-    // The master volume is gone: a version 3 file that sets it is refused
-    // as an unknown key.
     let (_dir, root) = temp_root();
     fs::create_dir_all(root.path()).unwrap();
     fs::write(root.device_settings(), "version = 3\nmaster_volume = 0.5\n").unwrap();
@@ -1273,7 +1195,6 @@ fn settings_outside_their_ranges_are_refused_on_load() {
         .is_ok()
     );
 
-    // The play options, located by table and key.
     let p = |f: fn(&mut PlayerSettings)| {
         let mut p = player.clone();
         f(&mut p);
@@ -1327,8 +1248,6 @@ fn settings_outside_their_ranges_are_refused_on_load() {
     );
 }
 
-/// The play options are integers in `player.toml`, and come back as they
-/// were stored, through the file and through [`PlayerSettings::options`].
 #[test]
 fn play_options_round_trip_as_integers() {
     let (_dir, root) = temp_root();
@@ -1358,7 +1277,6 @@ fn play_options_round_trip_as_integers() {
     let back = Settings::load(&root).unwrap();
     assert_eq!(back.player.options().unwrap(), options);
     assert_eq!(back.player, s.player);
-    // Every reference and both modes by their names.
     for (mode, reference) in [
         ("floating", "start"),
         ("classic", "main"),
@@ -1379,8 +1297,6 @@ fn play_options_round_trip_as_integers() {
     }
 }
 
-/// A float in `[hispeed]` or `[covers]` is refused as text of another
-/// shape: the play options are integers.
 #[test]
 fn a_float_play_option_is_refused() {
     let (_dir, root) = temp_root();
@@ -1403,16 +1319,12 @@ fn a_float_play_option_is_refused() {
     );
 }
 
-/// A `player.toml` setting `visible_time_ms` is refused before anything
-/// else in it is read, with what sets hi-speed now; nothing is converted.
 #[test]
 fn a_player_toml_with_visible_time_ms_is_refused() {
     let (_dir, root) = temp_root();
     fs::create_dir_all(root.path()).unwrap();
     for text in [
         "visible_time_ms = 600\n",
-        // Before the typed parse: an unknown key or a bad value beside it
-        // does not hide it.
         "visible_time_ms = 600\npreset = 3\n",
     ] {
         write_player(&root, text).unwrap();
@@ -1434,9 +1346,6 @@ fn a_player_toml_with_visible_time_ms_is_refused() {
     }
 }
 
-/// `speculation` in a `version = 3` file: absent, `true` and `false` each
-/// read and write back as they were, an absent one staying absent; a value
-/// that is not a boolean is refused naming the key.
 #[test]
 fn device_settings_keep_speculation_as_read() {
     let (_dir, root) = temp_root();
@@ -1491,9 +1400,6 @@ speculation = \"yes\"
     );
 }
 
-/// A `device.toml` without `version = 3`, none or another, is refused with
-/// what to do; nothing is converted, and the file is left as it was. A
-/// missing file gives the defaults, written with `version = 3`.
 #[test]
 fn a_device_toml_without_version_3_is_refused() {
     let (_dir, root) = temp_root();
@@ -1521,7 +1427,6 @@ fn a_device_toml_without_version_3_is_refused() {
         Settings::load(&root).unwrap().device,
         DeviceSettings::default()
     );
-    // Missing: the defaults, saved with their version.
     fs::remove_file(root.device_settings()).unwrap();
     let s = Settings::load(&root).unwrap();
     assert_eq!(s.device.version, game::DEVICE_SETTINGS_VERSION);
@@ -1530,11 +1435,6 @@ fn a_device_toml_without_version_3_is_refused() {
     assert!(text.lines().any(|l| l == "version = 3"), "{text}");
 }
 
-/// A `player.toml` without `version = 2`, none or another, is refused
-/// before anything else in it is read, naming the displayed gauge's index
-/// and what to do; nothing is converted, and the file is left as it was.
-/// A missing file gives the defaults, NORMAL shown (index 2), written with
-/// `version = 2`.
 #[test]
 fn a_player_toml_without_version_2_is_refused() {
     let (_dir, root) = temp_root();
@@ -1550,7 +1450,6 @@ fn a_player_toml_without_version_2_is_refused() {
     for (text, found, shown) in [
         ("displayed_gauge = 0\n", None, "none"),
         ("preset = \"wide\"\n", None, "none"),
-        // Before the other refusals and the typed parse.
         ("visible_time_ms = 600\npreset = 3\n", None, "none"),
         ("version = 1\ndisplayed_gauge = 3\n", Some(1), "1"),
         ("version = 3\n", Some(3), "3"),
@@ -1563,7 +1462,6 @@ fn a_player_toml_without_version_2_is_refused() {
     }
     write_player(&root, "displayed_gauge = 3\n").unwrap();
     assert_eq!(Settings::load(&root).unwrap().player.displayed_gauge, 3);
-    // Missing: the defaults, saved with their version.
     fs::remove_file(root.player_settings()).unwrap();
     let s = Settings::load(&root).unwrap();
     assert_eq!(s.player.version, game::PLAYER_SETTINGS_VERSION);
@@ -1577,9 +1475,6 @@ fn a_player_toml_without_version_2_is_refused() {
     assert!(text.starts_with("version = 2\n"), "{text}");
 }
 
-/// A `device.toml` whose adjustment roles collide with a lane, retry,
-/// quit, each other or a reserved key, or whose scratch direction is not
-/// the scratch's own key, is refused when it is loaded.
 #[test]
 fn a_colliding_device_toml_is_refused_at_load() {
     let player = PlayerSettings::default();
@@ -1626,7 +1521,6 @@ fn a_colliding_device_toml_is_refused_at_load() {
     ] {
         assert_invalid(&d, &player, says);
     }
-    // Moved together with the lane they share, the defaults load.
     let moved = with(|d| {
         set_lane(d, 0, 0x36);
         d.keyboard.scratch_positive = Some(0x36);
@@ -1641,8 +1535,6 @@ fn a_colliding_device_toml_is_refused_at_load() {
 
 #[test]
 fn settings_keys_step_and_stop_at_their_bounds() {
-    // F3 to F8, nothing either side; F1 and F2 (hi-speed, through the
-    // play adjustments) and F12 are reserved too.
     let keys: Vec<u32> = Adjust::ALL.iter().map(|a| a.key()).collect();
     assert_eq!(keys, [0x3d, 0x3e, 0x3f, 0x40, 0x41, 0x42]);
     for a in Adjust::ALL {
@@ -1683,9 +1575,6 @@ fn settings_keys_step_and_stop_at_their_bounds() {
         display_offset_us: 2_000,
         input_offset_us: -3_000,
     };
-    // Each key moves its own values only: the volume keys the key and
-    // background volumes, each set only when its percent changes, never
-    // the system volume.
     let steps = [
         (
             Adjust::VolumeDown,
@@ -1734,8 +1623,6 @@ fn settings_keys_step_and_stop_at_their_bounds() {
     for (a, after) in steps {
         assert_eq!(t.adjust(a), after, "{a:?}");
     }
-    // A volume stops at 0 % and at unity; at its bound a key changes
-    // nothing and sets no intent.
     let vol = |p| Tuning {
         key: loaded(p),
         background: loaded(p),
@@ -1748,7 +1635,6 @@ fn settings_keys_step_and_stop_at_their_bounds() {
     assert_eq!(vol(0).volume(Channel::Key), 0.0);
     assert_eq!(vol(100).volume(Channel::Background), 1.0);
     assert_eq!(vol(0).volume(Channel::System), 0.45);
-    // Offsets stop at ±1 s.
     let off = |us| Tuning {
         display_offset_us: us,
         input_offset_us: us,
@@ -1771,8 +1657,6 @@ fn settings_keys_step_and_stop_at_their_bounds() {
     );
 }
 
-/// A volume between whole percents is written back as it was until the
-/// player sets it; then it is the set whole percent.
 #[test]
 fn an_untouched_volume_keeps_its_exact_value() {
     let mut s = changed();
@@ -1794,15 +1678,10 @@ fn an_untouched_volume_keeps_its_exact_value() {
     assert_eq!(moved.device.system_volume, 0.45);
 }
 
-/// The write intent decides what is written: a volume the player set
-/// plays and is written at its whole percent, even at the percent it
-/// loaded as; one only stepped back to where it was keeps the step's
-/// percent; one a key could not move keeps its exact loaded value.
 #[test]
 fn a_set_volume_is_written_as_set() {
     let mut s = changed();
     s.device.key_volume = 0.754;
-    // (a) Set to the percent it rounds to.
     let mut t = Tuning::of(&s);
     t.set_volume(Channel::Key, 75);
     assert!(t.key.intent);
@@ -1810,22 +1689,18 @@ fn a_set_volume_is_written_as_set() {
     let mut written = s.clone();
     t.apply_to(&mut written);
     assert_eq!(written.device.key_volume, 0.75);
-    // (b) Up and back down.
     let t = Tuning::of(&s)
         .adjust(Adjust::VolumeUp)
         .adjust(Adjust::VolumeDown);
     let mut written = s.clone();
     t.apply_to(&mut written);
     assert_eq!(written.device.key_volume, 0.75);
-    // (c) Background 0.999 rounds to 100 %: F4 moves only the key volume,
-    // and the background volume is written back exactly.
     let t = Tuning::of(&s).adjust(Adjust::VolumeUp);
     assert!(t.key.intent && !t.background.intent);
     let mut written = s.clone();
     t.apply_to(&mut written);
     assert_eq!(written.device.key_volume, 0.8);
     assert_eq!(written.device.background_volume, 0.999);
-    // The setter clamps to unity.
     let mut t = Tuning::of(&s);
     t.set_volume(Channel::System, 250);
     assert_eq!(
@@ -1837,10 +1712,6 @@ fn a_set_volume_is_written_as_set() {
     );
 }
 
-/// Two names of one key (Raw Input names Print Screen 0x54 with Alt and
-/// 0xE037 without, Pause 0xE11D and 0xE046 with Ctrl, Lang1 0x72 and
-/// 0xE0F2) are one key: bound to two roles, lane and system, system and
-/// system, or two lanes, they are refused.
 #[test]
 fn two_names_of_one_key_cannot_have_two_roles() {
     let player = PlayerSettings::default();
@@ -1884,7 +1755,6 @@ fn two_names_of_one_key_cannot_have_two_roles() {
         );
         assert_invalid(d, &player, "is bound to both");
     }
-    // Each name alone is a key like any other; controllers have no names.
     assert!(load_written(&with(|d| d.keyboard.quit = Some(0x54)), &player).is_ok());
     let mut pad = with(|d| {
         d.controller_device = Some(ControllerDevice {
@@ -1904,7 +1774,6 @@ fn two_names_of_one_key_cannot_have_two_roles() {
         },
     ];
     assert!(load_written(&pad, &player).is_ok());
-    // The settings keys and the keep key have one name each.
     for code in game::Adjust::ALL
         .iter()
         .map(|a| a.key())
@@ -1919,10 +1788,6 @@ fn two_names_of_one_key_cannot_have_two_roles() {
     }
 }
 
-/// `on_failure` in `player.toml`: `close` and `play-to-end` read as
-/// themselves, a missing key gives `close`, an unknown value is a parse
-/// error located at its line, and the value is written before the tables
-/// and reads back.
 #[test]
 fn on_failure_reads_closes_by_default_and_round_trips() {
     let (_dir, root) = temp_root();
@@ -1953,7 +1818,6 @@ fn on_failure_reads_closes_by_default_and_round_trips() {
             && message.contains("auto-shift"),
         "{message}"
     );
-    // Written first, ahead of the tables, and read back.
     fs::remove_file(root.player_settings()).unwrap();
     let mut s = Settings::load(&root).unwrap();
     s.player.on_failure = FailureAction::PlayToEnd;
@@ -2021,10 +1885,6 @@ fn gauge_shift_floor_reads_normal_by_default_and_round_trips() {
     assert_eq!(Settings::load(&root).unwrap().player, s.player);
 }
 
-/// `lane_option` in `player.toml` (design.md "Lane Options", choosing it):
-/// each option reads as itself, a missing key gives `off`, any other value
-/// refuses the file naming it, and the value is written before the tables
-/// and reads back.
 #[test]
 fn lane_option_reads_off_by_default_and_round_trips() {
     let (_dir, root) = temp_root();
@@ -2176,8 +2036,6 @@ hidden_lanes = true
     assert_eq!(Settings::load(&root).unwrap().player, s.player);
 }
 
-/// A skin numbers the lane options in the panel's order, and each is found
-/// again from the transform it records; another transform is none of them.
 #[test]
 fn lane_options_number_in_the_panel_order_and_come_back_from_their_transform() {
     for (n, s) in LaneOptionSetting::ALL.into_iter().enumerate() {
@@ -2195,10 +2053,6 @@ fn lane_options_number_in_the_panel_order_and_come_back_from_their_transform() {
     assert_eq!(LaneOptionSetting::of(later), None);
 }
 
-/// The session's BGA answer (design.md "Differences from the source", BGA
-/// setting): `on` shows the BGA, autoplay or not; `off` hides it, autoplay
-/// or not; `autoplay` shows it only in an autoplay session. `expand` is
-/// the setting's, whatever the mode.
 #[test]
 fn bga_session_shows_by_mode_and_autoplay() {
     for (mode, autoplay, shown) in [
@@ -2220,11 +2074,6 @@ fn bga_session_shows_by_mode_and_autoplay() {
     }
 }
 
-/// `[bga]` in `player.toml` (design.md "Settings Files"): a file without it
-/// reads `mode = "on"` and `expand = "keep-aspect"` and writes no `[bga]`
-/// back; each value of each key reads as itself and is written back as
-/// read; a value naming none, and an unknown key, refuse the file with an
-/// error naming the key and the value.
 #[test]
 fn bga_mode_parses_and_refuses_unknown() {
     let (_dir, root) = temp_root();
@@ -2283,10 +2132,6 @@ fn bga_mode_parses_and_refuses_unknown() {
     }
 }
 
-/// `language` in `player.toml`: a missing key gives `ja`, `ja` reads as
-/// itself, a value naming no language refuses the file with an error
-/// naming the key and the value, and a written file holds the language
-/// ahead of the tables (design.md "Settings Files").
 #[test]
 fn language_reads_ja_by_default_refuses_others_and_is_written() {
     let (_dir, root) = temp_root();
@@ -2315,10 +2160,6 @@ fn language_reads_ja_by_default_refuses_others_and_is_written() {
     assert!(line.is_some() && line < table, "{text}");
 }
 
-/// `target` in `player.toml`: a missing key reads `"max"`; each of the
-/// twelve values reads as itself and is written back as read, ahead of the
-/// tables; a value naming no target refuses the file with an error naming
-/// the key and the value (design.md "Settings Files").
 #[test]
 fn target_reads_max_by_default_round_trips_and_refuses_others() {
     let (_dir, root) = temp_root();
@@ -2361,7 +2202,6 @@ fn target_reads_max_by_default_round_trips_and_refuses_others() {
     );
 }
 
-/// The engine takes each of the three volumes from `device.toml`.
 #[test]
 fn device_settings_give_the_engine_each_volume() {
     let d = DeviceSettings {
@@ -2378,11 +2218,6 @@ fn device_settings_give_the_engine_each_volume() {
     }
 }
 
-/// `[controls] quit_hold_ms` in `player.toml` (design.md "Settings Files";
-/// "Controller Play Loop"): a missing table gives 1000 and writes no
-/// `[controls]` back; 200 and 10 000 read as themselves and are written
-/// back as read; a value outside them, a value of another type and an
-/// unknown key refuse the file with an error naming the key and the value.
 #[test]
 fn quit_hold_ms_is_read_validated_and_written() {
     let (_dir, root) = temp_root();

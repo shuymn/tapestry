@@ -1,7 +1,3 @@
-//! The errors' source chains: each wrapper's message leaves its cause out,
-//! `source()` returns the cause, a transparent wrapper forwards both, and
-//! [`Chain`] prints a chain as anyhow's `{:#}` does.
-
 use std::error::Error;
 use std::fmt::Debug;
 use std::io;
@@ -20,7 +16,6 @@ use game::{
 use replay::{BuildProvenance, ReceiveMethod};
 use rules::RuleError;
 
-/// `e`'s source as a `T`, which must be what `source()` returns.
 #[track_caller]
 fn source<'a, T: Error + 'static>(e: &'a (dyn Error + 'static)) -> &'a T {
     let source = e.source().expect("a source");
@@ -32,7 +27,6 @@ fn source<'a, T: Error + 'static>(e: &'a (dyn Error + 'static)) -> &'a T {
     })
 }
 
-/// The messages of `e` and its sources, in order: where the chain ends.
 fn messages(e: &(dyn Error + 'static)) -> Vec<String> {
     let mut out = vec![e.to_string()];
     let mut cause = e.source();
@@ -43,8 +37,6 @@ fn messages(e: &(dyn Error + 'static)) -> Vec<String> {
     out
 }
 
-/// The source is `expected`, the chain is `chain`, and no message repeats
-/// its cause.
 #[track_caller]
 fn assert_chain<T: Error + PartialEq + Debug + 'static>(
     e: &(dyn Error + 'static),
@@ -131,7 +123,6 @@ fn settings_errors_chain_to_their_causes() {
              nor a user preset in the presets folder",
         ],
     );
-    // The leaves of `validate`.
     for leaf in [
         DeviceSettingsError::ControllerUnnamed,
         DeviceSettingsError::Offset {
@@ -233,7 +224,6 @@ fn evaluation_errors_chain_through_the_evaluator() {
     assert!(LogicError::StartAtMinimum.source().is_none());
 }
 
-/// A screen error of a test rig.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 #[error("the surface cannot be made again")]
 struct SurfaceLost;
@@ -277,8 +267,6 @@ fn live_errors_have_each_side_as_source() {
     }
 }
 
-/// `SessionError::Ingest` and `::Preset` and `PresetFileCause::Preset` are
-/// transparent: the wrapped error's message, and its source, not itself.
 #[test]
 fn transparent_wrappers_forward_message_and_source() {
     let load = LoadError::TooManyLines { line: 4 };
@@ -290,8 +278,6 @@ fn transparent_wrappers_forward_message_and_source() {
         &load,
         &["the chart cannot be loaded", "line 4: too many lines"],
     );
-    // A preset file's error names the file; its cause forwards a preset
-    // error's message and source.
     let file = PresetFileError {
         path: PathBuf::from("mine.toml"),
         cause: PresetFileCause::Preset(PresetError::Invalid(RuleError::NoGauges)),
@@ -316,7 +302,6 @@ fn transparent_wrappers_forward_message_and_source() {
             "entity not found",
         ],
     );
-    // A built-in's name as a stem: the file and the built-in are named.
     let e = PresetFileError {
         path: PathBuf::from("tapestry.toml"),
         cause: PresetFileCause::Preset(PresetError::Name(NameError::BuiltIn(
@@ -339,8 +324,6 @@ fn transparent_wrappers_forward_message_and_source() {
     assert!(e.source().is_none());
 }
 
-/// `Chain` prints what anyhow's `{:#}` prints, for chains of one to three
-/// errors and through a transparent wrapper.
 #[test]
 fn chain_formats_as_anyhow_alternate() {
     let errors: [anyhow::Error; 6] = [
@@ -358,9 +341,6 @@ fn chain_formats_as_anyhow_alternate() {
     }
 }
 
-/// The done-when of the error chains, without the player: a chart the
-/// loader refuses reaches the report with every cause in its source chain,
-/// and the report's line names each once.
 #[test]
 fn a_refused_chart_reports_each_cause_once() {
     let dir = tempfile::tempdir().unwrap();

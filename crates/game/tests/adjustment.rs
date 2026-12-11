@@ -1,8 +1,3 @@
-//! The play adjustments' reducer and arithmetic (design.md "Play
-//! Adjustments"; docs/stage3.md S10-04a-1): the exact witnesses with
-//! injected tempos, every dispatch cell, opposite inputs, held transitions,
-//! gestures and drain splits.
-
 use bms_model::{Speed, TimeUs};
 use game::adjustment::{
     Acceptance, Adjustment, AxisQuantum, ControlId, ControlRoles, Event, Head, HeldSet,
@@ -57,7 +52,6 @@ fn roles() -> ControlRoles {
     roles
 }
 
-/// A tempo map: each tempo from its chart time on, the first before it.
 #[derive(Clone, Debug)]
 struct Map(Vec<(i64, Ratio)>);
 
@@ -123,7 +117,6 @@ impl Rig {
         }
     }
 
-    /// Floating prepared from START at `start` BPM, at 1×.
     fn prepared(options: PlayOptions, map: Map) -> Self {
         let mut rig = Self::new(options, map);
         let start = rig.map.0[0].1;
@@ -164,7 +157,6 @@ impl Rig {
         self.press(c).release(c)
     }
 
-    /// One microsecond later, a tick closes the open group; then publishes.
     fn snap(&mut self) -> PresentationSnapshot {
         self.now += 1;
         self.ev(Event::Tick);
@@ -184,8 +176,6 @@ fn g(s: &PresentationSnapshot) -> u32 {
 fn native_green(b: Ratio, s: &PresentationSnapshot) -> u64 {
     green(b, h(s), &s.options.covers()).unwrap().round_half_up()
 }
-
-// ---- Exact witnesses ----
 
 #[test]
 fn floating_solves_150_bpm_to_3_2_with_500_ms_and_green_300() {
@@ -216,7 +206,6 @@ fn lift_and_sudden_solve_together_and_lift_counts_in_the_green_number() {
     assert_eq!(hs, r(224, 125));
     assert_eq!(duration_ms(bpm(150), hs, &covers).unwrap(), bpm(500));
     assert_eq!(green(bpm(150), hs, &covers).unwrap(), bpm(300));
-    // H 3.2 with LIFT 300 alone: 350 ms, green 210.
     let lift = Covers {
         lift: Cover {
             amount: 300,
@@ -240,7 +229,6 @@ fn a_floating_faster_key_is_an_override_that_a_retry_replaces() {
     );
     assert_eq!(native_green(bpm(150), &s), 259);
     assert_eq!(g(&s), 300);
-    // A retry restores Floating from G.
     rig.a.enter_attempt(Some(TimeUs(-2_000_000)), &rig.map);
     rig.ev(Event::Prepare {
         references: References::all(bpm(150)),
@@ -263,10 +251,6 @@ fn classic_keeps_its_edited_multiplier_across_a_retry() {
     assert_eq!(h(&rig.snap()), r(345, 100));
 }
 
-/// The select screen's panel switching Floating to Classic between
-/// attempts: the next attachment prepares Classic's saved multiplier, both
-/// before any play (no `H` yet) and after a Floating play (its solve, 3.2
-/// at 150 BPM), never the multiplier the reducer held.
 #[test]
 fn a_switch_to_classic_prepares_the_saved_multiplier() {
     let classic = options(SpeedMode::Classic, 250, 300, Covers::default());
@@ -288,12 +272,6 @@ fn a_switch_to_classic_prepares_the_saved_multiplier() {
     }
 }
 
-/// Between attempts START and SELECT are the option panels'
-/// ([`Acceptance::Panels`]): with either held, a white or black key, the
-/// scratch, an auxiliary key and an axis adjust nothing, and START's
-/// double press and both held activate nothing, in either mode; F2 alone
-/// still steps, and once an attempt reopens acceptance the same keys
-/// adjust again.
 #[test]
 fn under_the_panels_start_and_select_adjust_nothing() {
     let q = AxisQuantum::per_step(1).unwrap();
@@ -322,7 +300,6 @@ fn under_the_panels_start_and_select_adjust_nothing() {
             .tap(BLACK)
             .tap(SCRATCH_NEG)
             .release(SELECT);
-        // A second START within 500 ms of the first, then both held.
         rig.at(300 * MS).tap(START);
         rig.at(400 * MS)
             .press(START)
@@ -341,8 +318,6 @@ fn under_the_panels_start_and_select_adjust_nothing() {
     }
 }
 
-/// The chart at 150 BPM, 300 from 5 s; the head on the chart clock in the
-/// 300 BPM part.
 fn tempo_change(options: PlayOptions) -> Rig {
     let mut rig = Rig::prepared(options, Map(vec![(0, bpm(150)), (5_000_000, bpm(300))]));
     rig.at(MS).ev(Event::Phase {
@@ -399,7 +374,6 @@ fn double_start(rig: &mut Rig, at: i64) {
 
 #[test]
 fn showing_sudden_again_solves_in_floating_only() {
-    // Prepared at 150 BPM to 2.56, then played in the 300 BPM part.
     let mut rig = tempo_change(options(SpeedMode::Floating, 100, 300, sudden(200)));
     assert_eq!(h(&rig.snap()), r(64, 25));
     double_start(&mut rig, 10 * MS);
@@ -428,7 +402,6 @@ fn showing_sudden_again_solves_in_floating_only() {
 
 #[test]
 fn native_green_rounds_half_up() {
-    // T = 502.5 ms exactly.
     let t = duration_ms(bpm(150), r(640, 201), &Covers::default()).unwrap();
     assert_eq!(t, r(1005, 2));
     assert_eq!(
@@ -467,10 +440,7 @@ fn steps_clamp_the_result_and_inward_steps_always_work() {
     assert_eq!(step_hispeed(bpm(20), -50).unwrap(), r(195, 10));
     assert_eq!(step_hispeed(r(3, 10), -50).unwrap(), r(1, 100));
     assert_eq!(step_hispeed(r(1, 100), 50).unwrap(), r(51, 100));
-    // A positive result below the bound clamps too.
     assert_eq!(step_hispeed(r(1, 75), -1).unwrap(), r(1, 100));
-    // A saturated step over a large denominator reaches the end without
-    // overflowing.
     assert_eq!(step_hispeed(r(1, u64::MAX), i64::MAX).unwrap(), bpm(20));
 }
 
@@ -530,7 +500,6 @@ fn the_practice_speed_applies_once() {
     );
 }
 
-/// G 360, SUDDEN+ 500: +1 at 150 BPM, then −1 in the 300 BPM part.
 fn delayed_drain() -> Vec<Observation> {
     let mut rig = Rig::prepared(
         options(SpeedMode::Floating, 100, 360, sudden(500)),
@@ -550,8 +519,6 @@ fn delayed_drain() -> Vec<Observation> {
     rig.log
 }
 
-/// `log` from a fresh reducer with `options` on `map`, drained at each of
-/// `splits`; the publication counter cleared.
 fn drained(
     options: PlayOptions,
     map: &Map,
@@ -609,7 +576,6 @@ fn speed_then_target_at_one_time_in_either_order() {
 
 #[test]
 fn the_head_while_loading_is_frozen_at_the_opening_never_the_loading_clock() {
-    // 150 BPM, 300 from 50 ms; frozen at −2 s: the target solves at 150.
     let map = Map(vec![(0, bpm(150)), (50_000, bpm(300))]);
     let mut rig = Rig::prepared(options(SpeedMode::Floating, 100, 300, sudden(200)), map);
     rig.at(MS).press(SELECT).tap(BLACK);
@@ -621,8 +587,6 @@ fn the_head_while_loading_is_frozen_at_the_opening_never_the_loading_clock() {
 
 #[test]
 fn a_practice_round_head_takes_the_display_offset_once() {
-    // Section at 60 s, lead-in 2 s, restore 200 ms ahead: base 57.8 s;
-    // 150 BPM changing to 300 at 57.85 s.
     let map = Map(vec![(0, bpm(150)), (57_850_000, bpm(300))]);
     for (offset, expected) in [(100_000, r(32, 25)), (0, r(64, 25))] {
         let mut rig = Rig::new(
@@ -646,8 +610,6 @@ fn a_practice_round_head_takes_the_display_offset_once() {
     }
 }
 
-// ---- The dispatch table ----
-
 #[derive(Clone, Copy, Debug)]
 enum Held {
     Neither,
@@ -656,7 +618,6 @@ enum Held {
     Both,
 }
 
-/// What one tap of `key` under `held` must do, from H, G and SUDDEN+ before.
 fn expected(
     held: Held,
     key: ControlId,
@@ -778,7 +739,6 @@ fn lift_and_hidden_take_the_opposite_sign_and_hidden_never_solves() {
             options(SpeedMode::Floating, 100, 300, covers),
             constant(150),
         );
-        // An override first, so a solve would show.
         rig.at(5 * MS).tap(F2);
         let h0 = h(&rig.snap());
         rig.at(10 * MS).press(START).tap(AUX_POS).release(START);
@@ -822,7 +782,6 @@ fn pressing_both_only_switches_the_target() {
     assert_eq!(s.target, Some(CoverKind::Hidden));
     assert_eq!(s.options, before.options);
     assert_eq!(s.hispeed, before.hispeed);
-    // With one of them on, nothing.
     let mut rig = Rig::prepared(
         options(
             SpeedMode::Floating,
@@ -866,11 +825,8 @@ fn classic_select_changes_neither_the_mode_nor_the_target() {
     assert_eq!(s.hispeed, before.hispeed);
 }
 
-// ---- Opposite inputs ----
-
 #[test]
 fn opposite_requests_at_one_time_cancel_and_solve_nothing() {
-    // An override first, so a solve would show.
     let mut rig = Rig::prepared(
         options(SpeedMode::Floating, 100, 300, sudden(200)),
         constant(150),
@@ -901,13 +857,10 @@ fn opposite_scratch_directions_held_together_suppress_both_until_a_fresh_press()
     for t in (250..800).step_by(50) {
         rig.at(t * MS).ev(Event::Tick);
     }
-    // Still suppressed after the other was released.
     assert_eq!(rig.snap().options.covers().sudden.amount, 501);
     rig.at(900 * MS).release(SCRATCH_POS).press(SCRATCH_POS);
     assert_eq!(rig.snap().options.covers().sudden.amount, 502);
 }
-
-// ---- Gestures ----
 
 #[test]
 fn a_digital_scratch_repeats_every_50_ms_skipping_a_stalled_backlog_and_accelerates() {
@@ -922,15 +875,12 @@ fn a_digital_scratch_repeats_every_50_ms_skipping_a_stalled_backlog_and_accelera
     assert_eq!(amount(&mut rig), 1);
     rig.at(50 * MS).ev(Event::Tick);
     assert_eq!(amount(&mut rig), 2);
-    // The producer stalled 300 ms: one step, not six.
     rig.at(350 * MS).ev(Event::Tick);
     assert_eq!(amount(&mut rig), 3);
     rig.at(400 * MS).ev(Event::Tick);
     assert_eq!(amount(&mut rig), 4);
-    // From 500 ms in one direction, 10 ‰.
     rig.at(500 * MS).ev(Event::Tick);
     assert_eq!(amount(&mut rig), 14);
-    // A reversal starts slow again.
     rig.at(520 * MS).release(SCRATCH_POS).press(ControlId(5));
     assert_eq!(amount(&mut rig), 13);
     rig.at(570 * MS).ev(Event::Tick);
@@ -961,15 +911,12 @@ fn two_start_only_activations_within_500_ms_toggle_sudden_once() {
     rig.at(0).tap(START);
     rig.at(499_999).tap(START);
     assert!(!on(&mut rig));
-    // The pair was consumed: a third press starts a new pair.
     rig.at(600 * MS).tap(START);
     assert!(!on(&mut rig));
-    // 500 ms apart is too slow.
     let mut rig = Rig::prepared(options(SpeedMode::Classic, 200, 300, covers), constant(150));
     rig.at(0).tap(START);
     rig.at(500 * MS).tap(START);
     assert!(on(&mut rig));
-    // Entering both held clears a pending first press.
     let mut rig = Rig::prepared(options(SpeedMode::Classic, 200, 300, covers), constant(150));
     rig.at(0).tap(START);
     rig.at(100 * MS)
@@ -979,8 +926,6 @@ fn two_start_only_activations_within_500_ms_toggle_sudden_once() {
         .release(SELECT);
     rig.at(200 * MS).tap(START);
     assert!(on(&mut rig));
-    // Releasing SELECT while START stays held is no START activation, nor
-    // is another START binding pressed while START is held.
     let mut rig = Rig::prepared(options(SpeedMode::Classic, 200, 300, covers), constant(150));
     rig.at(0).press(START).press(SELECT).release(SELECT);
     rig.at(100 * MS)
@@ -995,8 +940,6 @@ fn two_start_only_activations_within_500_ms_toggle_sudden_once() {
 fn a_start_hold_that_adjusts_is_no_start_only_activation() {
     let covers = sudden(100);
     let on = |rig: &mut Rig| rig.snap().options.covers().sudden.on;
-    // An adjustment during the first hold clears the pending first press,
-    // whichever control makes it: the next START starts a new pair.
     for adjuster in [SCRATCH_POS, WHITE, BLACK, AUX_POS, F2] {
         let mut rig = Rig::prepared(options(SpeedMode::Classic, 200, 300, covers), constant(150));
         rig.at(0).press(START);
@@ -1007,19 +950,14 @@ fn a_start_hold_that_adjusts_is_no_start_only_activation() {
         rig.at(300 * MS).tap(START);
         assert!(!on(&mut rig), "{adjuster:?}");
     }
-    // An adjustment at the first press's own time clears it too.
     let mut rig = Rig::prepared(options(SpeedMode::Classic, 200, 300, covers), constant(150));
     rig.at(0).press(START).tap(SCRATCH_POS).release(START);
     rig.at(100 * MS).tap(START);
     assert!(on(&mut rig));
-    // A bare double press still toggles.
     let mut rig = Rig::prepared(options(SpeedMode::Classic, 200, 300, covers), constant(150));
     rig.at(0).tap(START);
     rig.at(100 * MS).tap(START);
     assert!(!on(&mut rig));
-    // An adjustment during the second hold cancels the toggle its release
-    // would make, whichever control makes it; that hold starts no new
-    // pair, so the next START starts one.
     for adjuster in [SCRATCH_POS, WHITE, BLACK, AUX_POS, F2] {
         let mut rig = Rig::prepared(options(SpeedMode::Classic, 200, 300, covers), constant(150));
         rig.at(0).tap(START);
@@ -1038,16 +976,12 @@ fn a_start_hold_that_adjusts_is_no_start_only_activation() {
 fn the_double_press_toggles_at_the_second_release() {
     let covers = sudden(100);
     let on = |rig: &mut Rig| rig.snap().options.covers().sudden.on;
-    // The second press toggles nothing yet; its release does, however
-    // long after the first press it comes.
     let mut rig = Rig::prepared(options(SpeedMode::Classic, 200, 300, covers), constant(150));
     rig.at(0).tap(START);
     rig.at(100 * MS).press(START);
     assert!(on(&mut rig));
     rig.at(2_000 * MS).release(START);
     assert!(!on(&mut rig));
-    // A release while the adjustments take no START press toggles nothing
-    // and ends the pair.
     for acceptance in [Acceptance::Closed, Acceptance::Panels, Acceptance::Ended] {
         let mut rig = Rig::prepared(options(SpeedMode::Classic, 200, 300, covers), constant(150));
         rig.at(0).tap(START);
@@ -1114,7 +1048,6 @@ fn closing_ends_adjustments_by_observation_time() {
 
 #[test]
 fn a_wrapping_axis_accumulates_exactly_from_a_fresh_baseline() {
-    // 256 counts a revolution: 9·256/2000 = 1.152 counts a step.
     let q = AxisQuantum::wrapping(256).unwrap();
     let axis = |delta| Event::Axis {
         control: AXIS,
@@ -1123,34 +1056,25 @@ fn a_wrapping_axis_accumulates_exactly_from_a_fresh_baseline() {
     };
     let mut rig = Rig::prepared(PlayOptions::default(), constant(150));
     rig.at(0).press(SELECT);
-    // The first report in a context is the baseline.
     rig.at(MS).ev(axis(100));
     assert_eq!(g(&rig.snap()), 300);
-    // 1 + 1 + 1 counts: 2000·3/2304 → 2 steps, remainder kept.
     rig.at(2 * MS).ev(axis(1));
     rig.at(3 * MS).ev(axis(1));
     rig.at(4 * MS).ev(axis(1));
     assert_eq!(g(&rig.snap()), 302);
-    // The remainder (1392) carries: 1392 + 1150·2000 → 998 more steps.
     rig.at(5 * MS).ev(axis(1_150));
     assert_eq!(g(&rig.snap()), 1_300);
-    // A context change drops the remainder and takes a new baseline.
     rig.at(6 * MS).release(SELECT).press(SELECT);
     rig.at(7 * MS).ev(axis(-500));
     assert_eq!(g(&rig.snap()), 1_300);
-    // 1152 counts are exactly 1000 steps from a zero remainder.
     rig.at(8 * MS).ev(axis(-1_152));
     assert_eq!(g(&rig.snap()), 300);
 }
-
-// ---- Held transitions ----
 
 #[test]
 fn a_held_control_crossing_a_context_change_acts_only_after_a_fresh_press() {
     let covers = sudden(500);
     let amount = |rig: &mut Rig| rig.snap().options.covers().sudden.amount;
-    // Mode entry and exit: SELECT pressed and released while the scratch
-    // is held under START.
     let mut rig = Rig::prepared(options(SpeedMode::Classic, 200, 300, covers), constant(150));
     rig.at(0).press(START).press(SCRATCH_POS);
     assert_eq!(amount(&mut rig), 501);
@@ -1160,7 +1084,6 @@ fn a_held_control_crossing_a_context_change_acts_only_after_a_fresh_press() {
         rig.at(t * MS).ev(Event::Tick);
     }
     assert_eq!(amount(&mut rig), 501);
-    // A scratch held before START is pressed takes no action from it.
     let mut rig = Rig::prepared(options(SpeedMode::Classic, 200, 300, covers), constant(150));
     rig.at(0).press(SCRATCH_POS);
     rig.at(10 * MS).press(START);
@@ -1168,8 +1091,6 @@ fn a_held_control_crossing_a_context_change_acts_only_after_a_fresh_press() {
         rig.at(t * MS).ev(Event::Tick);
     }
     assert_eq!(amount(&mut rig), 500);
-    // A scene change, a READY generation, the display offset and a target
-    // change each end the context of a held F2.
     for change in [
         Event::Ownership,
         Event::Phase {
@@ -1189,8 +1110,6 @@ fn a_held_control_crossing_a_context_change_acts_only_after_a_fresh_press() {
         rig.at(40 * MS).release(F2).press(F2);
         assert_eq!(h(&rig.snap()), r(275, 100), "{change:?}");
     }
-    // A press after a target change takes the new target's action: with
-    // SUDDEN+ hidden and no other cover, a fine step.
     let mut rig = Rig::prepared(options(SpeedMode::Classic, 200, 300, covers), constant(150));
     double_start(&mut rig, 0);
     rig.at(1_000 * MS).press(START).press(SCRATCH_POS);
@@ -1213,7 +1132,6 @@ fn a_loss_acts_on_nothing_until_resynchronized_and_never_makes_up_a_release() {
     assert!(rig.a.modifiers_held());
     rig.at(20 * MS).tap(AUX_POS).tap(F2);
     assert_eq!(rig.snap().options.covers().sudden.amount, 500);
-    // START verified held, the scratch too: neither acts until released.
     rig.at(30 * MS).ev(Event::Resync {
         held: HeldSet::default().with(START).with(SCRATCH_POS).with(F2),
         verified: true,
@@ -1232,8 +1150,6 @@ fn a_loss_acts_on_nothing_until_resynchronized_and_never_makes_up_a_release() {
     assert!(!rig.a.modifiers_held());
 }
 
-// ---- The rest of the contract ----
-
 #[test]
 fn before_the_tempo_is_known_covers_and_the_target_change_and_speed_does_nothing() {
     let mut rig = Rig::new(
@@ -1251,13 +1167,11 @@ fn before_the_tempo_is_known_covers_and_the_target_change_and_speed_does_nothing
     assert_eq!(s.hispeed, None);
     assert_eq!(g(&s), 301);
     assert_eq!(s.options.covers().sudden.amount, 210);
-    // Then the tempo: the solve uses every change.
     rig.at(30 * MS).ev(Event::Prepare {
         references: References::all(bpm(150)),
         speed: Speed::NORMAL,
     });
     assert_eq!(h(&rig.snap()), solve(bpm(150), 301, &sudden(210)).unwrap());
-    // Classic's multiplier needs no tempo.
     let mut rig = Rig::new(
         options(SpeedMode::Classic, 200, 300, Covers::default()),
         constant(150),
@@ -1316,7 +1230,6 @@ fn a_ready_restart_keeps_the_settings_the_target_and_the_double_press() {
         generation: 1,
     });
     let before = rig.snap();
-    // The second START of the pair, in the new READY.
     rig.at(100 * MS).tap(START);
     let s = rig.snap();
     assert_eq!(s.generation, 1);
@@ -1326,7 +1239,6 @@ fn a_ready_restart_keeps_the_settings_the_target_and_the_double_press() {
 
 #[test]
 fn an_unrepresentable_transaction_changes_nothing() {
-    // A tempo whose exact terms cannot meet the target's.
     let d = 1_u64 << 56;
     let huge = Ratio::new(150 * d + 1, d).unwrap();
     let mut rig = Rig::prepared(PlayOptions::default(), Map(vec![(0, bpm(150))]));
@@ -1454,17 +1366,12 @@ fn play_options_refuse_each_value_outside_its_range_by_name() {
     }
 }
 
-// ---- Exactness at the edges ----
-
-/// 150 + 10⁻¹⁷ BPM: exact, yet its terms leave no room in a product.
 fn tight_bpm() -> Ratio {
     r(15_000_000_000_000_000_001, 100_000_000_000_000_000)
 }
 
 #[test]
 fn the_session_clock_runs_in_real_time_and_the_speed_scales_only_the_tempo() {
-    // At 150 %, 150 BPM changing to 300 at session time 1.2 s: an
-    // observation 1 s after the anchor is still at 150 (225 playing).
     let map = Map(vec![(0, bpm(150)), (1_200_000, bpm(300))]);
     let mut rig = Rig::new(options(SpeedMode::Floating, 100, 300, sudden(200)), map);
     rig.ev(Event::Prepare {
@@ -1485,7 +1392,6 @@ fn the_session_clock_runs_in_real_time_and_the_speed_scales_only_the_tempo() {
 
 #[test]
 fn a_duration_whose_lowest_terms_fit_is_exact() {
-    // B = 150 + 1/(2·10¹⁶): H fits, and T is exactly 500 ms.
     let b = r(3_000_000_000_000_000_001, 20_000_000_000_000_000);
     let hs = solve(b, 300, &Covers::default()).unwrap();
     assert_eq!(duration_ms(b, hs, &Covers::default()).unwrap(), bpm(500));
@@ -1615,7 +1521,6 @@ fn an_opposite_press_takes_back_a_repeat_at_its_time_in_either_order() {
         for t in (50..=450).step_by(50) {
             rig.at(t * MS).ev(Event::Tick);
         }
-        // At 500 ms the held direction's repeat is accelerated (+10).
         rig.at(500 * MS);
         if tick_first {
             rig.ev(Event::Tick).press(SCRATCH_NEG);
@@ -1646,9 +1551,6 @@ fn an_opposite_press_takes_back_a_repeat_at_its_time_in_either_order() {
 
 #[test]
 fn a_step_applied_in_an_ended_context_is_never_taken_back() {
-    // At one time: the scratch's +1 applies when `Ownership` ends its
-    // context; the auxiliary +10 opens a new group, which the opposite
-    // press must leave whole.
     let o = options(SpeedMode::Classic, 200, 300, sudden(500));
     let mut rig = Rig::prepared(o, constant(150));
     rig.at(0).press(START);
@@ -1667,8 +1569,6 @@ fn a_step_applied_in_an_ended_context_is_never_taken_back() {
     }
 }
 
-/// An opening's phase at `at` µs, the head on the clock, candidate
-/// `generation`.
 fn opening(at: i64, generation: u32) -> Event {
     Event::Phase {
         head: Head::Clock {
@@ -1679,11 +1579,6 @@ fn opening(at: i64, generation: u32) -> Event {
     }
 }
 
-/// The starting tuning (design.md "Input Log Format") is the state where
-/// the opening's phase is reduced: a step ordered before it in the same
-/// microsecond is in it, its open group closed by the new generation, and
-/// one ordered after is not; a cancel keeps it until the next opening
-/// replaces it.
 #[test]
 fn an_openings_tuning_is_taken_where_its_phase_is_reduced() {
     let mut rig = Rig::prepared(
@@ -1698,7 +1593,6 @@ fn an_openings_tuning_is_taken_where_its_phase_is_reduced() {
     assert_eq!(opened.hispeed, Some(r(125, 100)));
     assert_eq!(opened.options.hispeed().classic_hispeed_x100, 125);
     assert_eq!(h(&rig.snap()), r(150, 100));
-    // A cancel (the head frozen, the same generation) keeps it.
     rig.at(20 * MS).ev(Event::Phase {
         head: Head::Frozen {
             opens_at: TimeUs(-1_000_000),
@@ -1707,7 +1601,6 @@ fn an_openings_tuning_is_taken_where_its_phase_is_reduced() {
     });
     rig.at(30 * MS).tap(F2);
     assert_eq!(rig.a.opened().unwrap().hispeed, Some(r(125, 100)));
-    // The next opening takes what was adjusted while waiting.
     rig.at(40 * MS).ev(opening(40 * MS, 2));
     let next = *rig.a.opened().unwrap();
     assert_eq!(next.generation, 2);
@@ -1718,9 +1611,6 @@ fn an_openings_tuning_is_taken_where_its_phase_is_reduced() {
     );
 }
 
-/// The record's checks of the starting tuning (`replay::StartTuning`)
-/// accept exactly the settings the play options accept, at and around
-/// every bound.
 #[test]
 fn the_records_tuning_bounds_are_the_play_options() {
     let check = |hs: HiSpeedSettings, covers: Covers| {
@@ -1786,8 +1676,6 @@ fn the_records_tuning_bounds_are_the_play_options() {
     }
 }
 
-// ---- Acceptance and the refresh's solve ----
-
 fn lift_and_hidden() -> Covers {
     Covers {
         lift: Cover {
@@ -1809,36 +1697,29 @@ fn the_accepted_count_moves_with_each_accepted_change() {
         constant(150),
     );
     let mut counts = Vec::new();
-    // A speed step.
     rig.at(0).tap(F2);
     rig.snap();
     counts.push(rig.a.accepted());
-    // Opposite steps at one time cancel: no change.
     rig.at(10 * MS).press(F1).press(F2).release(F1).release(F2);
     rig.snap();
     counts.push(rig.a.accepted());
-    // A modifier alone changes nothing; SELECT and a white key lower G.
     rig.at(20 * MS).press(SELECT);
     rig.snap();
     counts.push(rig.a.accepted());
     rig.at(30 * MS).tap(WHITE).release(SELECT);
     rig.snap();
     counts.push(rig.a.accepted());
-    // START and SELECT together switch the LIFT/HIDDEN+ target.
     rig.at(40 * MS).press(START).press(SELECT);
     rig.at(50 * MS).release(SELECT).release(START);
     let s = rig.snap();
     assert_eq!(s.target, Some(CoverKind::Hidden));
     counts.push(rig.a.accepted());
-    // A double START toggles SUDDEN+.
     double_start(&mut rig, 1_000 * MS);
     assert!(rig.snap().options.covers().sudden.on);
     counts.push(rig.a.accepted());
-    // START and an auxiliary key at SUDDEN+'s end: accepted, clamped.
     rig.at(2_000 * MS).press(START).tap(AUX_NEG).release(START);
     assert_eq!(rig.snap().options.covers().sudden.amount, 0);
     counts.push(rig.a.accepted());
-    // Closed: a press is no change.
     rig.at(3_000 * MS).ev(Event::Acceptance(Acceptance::Closed));
     rig.at(3_010 * MS).tap(F2);
     rig.snap();
@@ -1859,14 +1740,12 @@ fn a_hold_taken_before_the_close_acts_nothing_in_the_gap_and_resumes() {
         options(SpeedMode::Classic, 200, 300, sudden(500)),
         constant(150),
     );
-    // START with the scratch held, F2 held, and the axis's baseline.
     rig.at(0).press(START).press(SCRATCH_POS).press(F2);
     rig.at(MS).ev(axis(0));
     assert_eq!(amount(&mut rig), 501);
     let h0 = rig.snap().hispeed;
     rig.at(10 * MS).ev(Event::Acceptance(Acceptance::Closed));
     assert!(!rig.a.accepting());
-    // In the gap: ticks past the deadline, a keyboard repeat, an axis.
     rig.at(50 * MS).ev(Event::Tick);
     rig.at(60 * MS).ev(Event::Repeat(F2));
     rig.at(70 * MS).ev(axis(3));
@@ -1875,7 +1754,6 @@ fn a_hold_taken_before_the_close_acts_nothing_in_the_gap_and_resumes() {
     assert_eq!(s.hispeed, h0);
     rig.at(80 * MS).ev(Event::Acceptance(Acceptance::Open));
     assert!(rig.a.accepting());
-    // Reopened: the holds taken before the close act again.
     rig.at(100 * MS).ev(Event::Tick);
     rig.at(110 * MS).ev(Event::Repeat(F2));
     rig.at(120 * MS).ev(axis(2));
@@ -1890,7 +1768,6 @@ fn a_hold_taken_before_the_close_acts_nothing_in_the_gap_and_resumes() {
 
 #[test]
 fn resolve_keeps_repeat_deadlines_and_axis_remainders() {
-    // 4 counts a step; 3 counts left over before the solve.
     let q = AxisQuantum::per_step(4).unwrap();
     let axis = |delta| Event::Axis {
         control: AXIS,
@@ -1913,8 +1790,6 @@ fn resolve_keeps_repeat_deadlines_and_axis_remainders() {
         };
         assert_eq!(solved, Ok(()));
         rig.at(4 * MS).ev(axis(1));
-        // Resolved, the remainder carries into a step; attached, the
-        // context ended and the report is a new baseline.
         let want = if resolve { 301 } else { 300 };
         assert_eq!(g(&rig.snap()), want, "resolve {resolve}");
     }

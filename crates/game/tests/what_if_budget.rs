@@ -1,12 +1,3 @@
-//! The result screen's evaluation budget (design.md "Extension
-//! Boundaries"): what a what-if holds at its peak stays within
-//! `what_if_bytes`, the batch evaluation's peak a rebuild admits a record
-//! with, on a chart of taps, long notes and mines, with a preset
-//! of more gauges than the played one.
-//!
-//! A global allocator keeps the bytes live on threads that opted in and
-//! their peak; this file holds a single test.
-
 mod common;
 
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -69,7 +60,6 @@ static GLOBAL: Peak = Peak;
 
 #[test]
 fn what_if_peak_stays_within_its_budget() {
-    // 400 taps, 60 long notes and 40 mines.
     let mut b = ChartBuilder::new(150_000);
     for i in 0..400 {
         let l = lane(u8::try_from(i % 6).unwrap() + 1);
@@ -137,7 +127,6 @@ fn what_if_peak_stays_within_its_budget() {
             incomplete: Incomplete::default(),
         },
     };
-    // The counter sees allocations: a positive control.
     let peak_of = |f: &mut dyn FnMut()| {
         LIVE.store(0, Ordering::Relaxed);
         PEAK.store(0, Ordering::Relaxed);
@@ -148,10 +137,6 @@ fn what_if_peak_stays_within_its_budget() {
     };
     let control = peak_of(&mut || drop(std::hint::black_box(Vec::<u8>::with_capacity(4_096))));
     assert!(control >= 4_096, "{control}");
-    // 1, 8 and 64 gauges where the play had two: every event carries one
-    // change per gauge, which the play's own admission never sized; each
-    // with the input at and past the steps where the gauge histories and
-    // the event stream double, and in full.
     let all = record.events.len();
     let normal = played.gauges[0].clone();
     for gauges in [1, 8, 64] {
@@ -177,9 +162,6 @@ fn what_if_peak_stays_within_its_budget() {
             };
             let mut evaluated = None;
             let mut summary = None;
-            // Evaluated and condensed while the evaluation is alive, as the
-            // result screen does. The record's own buffers are held
-            // throughout, outside the closure: the estimate counts them.
             let peak = peak_of(&mut || {
                 let r = ReEvaluate::under(&ctx, &what_if).unwrap();
                 summary = Some(of(&r, &chart, &what_if));
@@ -192,7 +174,6 @@ fn what_if_peak_stays_within_its_budget() {
             );
             assert!(!evaluated.as_played);
             assert_eq!(evaluated.evaluation.gauges.len(), gauges);
-            // What the evaluation still holds was counted.
             let stream = evaluated.evaluation.events.capacity() * size_of::<eval::JudgeEvent>();
             assert!(
                 peak >= stream,
@@ -206,15 +187,12 @@ fn what_if_peak_stays_within_its_budget() {
                 println!("indicator: {gauges} gauges, peak {peak} bytes, budget {budget} bytes");
             }
         }
-        // The played preset's own budget would not have covered more gauges.
 
         if gauges > played.gauges.len() {
             let own = what_if_bytes(&chart, &played, &record).unwrap();
             assert!(own < what_if_bytes(&chart, &what_if, &record).unwrap());
         }
     }
-    // A summary holds SUMMARY_BYTES on the heap, its one allocation,
-    // whatever the play: of one gauge or 64, of 64 inputs or all.
     for gauges in [1, 64] {
         for inputs in [64, all] {
             let mut what_if = rules::tapestry();
@@ -245,9 +223,6 @@ fn what_if_peak_stays_within_its_budget() {
         }
     }
     println!("indicator: SUMMARY_BYTES {SUMMARY_BYTES}");
-    // The timelines are inside that allocation: 512 bins of nine `u32`
-    // channels, 18 KiB, and their axis and mark; with the own summary and
-    // a full cache, 33 of them, 594 KiB and the small parts.
     let bins = size_of::<[[u32; game::TIMELINE_CHANNELS]; game::MAX_TIMELINE_BINS]>();
     assert_eq!(bins, 18 << 10);
     let timelines = size_of::<game::Timelines>();
@@ -255,9 +230,6 @@ fn what_if_peak_stays_within_its_budget() {
     assert!(SUMMARY_BYTES >= size_of::<game::ResultGraphs>());
     assert!(size_of::<game::ResultGraphs>() >= timelines);
     assert!((game::RESULT_CACHE + 1) * bins <= 594 << 10);
-    // One gauge whose ID is near the preset file's 1 MiB limit, on a few
-    // inputs: hashing the preset must not hold its canonical encoding,
-    // which would be larger than the evaluation itself.
     let mut long = rules::tapestry();
     long.id = "long".to_owned();
     long.gauges = vec![rules::GaugeRule {
@@ -284,13 +256,11 @@ fn what_if_peak_stays_within_its_budget() {
     );
 }
 
-/// The bytes the record's input buffers hold, which the estimate counts.
 fn record_bytes(record: &PlayRecord) -> usize {
     record.events.capacity() * size_of::<eval::PhysicalInputEvent>()
         + record.start.held.capacity() * eval::HELD_BYTES
 }
 
-/// The summary of `r`, evaluated under `preset`, on its own deadline.
 fn of(
     r: &replay::verify::ReEvaluation,
     chart: &bms_model::Chart,

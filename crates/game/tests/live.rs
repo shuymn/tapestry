@@ -1,9 +1,3 @@
-//! The play lifecycle every driver shares (`game::live`), on a rig that
-//! stands in for the game's threads: a virtual clock that is not at 0, an
-//! input side that opens recording with the play's origin on that clock
-//! (as the input thread does), and audio and screen doubles whose
-//! acknowledgements and failures the test controls.
-
 mod common;
 
 use std::path::{Path, PathBuf};
@@ -24,16 +18,11 @@ use input::{
 use replay::{BuildProvenance, ReceiveMethod};
 use rules::Judgment;
 
-/// Where the rig's clock starts: no play's origin is near 0.
 const CLOCK_START: i64 = 7_300_000;
-/// The input offset every play is evaluated with.
 const OFFSET: i64 = 3_000;
-/// Lane 1's key in the default key config (Z).
 const Z: ControlId = ControlId(0x2c);
-/// Lane 3's key (X).
 const X: ControlId = ControlId(0x2d);
 
-/// Lane 1 at 1.0 s and 1.5 s.
 fn chart() -> Chart {
     ChartBuilder::new(150_000)
         .tap(lane(1), TimeUs(1_000 * MS))
@@ -46,7 +35,6 @@ fn loaded(dir: &Path) -> Loaded {
     loaded_with(dir, "tapestry")
 }
 
-/// The user preset `presets/mine.toml` in `dir`, holding `preset`.
 fn write_user_preset(dir: &Path, preset: &rules::RulePreset) -> PathBuf {
     let presets = dir.join("presets");
     std::fs::create_dir_all(&presets).unwrap();
@@ -55,12 +43,10 @@ fn write_user_preset(dir: &Path, preset: &rules::RulePreset) -> PathBuf {
     path
 }
 
-/// The file at `path` rewritten to hold `preset` ([`common::rewrite`]).
 fn rewrite_preset(path: &Path, preset: &rules::RulePreset) {
     common::rewrite(path, &game::preset_to_toml(preset));
 }
 
-/// [`loaded`] with the preset named `preset` in `player.toml`.
 fn loaded_with(dir: &Path, preset: &str) -> Loaded {
     let root = DataRoot::new(dir.to_owned());
     let mut settings = tapestry_settings(&root);
@@ -99,28 +85,17 @@ fn key(at: i64, control: ControlId, value: i32) -> ScriptItem {
     }
 }
 
-/// The screen double's failure to build again.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 #[error("the surface cannot be made again")]
 struct SurfaceLost;
 
-/// How a scripted cutoff ends ([`CutoffScript`]).
 #[derive(Clone, Copy, Debug)]
 enum CutoffEnd {
-    /// The render thread acknowledges it.
     CutOff,
-    /// A renderer dropped under it: the phase lost, with the screen's
-    /// failure latched as the drop latches it.
     Lost,
-    /// Never acknowledged.
     Waits,
 }
 
-/// The render side's cutoff for one attempt (from 1, counted by its
-/// commits), scripted ([`Rig::cutoff`]): every ask is logged as `cutoff`,
-/// with its clock time in `asks`, and answers `Waiting` until its
-/// `slices`-th park, where it ends as `end` and `with` happens; each park
-/// is a production slice (10 ms) of waits.
 #[derive(Clone, Debug)]
 struct CutoffScript {
     attempt: usize,
@@ -144,269 +119,130 @@ impl CutoffScript {
     }
 }
 
-/// A rig on a virtual clock: each wait moves it 1 ms and feeds the
-/// script's batches at their clock times, as the input thread receives
-/// them.
 struct Fake {
     clock: VirtualClock,
     sources: SourceSet,
     script: ScriptedInput,
     commands: Vec<(i64, Command)>,
     quit_at: i64,
-    /// The current play's origin, once it started.
     origin: Option<TimeUs>,
-    /// The close request takes effect after the input thread's batches up
-    /// to this much later.
     close_lag: i64,
     quit_in_prepare: bool,
     quitting: bool,
     screen_fails_at: i64,
-    /// Preparations from this one on fail.
     prepare_fails_from: usize,
     prepares: usize,
     origins: Vec<TimeUs>,
     sounds: Option<AudioQueue>,
     sealed: bool,
-    /// Waits after the seal before the audio is done.
     tail_waits: usize,
     waits_since_seal: usize,
-    /// A command that arrives while the close request is handled.
     in_close: Option<Command>,
     cancels: usize,
     shows: usize,
-    /// An audio control whose readiness the play waits for.
     audio: Option<game::AudioControl>,
     reports: Vec<PlayReport>,
-    /// Input offsets the player sets at these clock times, as on the end
-    /// screen: each waits for the next play.
     offset_changes: Vec<(i64, i64)>,
     pending_offset: Option<i64>,
-    /// Key volumes the player sets at these clock times, each taken by
-    /// the next play's starting settings.
     volume_changes: Vec<(i64, f32)>,
-    /// Every step's measurement, by play.
     measured: Vec<Vec<game::Advance>>,
-    /// Each step's judgments with an origin and its delivery time, as
-    /// (seq, origin, delivered), by play.
     judged_at: Vec<Vec<(u64, i64, i64)>>,
-    /// Each reading of the clock moves it this much further, as real
-    /// processing would.
     read_cost: i64,
     reads: std::cell::Cell<i64>,
-    /// The lifecycle order: `play_over`, `ended`, and what the record sink
-    /// adds.
     order: std::sync::Arc<std::sync::Mutex<Vec<&'static str>>>,
-    /// Every open fails with this.
     open_fails: Option<InputWaitError>,
-    /// Every close fails with this; with `Timeout`, the input thread still
-    /// pushes the batches of `close_lag`.
     close_fails: Option<InputWaitError>,
-    /// The input thread is gone from this clock time on: nothing more is
-    /// received or published.
     input_fails_at: i64,
-    /// The input thread is gone once the screen has been prepared.
     input_fails_in_prepare: bool,
-    /// The window closes while recording opens or closes.
     quit_in_open: bool,
     quit_in_close: bool,
-    /// The failure a handshake found: it sticks, as on a poisoned link.
     failed: Option<InputWaitError>,
-    /// Opens attempted, failed ones included.
     opens: usize,
-    /// Actions run once the clock reaches their time, as edits the player
-    /// makes meanwhile.
     at: Vec<(i64, Box<dyn FnOnce()>)>,
-    /// The clock time of each end screen shown.
     shown_at: Vec<i64>,
-    /// Each result screen shown, with its clock time.
     screens: Vec<(i64, ResultScreen)>,
-    /// Idle waits move the clock to their deadline, or to the next action
-    /// in `at` if that is sooner, instead of one step.
     idle_to_deadline: bool,
-    /// The deadline of each idle wait, with the clock time it began.
     idle_waits: Vec<(i64, i64)>,
-    /// The result's sound waits for its first picture until this clock
-    /// time.
     sound_due_until: i64,
-    /// The result handed over shows from this clock time on.
     view_shown_from: i64,
-    /// Menu commands, taken on the result at these clock times.
     menu: Vec<(i64, game::MenuCommand)>,
-    /// Commands pressed by a record sink while the play is saved, taken
-    /// first.
     pressed: std::sync::Arc<std::sync::Mutex<Vec<Command>>>,
-    /// The handshakes before each opening, in order.
     steps: Vec<&'static str>,
-    /// The seed of each draw handed to the screen ([`Rig::arranged`]).
     arranged: Vec<u64>,
-    /// Every attempt the screen was asked to prepare.
     attempts: Vec<game::Attempt>,
-    /// How each preparation ends, in order; then ready.
     preparations: Vec<Preparation>,
-    /// The key of each preparation begun, in order.
     begun: Vec<game::PrepKey>,
-    /// Each final readiness asked: the attempt's number and the ticket.
     readied: Vec<(u32, u64)>,
-    /// The screen's structural inputs a ready preparation is staged with.
     screen: game::ScreenKey,
-    /// The final readinesses that answer `Stale`, in order, each with the
-    /// screen's inputs it then has; then ready.
     stale: Vec<game::ScreenKey>,
-    /// What happens at the first final readiness answering `Stale`, all
-    /// at once.
     in_stale: Vec<FirstPoll>,
-    /// A preparation begun builds a failed screen again, as the render
-    /// thread's recovery does when asked to prepare an attempt.
     prep_recovers: bool,
-    /// Polls of each preparation answering pending before it ends.
     pending_polls: usize,
-    /// Pending polls left of the preparation begun last.
     pending_left: usize,
-    /// Each poll of an attempt's preparation.
     prep_polls: usize,
-    /// Every poll of an attempt's preparation fails with the screen's
-    /// error.
     poll_fails: bool,
-    /// Every final readiness fails with the screen's error.
     ready_fails: bool,
-    /// The audio output failed.
     output_failed: bool,
-    /// Audio's readiness answers `Cancelled`, this happening as it does.
     audio_cancels: Option<FirstPoll>,
-    /// Waits each preparation takes, a quit or a close during which
-    /// cancels it.
     prepare_waits: usize,
-    /// The play's screen end, read at each step.
     side: Option<RenderSide>,
-    /// Each step's play time and the phase its view published, by play.
     phases: Vec<Vec<(i64, bool)>>,
     shown: Vec<Vec<(i64, usize, bool)>>,
     paired: Vec<(usize, bool)>,
-    /// The phase published once each play's recording closes.
     closed_phases: Vec<bool>,
-    /// Whether plays run the start gate; with `lifetime`, a deferred opening
-    /// resumes a loading lifetime.
     gated: bool,
     lifetime: bool,
     generation: u32,
-    /// The play skin's declared Closing duration.
     declared_close: Option<TimeUs>,
-    /// Each abort close asked, with the clock time, and the view's
-    /// Closing start and phase it found published.
     abort_closes: Vec<(i64, Option<TimeUs>, bool)>,
-    /// Every abort close fails with this; an ordinary close still
-    /// succeeds.
     abort_close_fails: Option<InputWaitError>,
-    /// Final closes asked (`end_feedback`).
     end_feedbacks: usize,
-    /// Each command taken as Closing's, with its clock time.
     closing_taken: Vec<(i64, Command)>,
-    /// The audio output fails from this clock time on.
     output_fails_at: i64,
-    /// The last device is gone from this clock time on.
     disconnected_at: i64,
-    /// While set and not released, each result preparation stays pending,
-    /// each poll one wait.
     prep_gate: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
-    /// What happens during the next preparation's first poll.
     in_first_poll: Option<FirstPoll>,
-    /// What happens while the screen is built again during a result's
-    /// preparation, once.
     in_rebuild: Option<FirstPoll>,
-    /// Each preparation begun, with its clock time.
     preps: Vec<i64>,
-    /// Each poll of a preparation: the clock time and its deadline.
     poll_deadlines: Vec<(i64, i64)>,
-    /// The clock time of each screen preparation.
     screen_at: Vec<i64>,
-    /// Preparations dropped unfinished.
     withdrawn: std::sync::Arc<std::sync::atomic::AtomicUsize>,
-    /// The flow's withdrawals of a preparation ([`Rig::withdraw_result`]).
     withdraw_calls: usize,
-    /// The leaving commands the Result state acted on
-    /// ([`Rig::accept_leaving`]).
     accepted: Vec<game::MenuCommand>,
-    /// The preparations whose view was final ([`Rig::result_compared`]).
     compared: usize,
-    /// Where [`Rig::result_compared`] notes itself, shared with a sink.
     compared_order: std::sync::Arc<std::sync::Mutex<Vec<&'static str>>>,
-    /// The result skin's timing the rig gives, until `timing_until` on its
-    /// clock (a fallback), then none.
     timing: Option<game::ResultTiming>,
     timing_until: i64,
-    /// The result's origin the rig gives, this long after the last show
-    /// ([`Rig::result_origin`]); `None` gives none.
     origin_delay: Option<i64>,
-    /// The result's outro steps in order, with their clock times: `outro`
-    /// ([`Rig::begin_outro`], with its start) and `accept`
-    /// ([`Rig::accept_leaving`]).
     result_order: Vec<(&'static str, i64)>,
-    /// The leaving commands the flow served ([`Rig::serve_leaving`]), with
-    /// their clock times.
     served: Vec<(game::MenuCommand, i64)>,
-    /// The turntable's signals (docs/stage3.md, offset 1), with their
-    /// clock times.
     turntable: Vec<(&'static str, i64)>,
-    /// Each screen's preparation once a result showed moves the clock this
-    /// much further.
     prepare_cost: i64,
-    /// A screen's preparation once a result showed takes the skin's timing
-    /// away when it returns: a rebuild whose result restore was refused (a
-    /// fallback for the run).
     falls_back_in_prepare: bool,
-    /// Each settle at acceptance moves the clock this much further (a held
-    /// layout job).
     settle_cost: i64,
-    /// The timing of the view on screen when a command is pinned, when it
-    /// differs from the one sampled ([`Rig::result_timing`]): a view
-    /// committed in between.
     pinned_timing: Option<Option<game::ResultTiming>>,
-    /// Result commands pressed from another thread, as the window's keys:
-    /// those pressed before a preparation begins are dropped there, as the
-    /// player's result input drops what was queued before the result.
     menu_pressed: std::sync::Arc<std::sync::Mutex<Vec<game::MenuCommand>>>,
-    /// READY states opened ([`Rig::ready_began`]).
     readies: u32,
-    /// Each admission to Closing ([`Rig::closing_began`]): the chart
-    /// audio's cuts asked so far, and the Closing start the play's view
-    /// then published.
     closings: Vec<(usize, Option<TimeUs>)>,
-    /// The render side's cutoff: for every attempt it does not script,
-    /// cut off at once, logging nothing.
     cutoff: Option<CutoffScript>,
-    /// A retry's outro: whether its reuse is proved, and the clock time
-    /// from which its step reads the loading state revealed.
     outro_reuse: bool,
     outro_reveal_at: i64,
-    /// The outro's end each retry armed ([`Rig::retry_outro_began`]).
     outro_armed: Vec<i64>,
-    /// The ticket of the preparation answered ready last.
     answered: Option<u64>,
-    /// The poll of a preparation, counted from 1 over the run, that
-    /// fails as a lost device; 0 for none.
     poll_fails_on: usize,
 }
 
-/// What happens during a preparation's first poll ([`Fake::in_first_poll`])
-/// or a rebuild of the screen during it ([`Fake::in_rebuild`]).
 #[derive(Clone, Copy, Debug)]
 enum FirstPoll {
-    /// This in-play command is pressed.
     Command(Command),
-    /// This result command is pressed.
     Menu(game::MenuCommand),
-    /// The window closes.
     Close,
-    /// The screen fails.
     ScreenFails,
-    /// The input thread fails.
     InputFails,
-    /// The audio output fails.
     AudioFails,
 }
 
 impl Fake {
-    /// `what` happens now.
     fn happen(&mut self, what: FirstPoll) {
         match what {
             FirstPoll::Command(c) => self.commands.push((i64::MIN, c)),
@@ -419,8 +255,6 @@ impl Fake {
     }
 }
 
-/// [`Fake`]'s result preparation: dropped before it was found ready, it
-/// counts as withdrawn.
 #[derive(Default)]
 struct FakePrep {
     withdrawn: Option<std::sync::Arc<std::sync::atomic::AtomicUsize>>,
@@ -439,9 +273,6 @@ impl Drop for FakePrep {
 }
 
 impl Fake {
-    /// How a preparation ends: [`Self::prepare_waits`] waits, a
-    /// quit or a close during which cancels it, then the next of
-    /// [`Self::preparations`], or ready.
     fn prepare_ended(&mut self) -> Result<Preparation, SurfaceLost> {
         for _ in 0..self.prepare_waits {
             self.wait();
@@ -604,7 +435,6 @@ impl Rig for Fake {
     fn wait(&mut self) {
         self.reads.set(0);
         self.clock.advance(TimeUs(MS));
-        // A run that never ends fails instead of hanging.
         assert!(
             self.clock.now().0 < CLOCK_START + 60_000_000,
             "the run did not end within a minute of its clock"
@@ -635,7 +465,6 @@ impl Rig for Fake {
         let next = self.at.iter().map(|(at, _)| *at).min().unwrap_or(i64::MAX);
         let to = deadline.0.min(next).max(now + 1);
         self.clock.advance(TimeUs(to - now - 1));
-        // The last microsecond through `wait`, which runs what is due.
         self.reads.set(0);
         self.clock.advance(TimeUs(1));
         let now = self.clock.now().0;
@@ -746,7 +575,6 @@ impl Rig for Fake {
             self.happen(what);
         }
         if self.quit_in_prepare {
-            // The window closes while the screen gets ready.
             self.quitting = true;
         }
         if self.input_fails_in_prepare {
@@ -755,7 +583,6 @@ impl Rig for Fake {
         if self.prepares >= self.prepare_fails_from {
             return Err(SurfaceLost);
         }
-        // Built again: no longer failed.
         if self.clock.now().0 >= self.screen_fails_at {
             self.screen_fails_at = i64::MAX;
         }
@@ -789,9 +616,6 @@ impl Rig for Fake {
         game::PrepHandle::new(key, self.begun.len() as u64)
     }
 
-    /// Takes [`Self::prepare_waits`] waits, servicing the quit key and a
-    /// close at each, as the player's rig does while the screen prepares;
-    /// ready, staged with [`Self::screen`].
     fn poll_preparation(
         &mut self,
         handle: &mut game::PrepHandle,
@@ -805,8 +629,6 @@ impl Rig for Fake {
             self.pending_left -= 1;
             return Ok(game::PrepPoll::Pending);
         }
-        // As the player's: an answered preparation's answer was taken,
-        // and polling it again is an error.
         if self.answered == Some(handle.ticket()) {
             return Err(SurfaceLost);
         }
@@ -821,8 +643,6 @@ impl Rig for Fake {
         Ok(game::PrepPoll::Done(done))
     }
 
-    /// Stale with the next of [`Self::stale`], the screen then being it;
-    /// else ready.
     fn ready_attempt(
         &mut self,
         number: u32,
@@ -918,8 +738,6 @@ impl Rig for Fake {
         answer
     }
 
-    /// A production slice of waits; the script ends at its last. The wait
-    /// is bounded: a second of slices without leaving fails.
     fn cutoff_park(&mut self) {
         let script = self.cutoff.as_ref().expect("a park with no cutoff asked");
         assert!(
@@ -1002,7 +820,6 @@ impl Rig for Fake {
         self.sources.holding()
     }
 
-    /// The transport commits as soon as it is asked.
     fn candidate(&self) -> input::GateState {
         input::GateState {
             generation: self.generation,
@@ -1060,8 +877,6 @@ impl Rig for Fake {
         self.abort_closes
             .push((self.clock.now().0, closing, playing));
         if let Some(e) = self.abort_close_fails {
-            // A command that arrived while the request waited, then the
-            // failure, which sticks as on a poisoned link.
             if let Some(c) = self.in_close.take() {
                 self.commands.push((i64::MIN, c));
             }
@@ -1101,14 +916,12 @@ impl Rig for Fake {
         if let Some(side) = &mut self.side {
             self.closed_phases.push(side.view().playing);
         }
-        // Batches the input thread received before it took the request.
         if let Some(c) = self.in_close.take() {
             self.commands.push((i64::MIN, c));
         }
         if self.quit_in_close {
             self.quitting = true;
         }
-        // A thread that is gone pushes nothing more.
         let gone = self.close_fails.filter(|&e| e == InputWaitError::Gone);
         if let Some(e) = self.input_failure().or(gone) {
             self.failed = Some(e);
@@ -1116,7 +929,6 @@ impl Rig for Fake {
         }
         let lag = TimeUs(self.clock.now().0 + self.close_lag);
         self.script.poll(lag, &mut self.sources);
-        // One that does not answer may still push while the close waits.
         if let Some(e) = self.close_fails {
             self.failed = Some(e);
             return Err(e);
@@ -1234,7 +1046,6 @@ impl Rig for Fake {
     }
 }
 
-/// The judgments in `report`'s live stream: (note, judgment, deviation).
 fn judged(report: &PlayReport) -> Vec<(usize, Judgment, Option<i64>)> {
     report
         .live
@@ -1265,9 +1076,6 @@ fn received(report: &PlayReport) -> Vec<(i64, u32, i32)> {
         .collect()
 }
 
-/// Play 1 opens at 7.3 s (origin 8.3 s) and is retried at 9.5 s; play 2
-/// opens there (origin 10.5 s). Presses land 3 ms after each note on the
-/// clock, which the 3 ms input offset turns into exact hits.
 #[test]
 fn two_plays_at_nonzero_origins_with_an_input_offset() {
     let dir = tempfile::tempdir().unwrap();
@@ -1315,10 +1123,6 @@ fn two_plays_at_nonzero_origins_with_an_input_offset() {
     );
 }
 
-/// Each retry under RANDOM takes the next seed at the retry and, when its
-/// arrangement is another, hands the chart to the screen before the
-/// attempt's preparation (design.md "Seeds per Attempt", Arrange); each
-/// record carries its attempt's seed.
 #[test]
 fn each_retry_arranges_before_its_preparation() {
     use chart_transform::{ChartTransform as _, LaneOption};
@@ -1355,7 +1159,6 @@ fn each_retry_arranges_before_its_preparation() {
         .map(|r| r.record.as_ref().unwrap().chart.random_seed)
         .collect();
     assert_eq!(seeds, [11, 100, 101]);
-    // The screen is given each draw whose arrangement is another.
     let lanes = |seed| LaneOption::Random.apply(chart(), seed).lanes;
     let changed: Vec<u64> = seeds
         .windows(2)
@@ -1364,7 +1167,6 @@ fn each_retry_arranges_before_its_preparation() {
         .collect();
     assert!(!changed.is_empty());
     assert_eq!(rig.arranged, changed);
-    // Each before its attempt's preparation.
     let mut steps = rig
         .steps
         .iter()
@@ -1376,16 +1178,12 @@ fn each_retry_arranges_before_its_preparation() {
     }
 }
 
-/// Z is pressed for play 1's first note and still held when retry
-/// arrives: play 2 starts with it held, its release judges nothing, and the
-/// next press is judged.
 #[test]
 fn retry_with_a_key_held_down() {
     let dir = tempfile::tempdir().unwrap();
     let mut loaded = loaded(dir.path());
     let items = vec![
         key(9_303_000, Z, 1),
-        // Released in play 2's READY state (play time -0.9 s).
         key(9_600_000, Z, 0),
         key(11_503_000, Z, 1),
         key(11_553_000, Z, 0),
@@ -1397,7 +1195,6 @@ fn retry_with_a_key_held_down() {
     let rec = two.record.as_ref().unwrap();
     assert_eq!(rec.start.held, [(SourceId(0), Z, 1)]);
     assert_eq!(received(two)[0], (-900_000, Z.0, 0));
-    // Nothing from the release; the press hits note 0, note 1 is missed.
     assert_eq!(
         judged(two),
         [(0, Judgment::Perfect, Some(0)), (1, Judgment::Poor, None)]
@@ -1409,8 +1206,6 @@ fn retry_with_a_key_held_down() {
     );
 }
 
-/// Input that reaches the queues after the abort, before recording closes, is
-/// kept in the record and not evaluated (design.md "Play Lifecycle").
 #[test]
 fn abort_and_close_drain_late_input_into_the_record() {
     let dir = tempfile::tempdir().unwrap();
@@ -1418,7 +1213,6 @@ fn abort_and_close_drain_late_input_into_the_record() {
     let items = vec![
         key(9_303_000, Z, 1),
         key(9_353_000, Z, 0),
-        // 2 ms after the retry, inside the input side's last batches.
         key(9_502_000, X, 1),
     ];
     let mut rig = Fake::new(items, &[(9_500_000, Command::Retry)], 9_500_000);
@@ -1435,14 +1229,11 @@ fn abort_and_close_drain_late_input_into_the_record() {
             (1_202_000, X.0, 1)
         ]
     );
-    // Finalized before the late press, which nothing judged.
     let rec = one.record.as_ref().unwrap();
     assert!(rec.status.finalized < TimeUs(1_202_000));
     assert_eq!(judged(one), [(0, Judgment::Perfect, Some(0))]);
 }
 
-/// The window closes while the screen is readied for the first play: no
-/// recording opens and nothing is saved.
 #[test]
 fn a_close_during_startup_quits_before_recording() {
     let dir = tempfile::tempdir().unwrap();
@@ -1456,9 +1247,6 @@ fn a_close_during_startup_quits_before_recording() {
     assert!(!dir.path().join("records").exists());
 }
 
-/// The screen fails during play 1: the play ends there and is saved; the
-/// retry's preparation cannot build the screen again, which ends the run
-/// with that error.
 #[test]
 fn a_screen_failure_ends_the_play_and_a_failed_recovery_the_run() {
     let dir = tempfile::tempdir().unwrap();
@@ -1484,9 +1272,6 @@ fn incomplete(report: &PlayReport) -> replay::Incomplete {
     report.record.as_ref().unwrap().status.incomplete
 }
 
-/// A suspend and a quit before the same step, after the first note was
-/// finalized: the quit ends the play and the run, and the record is still
-/// marked suspended.
 #[test]
 fn a_suspend_with_a_quit_in_one_step_marks_the_record() {
     let dir = tempfile::tempdir().unwrap();
@@ -1502,7 +1287,6 @@ fn a_suspend_with_a_quit_in_one_step_marks_the_record() {
     assert!(incomplete(one).suspend);
 }
 
-/// A suspend that arrives while recording closes after a quit.
 #[test]
 fn a_suspend_during_the_close_marks_the_record() {
     let dir = tempfile::tempdir().unwrap();
@@ -1516,17 +1300,12 @@ fn a_suspend_during_the_close_marks_the_record() {
     assert!(incomplete(one).suspend);
 }
 
-/// The screen fails during a completed play's audio tail: the tail is cut
-/// and the play stays complete; the end screen's wait builds the screen
-/// again, which fails, so the run ends with that error.
 #[test]
 fn a_screen_failure_in_the_tail_cuts_it_and_a_failed_rebuild_ends_the_run() {
     let dir = tempfile::tempdir().unwrap();
     let mut loaded = loaded(dir.path());
     let items = vec![key(9_303_000, Z, 1), key(9_353_000, Z, 0)];
     let mut rig = Fake::new(items, &[], i64::MAX);
-    // Complete at play time 1.683 s (9.983 s on the clock), with a 200 ms
-    // tail; the screen fails inside it.
     rig.tail_waits = 200;
     rig.screen_fails_at = 10_100_000;
     rig.prepare_fails_from = 2;
@@ -1544,8 +1323,6 @@ fn a_screen_failure_in_the_tail_cuts_it_and_a_failed_rebuild_ends_the_run() {
     assert_eq!(rig.prepares, 2);
 }
 
-/// The screen fails while the end screen waits: it is built again, with
-/// an acknowledgement, and the end screen shows again.
 #[test]
 fn a_screen_failure_on_the_end_screen_is_rebuilt_and_shown_again() {
     let dir = tempfile::tempdir().unwrap();
@@ -1559,8 +1336,6 @@ fn a_screen_failure_on_the_end_screen_is_rebuilt_and_shown_again() {
     assert_eq!((rig.prepares, rig.shows), (2, 2));
 }
 
-/// The gauges change in the preset file during the first play, before a
-/// retry: each play's report carries the preset it was evaluated under.
 #[test]
 fn each_report_carries_the_preset_its_play_used() {
     let dir = tempfile::tempdir().unwrap();
@@ -1598,8 +1373,6 @@ fn status(report: &PlayReport) -> replay::Status {
     report.record.as_ref().unwrap().status
 }
 
-/// A retry that arrives as a completed play's recording closes, its audio
-/// already done: the run retries, and the record stays complete.
 #[test]
 fn a_retry_during_close_with_the_audio_done_retries() {
     let dir = tempfile::tempdir().unwrap();
@@ -1608,21 +1381,16 @@ fn a_retry_during_close_with_the_audio_done_retries() {
     let mut rig = Fake::new(items, &[], 12_500_000);
     rig.in_close = Some(Command::Retry);
     game::live::run_chart(&mut loaded, &mut rig).unwrap();
-    // Retried without an end screen; the quit comes during play 2.
     assert_eq!(rig.reports.len(), 2);
     assert_eq!(rig.shows, 0);
     let one = &rig.reports[0];
     assert_eq!(one.end, PlayEnd::Completed);
     assert_eq!(one.tail_cut, Some(AbortCause::Retry));
-    // Complete at the step whose watermark passed the last miss deadline,
-    // 1.68 s after the 3 ms offset.
     let s = status(one);
     assert_eq!(s.end, replay::EndStatus::PlayedToEnd);
     assert!(s.finalized >= TimeUs(1_680_000));
 }
 
-/// A retry that arrives as an aborted play's recording closes is the
-/// run's next step: it retries without the end screen.
 #[test]
 fn a_retry_during_close_after_an_abort_retries() {
     let dir = tempfile::tempdir().unwrap();
@@ -1636,8 +1404,6 @@ fn a_retry_during_close_after_an_abort_retries() {
     assert_eq!(rig.origins.len(), 2);
 }
 
-/// A suspend that arrives as a completed play's recording closes, with a
-/// long tail still to play: the tail is cut and the record marked.
 #[test]
 fn a_suspend_during_close_cuts_a_long_tail() {
     let dir = tempfile::tempdir().unwrap();
@@ -1656,8 +1422,6 @@ fn a_suspend_during_close_cuts_a_long_tail() {
     assert!(s.incomplete.suspend);
 }
 
-/// An audio control whose worker is gone: dropped before it took any play,
-/// or after it took one and returned its retired queue.
 fn gone_audio(took_a_play: bool) -> game::AudioControl {
     let chart = chart();
     let engine = audio::AudioEngine::new(
@@ -1679,7 +1443,6 @@ fn gone_audio(took_a_play: bool) -> game::AudioControl {
         let (_sink, queue) = game::audio_link_at(4, TimeUs(0));
         control.play(TimeUs(0), queue).unwrap();
         worker.step(&mut out).unwrap();
-        // The switch was taken and acknowledged.
         control.ready().unwrap();
     }
     drop(worker);
@@ -1702,15 +1465,10 @@ fn a_gone_audio_thread_fails_the_preparation() {
     }
 }
 
-/// The input offset is changed from 3 ms to 8 ms during play 1, which is
-/// then retried: play 1 is evaluated and recorded with 3 ms, play 2 with
-/// 8 ms. A change during play 2 waits for a play after it.
 #[test]
 fn input_offset_change_applies_next_play_only() {
     let dir = tempfile::tempdir().unwrap();
     let mut loaded = loaded(dir.path());
-    // Presses 3 ms after each note on the clock, as in
-    // `two_plays_at_nonzero_origins_with_an_input_offset`.
     let items = vec![
         key(9_303_000, Z, 1),
         key(9_353_000, Z, 0),
@@ -1733,8 +1491,6 @@ fn input_offset_change_applies_next_play_only() {
     };
     assert_eq!(offset(one), TimeUs(OFFSET));
     assert_eq!(offset(two), TimeUs(8_000));
-    // Play 1 hits exactly with 3 ms. Play 2's presses, 3 ms late on the
-    // clock, are 8 − 3 = 5 ms early with 8 ms.
     assert_eq!(judged(one), [(0, Judgment::Perfect, Some(0))]);
     assert_eq!(
         judged(two),
@@ -1743,14 +1499,9 @@ fn input_offset_change_applies_next_play_only() {
             (1, Judgment::Perfect, Some(-5_000))
         ]
     );
-    // The change made during play 2 is still waiting.
     assert_eq!(rig.pending_offset, Some(21_000));
 }
 
-/// Every logic step of a play reaches the rig's measurement (design.md "Latency
-/// Figures"): each step that advanced has a finalization delay, and input to
-/// judgment appears exactly in the steps that judged a press, never in the
-/// others. The aborted first play's steps end at its abort.
 #[test]
 fn every_step_is_measured() {
     let dir = tempfile::tempdir().unwrap();
@@ -1775,23 +1526,18 @@ fn every_step_is_measured() {
             .collect::<Vec<_>>();
         assert_eq!(delays.len(), advanced);
         assert!(delays.iter().all(|d| d.0 >= 0));
-        // Play 1 judged one press before the retry, play 2 two presses.
         let judging = steps
             .iter()
             .filter(|a| a.judgment_latency.is_some())
             .count();
         assert_eq!(judging, [1, 2][play], "play {}", play + 1);
-        // Received at a 1 ms boundary and judged within the next steps.
         for a in steps.iter().filter_map(|a| a.judgment_latency) {
             assert!((0..=3 * MS).contains(&a.0), "{a:?}");
         }
     }
-    // The aborted play's last step is its abort.
     assert!(rig.measured[0].last().unwrap().aborted.is_some());
 }
 
-/// The chart of `loaded` with a second note on lane 3 at the time of the
-/// first, so one step can judge two presses.
 fn chord_loaded(dir: &Path) -> Loaded {
     let root = DataRoot::new(dir.to_owned());
     let settings = tapestry_settings(&root);
@@ -1821,11 +1567,6 @@ fn chord_loaded(dir: &Path) -> Loaded {
     Loaded::load(root, settings, &chart_path, config, parts).unwrap()
 }
 
-/// Input to judgment is one sample per judgment, timed when the step has
-/// delivered it: two presses 300 µs apart judged in one step give two
-/// samples 300 µs apart, and each reading of the clock costing 70 µs puts
-/// the delivery 140 µs past the step's whole-millisecond clock (two
-/// readings), not 70 µs (the reading the step started with).
 #[test]
 fn input_to_judgment_is_timed_per_judgment_at_delivery() {
     let dir = tempfile::tempdir().unwrap();
@@ -1850,7 +1591,6 @@ fn input_to_judgment_is_timed_per_judgment_at_delivery() {
     assert_eq!((a.2 + origin - 140) % MS, 0, "delivered at {}", a.2);
 }
 
-/// A record sink that notes when it saved, in the lifecycle order.
 struct NotingSink(std::sync::Arc<std::sync::Mutex<Vec<&'static str>>>);
 
 impl game::RecordSink for NotingSink {
@@ -1862,8 +1602,6 @@ impl game::RecordSink for NotingSink {
     }
 }
 
-/// The play is over, and its measurement stops, before it is saved, however
-/// long saving takes: each play goes play over, saved, ended.
 #[test]
 fn the_play_is_over_before_it_is_saved() {
     let dir = tempfile::tempdir().unwrap();
@@ -1901,9 +1639,6 @@ fn the_play_is_over_before_it_is_saved() {
     );
 }
 
-/// T1, T2: the input thread is gone, or does not answer, when recording
-/// opens: no play exists, so the run ends with that cause, nothing is
-/// saved, and the play's number is given back.
 #[test]
 fn an_input_thread_gone_at_the_open_ends_the_run_with_its_cause() {
     for cause in [InputWaitError::Gone, InputWaitError::Timeout] {
@@ -1923,8 +1658,6 @@ fn an_input_thread_gone_at_the_open_ends_the_run_with_its_cause() {
     }
 }
 
-/// The window closes while recording opens: the quit is latched and the
-/// first step aborts the play before it advances, so nothing is recorded.
 #[test]
 fn a_quit_in_the_open_saves_nothing() {
     let dir = tempfile::tempdir().unwrap();
@@ -1940,10 +1673,6 @@ fn a_quit_in_the_open_saves_nothing() {
     assert!(!dir.path().join("records").exists());
 }
 
-/// T3: the close fails after a quit: the record is still saved through the
-/// normal path, marked incomplete (input failed), with what the play took
-/// and none of the closing (the arrival during play is unknown); the run
-/// ends with the input cause.
 #[test]
 fn a_failed_close_saves_the_record_marked_input_failed() {
     for cause in [InputWaitError::Gone, InputWaitError::Timeout] {
@@ -1979,9 +1708,6 @@ fn a_failed_close_saves_the_record_marked_input_failed() {
     }
 }
 
-/// A3: a failed close skips the drain after it: input that reached the
-/// queues after the play's last step (pushed by a thread that does not
-/// answer) is not in the record, which holds exactly what the play took.
 #[test]
 fn a_failed_close_keeps_only_what_the_play_took() {
     let dir = tempfile::tempdir().unwrap();
@@ -1989,7 +1715,6 @@ fn a_failed_close_keeps_only_what_the_play_took() {
     let items = vec![
         key(9_303_000, Z, 1),
         key(9_353_000, Z, 0),
-        // Inside the batches pushed while the close waits.
         key(9_502_000, X, 1),
     ];
     let mut rig = Fake::new(items, &[], 9_500_000);
@@ -2002,8 +1727,6 @@ fn a_failed_close_keeps_only_what_the_play_took() {
     assert!(incomplete(one).input_failed);
 }
 
-/// T4: a retry after a failed close ends the run with the input cause,
-/// before another preparation or open.
 #[test]
 fn a_retry_after_a_failed_close_ends_the_run_with_the_input_cause() {
     let dir = tempfile::tempdir().unwrap();
@@ -2025,8 +1748,6 @@ fn a_retry_after_a_failed_close_ends_the_run_with_the_input_cause() {
     assert_eq!((rig.opens, rig.prepares), (1, 1));
 }
 
-/// A4: the input thread fails while the screen is prepared and the window
-/// closes there too: the run ends with the input cause, not as a quit.
 #[test]
 fn a_quit_during_preparation_with_a_failed_input_thread_ends_the_run_with_its_cause() {
     let dir = tempfile::tempdir().unwrap();
@@ -2043,10 +1764,6 @@ fn a_quit_during_preparation_with_a_failed_input_thread_ends_the_run_with_its_ca
     assert!(rig.reports.is_empty());
 }
 
-/// T5: the input thread is gone during play, after the first note was
-/// judged: the play aborts at the last watermark finalized before it, and
-/// its saved record, marked incomplete, re-evaluates to the live stream.
-/// The end screen shows and the run ends with the input cause at the quit.
 #[test]
 fn an_input_failure_in_play_aborts_at_the_last_watermark() {
     let dir = tempfile::tempdir().unwrap();
@@ -2082,8 +1799,6 @@ fn an_input_failure_in_play_aborts_at_the_last_watermark() {
     assert_eq!(rig.shows, 1);
 }
 
-/// T6: the close of a completed play fails: the play stays complete, its
-/// tail is cut with the input cause, and its record is marked.
 #[test]
 fn a_failed_close_after_completion_keeps_the_play_complete() {
     let dir = tempfile::tempdir().unwrap();
@@ -2107,9 +1822,6 @@ fn a_failed_close_after_completion_keeps_the_play_complete() {
     assert_eq!(rig.shows, 1);
 }
 
-/// T7: the window closes while the close of a completed play fails: the
-/// record is saved, the end screen never shows, and the run ends with the
-/// input cause.
 #[test]
 fn a_quit_during_a_failed_close_ends_the_run_with_the_input_cause() {
     let dir = tempfile::tempdir().unwrap();
@@ -2134,10 +1846,6 @@ fn a_quit_during_a_failed_close_ends_the_run_with_the_input_cause() {
     assert_eq!(rig.shows, 0);
 }
 
-/// A5, A7: the input thread is gone during the audio tail, after a close
-/// that succeeded: the tail is cut with the input cause, the closed record
-/// stays complete and unmarked, and the run ends with the cause at the
-/// quit on the end screen.
 #[test]
 fn an_input_failure_in_the_tail_cuts_it_and_keeps_the_record_complete() {
     let dir = tempfile::tempdir().unwrap();
@@ -2161,9 +1869,6 @@ fn an_input_failure_in_the_tail_cuts_it_and_keeps_the_record_complete() {
     assert_eq!(rig.shows, 1);
 }
 
-/// T8, A7: the input thread is gone while the end screen shows: nothing
-/// changes there (the tail was over, the record closed and unmarked), and
-/// the retry ends the run with the input cause, before another open.
 #[test]
 fn an_input_failure_on_the_end_screen_ends_the_run_at_the_retry() {
     let dir = tempfile::tempdir().unwrap();
@@ -2186,13 +1891,8 @@ fn an_input_failure_on_the_end_screen_ends_the_run_at_the_retry() {
     assert_eq!((rig.opens, rig.shows), (1, 1));
 }
 
-/// The input thread is gone on the end screen, and the screen fails as the
-/// retry arrives, with no rebuild possible: the retry is taken first, so the
-/// run ends with the input cause without another preparation of the screen.
 #[test]
 fn a_retry_with_a_failed_input_thread_and_screen_ends_with_the_input_cause() {
-    // The built-in result, and a skin whose 500 ms outro the retry would
-    // wait on: the input cause comes first either way (S10-09i, T9).
     for t in [None, timing(500_000, 0, None)] {
         let dir = tempfile::tempdir().unwrap();
         let mut loaded = loaded(dir.path());
@@ -2212,7 +1912,6 @@ fn a_retry_with_a_failed_input_thread_and_screen_ends_with_the_input_cause() {
     }
 }
 
-/// The tapestry preset named `mine`, as `presets/mine.toml` loads it.
 fn mine(preset: rules::RulePreset) -> rules::RulePreset {
     rules::RulePreset {
         id: "mine".to_owned(),
@@ -2220,15 +1919,12 @@ fn mine(preset: rules::RulePreset) -> rules::RulePreset {
     }
 }
 
-/// The tapestry preset whose normal gauge gains nothing on a PERFECT: a
-/// play re-evaluated under it ends with another gauge value.
 fn flat_normal() -> rules::RulePreset {
     let mut p = rules::tapestry();
     p.gauges[0].change.perfect = rules::GaugeDelta::Fixed(rules::GaugeValue(0));
     p
 }
 
-/// The result screen last shown at or before clock time `at`.
 fn shown(rig: &Fake, at: i64) -> &ResultScreen {
     &rig.screens
         .iter()
@@ -2238,7 +1934,6 @@ fn shown(rig: &Fake, at: i64) -> &ResultScreen {
         .1
 }
 
-/// The summary a result screen shows, which must be ready.
 fn ready(screen: &ResultScreen) -> game::ViewSummary {
     match screen.status() {
         ViewStatus::Ready(s) => s.clone(),
@@ -2246,7 +1941,6 @@ fn ready(screen: &ResultScreen) -> game::ViewSummary {
     }
 }
 
-/// The viewed entry's id.
 fn viewed(screen: &ResultScreen) -> EntryId {
     screen.viewed().unwrap().id.clone()
 }
@@ -2255,11 +1949,6 @@ fn user(name: &str) -> EntryId {
     EntryId::UserFile(name.to_owned())
 }
 
-/// The chosen user preset's file changes while the result shows: the next
-/// check, within one poll interval, reloads it, and the view, which
-/// follows the chosen file, shows the play under it as a what-if; the
-/// play's own preset is pinned as played, and the play's report keeps the
-/// preset it played.
 #[test]
 fn changed_user_preset_reloads_within_a_poll() {
     let dir = tempfile::tempdir().unwrap();
@@ -2308,15 +1997,10 @@ fn changed_user_preset_reloads_within_a_poll() {
     let ids: Vec<EntryId> = after.entries().iter().map(|e| e.id.clone()).collect();
     let at_pin = ids.iter().position(|id| *id == pinned).unwrap();
     assert_eq!(ids[at_pin + 1], user("mine"), "{ids:?}");
-    // Chosen for the next play; this chart's plays so far keep theirs.
     assert_eq!(loaded.shelf().chosen(), &mine(flat_normal()));
     assert_eq!(loaded.preset(), &mine(rules::tapestry()));
 }
 
-/// The chosen user preset's file changes to text that does not load: the
-/// result keeps showing the play under the last good version with the
-/// file's error, a notice names it, and the retry plays the previous
-/// preset.
 #[test]
 fn failed_reload_keeps_the_previous_preset() {
     let dir = tempfile::tempdir().unwrap();
@@ -2355,7 +2039,6 @@ fn failed_reload_keeps_the_previous_preset() {
             replay::preset_hash(&mine(rules::tapestry()))
         );
     }
-    // Already shown on the result: the retry does not report it again.
     assert_eq!(rig.reports[1].reload_error, None);
     let entry = loaded
         .shelf()
@@ -2367,10 +2050,6 @@ fn failed_reload_keeps_the_previous_preset() {
     assert_eq!(entry.preset, Some(&mine(rules::tapestry())));
 }
 
-/// A chosen reload, then a failure, then a recovery to the same rules,
-/// each within a poll: the reload moves the view to the new version with
-/// its notices, the failure keeps it with the file's error, and the
-/// recovery clears the error and its notice.
 #[test]
 fn result_screen_shows_reload_and_error() {
     let dir = tempfile::tempdir().unwrap();
@@ -2418,14 +2097,9 @@ fn result_screen_shows_reload_and_error() {
         recovered.notices().collect::<Vec<_>>()
     );
     assert_eq!(ready(recovered), ready(reloaded));
-    // Each state was drawn once, by the poll that found it.
     assert_eq!(rig.screens.len(), 4, "{:?}", rig.shown_at);
 }
 
-/// While the result's sound waits for its first picture, the user preset
-/// files are not polled, a rewrite included, and the idle wait is not
-/// ended by their poll deadline; the first poll after it reloads the
-/// rewrite (design.md "State Model", system sounds, Result).
 #[test]
 fn result_presets_wait_for_the_sounds_first_picture() {
     const DUE_UNTIL: i64 = 16_700_000;
@@ -2467,7 +2141,6 @@ fn result_presets_wait_for_the_sounds_first_picture() {
     );
 }
 
-/// A user preset `name` holding `preset`, loaded under that name.
 fn named(name: &str, preset: rules::RulePreset) -> rules::RulePreset {
     rules::RulePreset {
         id: name.to_owned(),
@@ -2475,7 +2148,6 @@ fn named(name: &str, preset: rules::RulePreset) -> rules::RulePreset {
     }
 }
 
-/// Writes `presets/<name>.toml` in `dir`, holding `preset`.
 fn write_named(dir: &Path, name: &str, preset: &rules::RulePreset) -> PathBuf {
     let presets = dir.join("presets");
     std::fs::create_dir_all(&presets).unwrap();
@@ -2484,9 +2156,6 @@ fn write_named(dir: &Path, name: &str, preset: &rules::RulePreset) -> PathBuf {
     path
 }
 
-/// The tapestry preset with BAD's late edge at 220 ms, whose final
-/// deadline comes after the tapestry preset's, and a normal gauge that
-/// clears at its floor.
 fn late() -> rules::RulePreset {
     let mut p = rules::tapestry();
     for t in [&mut p.tables.keys, &mut p.tables.scratch] {
@@ -2498,9 +2167,6 @@ fn late() -> rules::RulePreset {
     p
 }
 
-/// The tapestry preset with BAD's late edge at 100 ms, whose final deadline
-/// comes before the tapestry preset's, and one gauge that starts at its
-/// clear border and never changes: it clears whenever evaluation completes.
 fn narrow() -> rules::RulePreset {
     let mut p = rules::tapestry();
     for t in [&mut p.tables.keys, &mut p.tables.scratch] {
@@ -2522,13 +2188,6 @@ fn narrow() -> rules::RulePreset {
     p
 }
 
-/// Played under the built-in tapestry preset with the user presets `late`
-/// and `narrow` beside the built-ins: the view opens as played, equal to the
-/// live tally, steps through the other built-ins to `late`, a completed
-/// what-if with no input after the recorded watermark that clears, and wraps
-/// both ways. An aborted play's what-if under `narrow`, whose final deadline
-/// the abort came after, ends midway with nothing cleared, though the same
-/// input evaluated in full clears. The play preset never changes.
 #[test]
 fn result_switches_presets_and_labels_what_if() {
     use game::MenuCommand::{NextPreset, PrevPreset};
@@ -2548,8 +2207,6 @@ fn result_switches_presets_and_labels_what_if() {
         (16_600_000, NextPreset),
     ];
     game::live::run_chart(&mut loaded, &mut rig).unwrap();
-    // Preset steps are no leaving command: the run's end leaves no
-    // command to accept.
     assert!(
         rig.accepted.iter().all(|c| !matches!(
             c,
@@ -2593,7 +2250,6 @@ fn result_switches_presets_and_labels_what_if() {
             built_in("lr2-style"),
             user("late"),
             user("narrow"),
-            // Past the last entry, back to the first.
             built_in("tapestry"),
         ]
     );
@@ -2605,13 +2261,11 @@ fn result_switches_presets_and_labels_what_if() {
         replay::verify::Coverage::NoInputAfter(finalized)
     );
     assert!(at_late.gauges[0].unwrap().cleared);
-    // `late` was evaluated once, the second visit came from the cache.
     let last = shown(&rig, 17_000_000);
     assert_eq!(last.evaluations(), 4);
     assert_eq!(loaded.preset(), &rules::tapestry());
     assert_eq!(rig.reports[1].preset, rules::tapestry());
 
-    // From the first entry, Prev wraps to the last.
     let mut loaded = loaded_with(dir.path(), "tapestry");
     let items = vec![key(9_303_000, Z, 1), key(9_353_000, Z, 0)];
     let mut rig = Fake::new(items, &[], 17_000_000);
@@ -2619,8 +2273,6 @@ fn result_switches_presets_and_labels_what_if() {
     game::live::run_chart(&mut loaded, &mut rig).unwrap();
     assert_eq!(viewed(shown(&rig, 16_500_000)), user("narrow"));
 
-    // Aborted by focus loss at play time 1.65 s: after `narrow`'s final
-    // deadline (1.61 s), before the tapestry preset's (1.68 s).
     let mut loaded = loaded_with(dir.path(), "tapestry");
     let items = vec![
         key(9_303_000, Z, 1),
@@ -2637,7 +2289,6 @@ fn result_switches_presets_and_labels_what_if() {
     assert_eq!(report.end, PlayEnd::Aborted(AbortCause::FocusLoss));
     let record = report.record.as_ref().unwrap();
     let narrow_preset = named("narrow", narrow());
-    // The same input evaluated in full completes, and the gauge clears.
     let full = eval::evaluate(
         &chart(),
         &eval::EvalInput {
@@ -2665,9 +2316,6 @@ fn result_switches_presets_and_labels_what_if() {
     assert!(s.gauges[0].is_some());
 }
 
-/// A user preset that is viewed but not chosen changes while the result
-/// shows: within one poll the view is evaluated again under it, with
-/// another gauge value and the same tally, and the chosen preset stays.
 #[test]
 fn edited_preset_reevaluates_on_the_result_screen() {
     let dir = tempfile::tempdir().unwrap();
@@ -2675,7 +2323,6 @@ fn edited_preset_reevaluates_on_the_result_screen() {
     let mut loaded = loaded(dir.path());
     let items = vec![key(9_303_000, Z, 1), key(9_353_000, Z, 0)];
     let mut rig = Fake::new(items, &[], 17_000_000);
-    // tapestry, beatoraja-style, lr2-style, mine.
     rig.menu = vec![(15_900_000, game::MenuCommand::PrevPreset)];
     let changed = 16_000_000;
     let edit = path.clone();
@@ -2716,9 +2363,6 @@ fn edited_preset_reevaluates_on_the_result_screen() {
     assert_eq!(loaded.shelf().chosen(), &rules::tapestry());
 }
 
-/// A wake 1 µs before the result's poll deadline does not check; the wait
-/// after it ends at the deadline, where the check runs, not an idle wait
-/// later.
 #[test]
 fn result_poll_runs_at_its_deadline_after_an_early_wake() {
     let dir = tempfile::tempdir().unwrap();
@@ -2728,8 +2372,6 @@ fn result_poll_runs_at_its_deadline_after_an_early_wake() {
     let mut rig = Fake::new(items, &[], 17_000_000);
     rig.idle_to_deadline = true;
     game::live::run_chart(&mut loaded, &mut rig).unwrap();
-    // The first poll checks at the result's first wake; each wait after
-    // ends at the next deadline.
     let waits = rig.idle_waits.clone();
     let deadline = waits[1].1;
     assert_eq!(
@@ -2738,7 +2380,6 @@ fn result_poll_runs_at_its_deadline_after_an_early_wake() {
         "{waits:?}"
     );
 
-    // Again, with an edit landing at the deadline and a wake 1 µs before it.
     let mut loaded = loaded_with(dir.path(), "mine");
     let items = vec![key(9_303_000, Z, 1), key(9_353_000, Z, 0)];
     let mut rig = Fake::new(items, &[], 17_000_000);
@@ -2755,7 +2396,6 @@ fn result_poll_runs_at_its_deadline_after_an_early_wake() {
         .iter()
         .position(|&(at, _)| at == deadline - 1);
     let woke = woke.unwrap_or_else(|| panic!("{:?}", rig.idle_waits));
-    // The early wake waits to the deadline, not an idle wait later.
     assert_eq!(rig.idle_waits[woke].1, deadline);
     let (at, _) = rig
         .screens
@@ -2765,9 +2405,6 @@ fn result_poll_runs_at_its_deadline_after_an_early_wake() {
     assert_eq!(*at, deadline);
 }
 
-/// The chosen user preset changes during a play: nothing is polled then, so
-/// that play keeps the preset it started with, and the retry plays the
-/// reloaded one.
 #[test]
 fn plays_use_reloads_from_the_next_play() {
     let dir = tempfile::tempdir().unwrap();
@@ -2775,7 +2412,6 @@ fn plays_use_reloads_from_the_next_play() {
     let mut loaded = loaded_with(dir.path(), "mine");
     let items = vec![key(9_303_000, Z, 1), key(9_353_000, Z, 0)];
     let mut rig = Fake::new(items, &[(16_500_000, Command::Retry)], 20_000_000);
-    // Between the press and the second note, mid-play.
     let edit = path.clone();
     rig.at.push((
         9_400_000,
@@ -2804,8 +2440,6 @@ fn plays_use_reloads_from_the_next_play() {
     assert_eq!(two.reload_error, None);
 }
 
-/// One play of [`chart`] under the preset named `preset` in `dir`, left on
-/// its result: the loaded chart and the report.
 fn played(dir: &Path, preset: &str) -> (Loaded, PlayReport) {
     let mut loaded = loaded_with(dir, preset);
     let items = vec![key(9_303_000, Z, 1), key(9_353_000, Z, 0)];
@@ -2815,12 +2449,10 @@ fn played(dir: &Path, preset: &str) -> (Loaded, PlayReport) {
     (loaded, report)
 }
 
-/// A shelf of `dir`'s presets choosing `name`, apart from the chart's.
 fn shelf_of(dir: &Path, name: &str) -> game::Shelf {
     game::Shelf::open(dir.join("presets"), name).unwrap()
 }
 
-/// The screen's view moved to the entry `id`, stepping forward.
 fn view(screen: &mut ResultScreen, id: &EntryId, report: &PlayReport) {
     for _ in 0..screen.entries().len() {
         if viewed(screen) == *id {
@@ -2831,10 +2463,6 @@ fn view(screen: &mut ResultScreen, id: &EntryId, report: &PlayReport) {
     panic!("{id:?} not listed");
 }
 
-/// Every view status moves on a switch: Ready, CannotLoad, OverBudget and
-/// Failed each land on the next entry, a Failed summary is cached and not
-/// evaluated again, and with nothing recorded every view stays so, a file
-/// that cannot load included.
 #[test]
 fn every_status_moves_on_a_switch() {
     let dir = tempfile::tempdir().unwrap();
@@ -2848,7 +2476,6 @@ fn every_status_moves_on_a_switch() {
     let budget = game::RECORDING_MEMORY;
     let built_in = |n: &str| EntryId::BuiltIn(n.to_owned());
 
-    // C → the next entry, then back to C.
     let mut s = ResultScreen::new(&report, shelf, &chart(), budget);
     view(&mut s, &user("broken"), &report);
     assert!(matches!(s.status(), ViewStatus::CannotLoad(e) if e.path.ends_with("broken.toml")));
@@ -2858,7 +2485,6 @@ fn every_status_moves_on_a_switch() {
     s.step(-1, &report, &chart());
     assert!(matches!(s.status(), ViewStatus::CannotLoad(_)));
 
-    // R (what-if) → R, and O → R.
     s.step(-1, &report, &chart());
     assert!(!ready(&s).as_played);
     let mut tiny = ResultScreen::new(&report, shelf, &chart(), 1_024);
@@ -2874,7 +2500,6 @@ fn every_status_moves_on_a_switch() {
     assert!(ready(&tiny).as_played);
     assert_eq!(tiny.evaluations(), 0);
 
-    // F → F, cached: a record of another evaluator version.
     let mut other = report.clone();
     other.record.as_mut().unwrap().versions.evaluator += 1;
     let mut f = ResultScreen::new(&other, shelf, &chart(), budget);
@@ -2894,7 +2519,6 @@ fn every_status_moves_on_a_switch() {
         "a cached failure is not evaluated again"
     );
 
-    // N everywhere, CannotLoad included.
     let mut nothing = report.clone();
     nothing.record = None;
     nothing.result = None;
@@ -2909,8 +2533,6 @@ fn every_status_moves_on_a_switch() {
     assert_eq!(n.evaluations(), 0);
 }
 
-/// A 1 KiB budget refuses every what-if without evaluating it, with the
-/// bytes it needs.
 #[test]
 fn over_budget_view_is_refused_without_evaluating() {
     let dir = tempfile::tempdir().unwrap();
@@ -2928,10 +2550,6 @@ fn over_budget_view_is_refused_without_evaluating() {
     assert_eq!(s.evaluations(), 0);
 }
 
-/// The viewed entry's file goes away: the view returns to the play's own
-/// preset with a notice. With nothing recorded it moves there and stays
-/// so. The pinned as-played entry going away, once a file has the play's
-/// hash again, is no removal.
 #[test]
 fn viewed_entry_removed_returns_to_as_played() {
     let dir = tempfile::tempdir().unwrap();
@@ -2958,8 +2576,6 @@ fn viewed_entry_removed_returns_to_as_played() {
     assert_eq!(viewed(&n), EntryId::BuiltIn("tapestry".to_owned()));
     assert_eq!(n.status(), ViewStatus::NothingRecorded);
 
-    // Played under `mine`, edited away: the play is pinned as played.
-    // Restoring the file drops the pin, with no notice.
     let mine_path = write_user_preset(dir.path(), &rules::tapestry());
     let (_, report) = played(dir.path(), "mine");
     let mut shelf = shelf_of(dir.path(), "mine");
@@ -2981,9 +2597,6 @@ fn viewed_entry_removed_returns_to_as_played() {
     );
 }
 
-/// A viewed file that breaks keeps its last good version on view, with its
-/// error beside it; a recovery clears both the error and its notice. Only
-/// the latest two notices are kept.
 #[test]
 fn viewed_failure_keeps_the_view_and_recovery_clears_it() {
     let dir = tempfile::tempdir().unwrap();
@@ -3008,7 +2621,6 @@ fn viewed_failure_keeps_the_view_and_recovery_clears_it() {
     assert_eq!(s.file_error(), None);
     assert_eq!(s.notices().count(), 0);
     assert_eq!(ready(&s), was);
-    // Three failures: the latest two are kept.
     for p in [&a, &b, &c] {
         common::rewrite(p, "windows = [");
         shelf.check();
@@ -3025,8 +2637,6 @@ fn viewed_failure_keeps_the_view_and_recovery_clears_it() {
     assert_eq!(game::NOTICES, 2);
 }
 
-/// Past [`game::RESULT_CACHE`] presets viewed, the least recently viewed
-/// summary goes, never the viewed one: viewing it again evaluates it again.
 #[test]
 fn result_cache_evicts_the_least_recently_viewed() {
     let dir = tempfile::tempdir().unwrap();
@@ -3038,7 +2648,6 @@ fn result_cache_evicts_the_least_recently_viewed() {
     }
     let (loaded, report) = played(dir.path(), "tapestry");
     let mut s = ResultScreen::new(&report, loaded.shelf(), &chart(), game::RECORDING_MEMORY);
-    // On the way, beatoraja-style and lr2-style are evaluated first.
     view(&mut s, &user("p00"), &report);
     let base = s.evaluations();
     for _ in 1..n {
@@ -3050,23 +2659,17 @@ fn result_cache_evicts_the_least_recently_viewed() {
     let evaluated = base + u64::try_from(n - 1).unwrap();
     assert_eq!(s.evaluations(), evaluated);
     assert_eq!(s.cached(), game::RESULT_CACHE);
-    // The viewed one stays cached.
     s.step(0, &report, &chart());
     assert_eq!(s.evaluations(), evaluated);
-    // p00 went with the two viewed before it: viewing it evaluates again.
     s.step(-isize::try_from(n - 1).unwrap(), &report, &chart());
     assert_eq!(viewed(&s), user("p00"));
     assert_eq!(s.evaluations(), evaluated + 1);
     assert_eq!(s.cached(), game::RESULT_CACHE);
-    // And the last one, viewed most recently but one, is still cached.
     s.step(isize::try_from(n - 1).unwrap(), &report, &chart());
     assert_eq!(viewed(&s), last);
     assert_eq!(s.evaluations(), evaluated + 1);
 }
 
-/// A refused `tapestry.toml` sits beside the built-in `tapestry`: the view on
-/// the file stays on it across rebuilds, and switching never takes one
-/// for the other.
 #[test]
 fn duplicate_stem_beside_a_built_in_keeps_the_cursor() {
     let dir = tempfile::tempdir().unwrap();
@@ -3095,8 +2698,6 @@ fn duplicate_stem_beside_a_built_in_keeps_the_cursor() {
     assert_eq!(viewed(&s), file);
 }
 
-/// With a built-in chosen, the presets folder cannot be listed, then can
-/// again with the same files: a notice says so, then goes; the view stays.
 #[test]
 fn a_listing_failure_is_noticed_then_cleared() {
     let dir = tempfile::tempdir().unwrap();
@@ -3107,7 +2708,6 @@ fn a_listing_failure_is_noticed_then_cleared() {
     let mut s = ResultScreen::new(&report, &shelf, &chart(), game::RECORDING_MEMORY);
     let kept = presets.with_extension("kept");
     std::fs::rename(&presets, &kept).unwrap();
-    // A file where the folder was: listing it fails.
     std::fs::write(&presets, b"").unwrap();
     shelf.check();
     assert!(shelf.listing_error().is_some());
@@ -3125,16 +2725,10 @@ fn a_listing_failure_is_noticed_then_cleared() {
     assert!(ready(&s).as_played);
 }
 
-/// The presets folder already cannot be listed when the chart loads, with a
-/// built-in chosen: the result says so from its entry, though no check
-/// during the result changes anything.
 #[test]
 fn a_standing_listing_failure_shows_on_result_entry() {
     let dir = tempfile::tempdir().unwrap();
-    // A file where the folder is: listing it fails.
     std::fs::write(dir.path().join("presets"), b"").unwrap();
-    // Opened so, the shelf already holds the failure, before any check: the
-    // select screen shows it from the start.
     let opened = shelf_of(dir.path(), "tapestry");
     assert_eq!(
         opened.listing_error().map(|e| &e.path),
@@ -3152,10 +2746,6 @@ fn a_standing_listing_failure_shows_on_result_entry() {
     assert!(ready(&s).as_played);
 }
 
-/// G7 and the shared axis: a user preset of the played rules under another
-/// name is a what-if whose graphs and deviations equal the play's own,
-/// which are not empty; under `late`, whose final deadline comes later,
-/// each gauge is condensed on the as-played axis, not on its own.
 #[test]
 fn what_ifs_are_condensed_on_the_as_played_axis() {
     let dir = tempfile::tempdir().unwrap();
@@ -3174,7 +2764,6 @@ fn what_ifs_are_condensed_on_the_as_played_axis() {
             end: played.final_deadline,
         }
     );
-    // The press and the miss moved the normal gauge.
     assert_eq!(own.graphs.timing.samples(), 1);
     let normal = own.graphs.traces[0].unwrap();
     let start = rules::tapestry().gauges[0].start;
@@ -3209,15 +2798,12 @@ fn what_ifs_are_condensed_on_the_as_played_axis() {
         game::condense(g, axis, &mut on_play);
         game::condense(g, own_axis, &mut on_own);
         assert_eq!(at_late.graphs.traces[i].unwrap().columns, on_play);
-        // The normal gauge rose at the press, which the two axes put in
-        // different columns.
         if i == 0 {
             assert_ne!(on_play, on_own);
         }
     }
 }
 
-/// An event the player or the system brings, at a clock time.
 #[derive(Clone, Copy, Debug)]
 enum Event {
     QuitKey,
@@ -3226,16 +2812,8 @@ enum Event {
     FocusLoss,
 }
 
-/// How a chart's first play went: its end, the tail's cut and skip, how
-/// many plays ran, how many results were shown, and how the chart was
-/// left.
 type Went = (PlayEnd, Option<AbortCause>, bool, usize, usize, game::Leave);
 
-/// `event` at clock time `at` in a play that opens at 7.3 s (origin 8.3
-/// s), completes at 9.983 s and has a 2 s audio tail; a full play holds 5 s
-/// past its last note's end (design.md "Play Lifecycle", Audio tail), so
-/// the quit key at 20 s leaves a result shown by then, and the window
-/// closes at 21 s.
 fn went(event: Event, at: i64) -> Went {
     let dir = tempfile::tempdir().unwrap();
     let mut loaded = loaded(dir.path());
@@ -3265,20 +2843,11 @@ fn went(event: Event, at: i64) -> Went {
     )
 }
 
-/// The state × event table of design.md "Play Lifecycle": in READY
-/// the quit key aborts the play and leaves the chart without a result;
-/// while playing it aborts the play and shows its result, which the next
-/// quit leaves; once the play is complete, in its audio tail, it skips to
-/// the result, which the next quit leaves. Retry retries from every state,
-/// closing the window ends the run from every state, and focus loss ends
-/// the play, or cuts its tail, and shows the result.
 #[test]
 fn every_state_and_event_of_a_play() {
     use game::Leave::{Back, Quit};
     let aborted = PlayEnd::Aborted;
     let done = PlayEnd::Completed;
-    // READY (play time -0.5 s) and playing (1.2 s): only the quit
-    // key's result differs.
     for (state, at, quit_shows) in [("ready", 7_800_000, 0), ("playing", 9_500_000, 1)] {
         let cases = [
             (
@@ -3302,7 +2871,6 @@ fn every_state_and_event_of_a_play() {
             assert_eq!(went(event, at), expected, "{state}, {event:?}");
         }
     }
-    // The tail (play time 1.8 s).
     let tail = [
         (Event::QuitKey, (done, None, true, 1, 1, Back)),
         (
@@ -3323,11 +2891,6 @@ fn every_state_and_event_of_a_play() {
     }
 }
 
-/// The chart starts at chart time 0 (clock 8.3 s): the quit key in the
-/// step before it leaves the chart with no result, and from the step at it
-/// on aborts the play into Closing, whose end 1 s later shows its result,
-/// ended midway and never cleared, until the back at 15 s. Both plays are
-/// saved, ended midway.
 #[test]
 fn the_quit_key_shows_the_result_from_the_charts_start() {
     for (at, shown) in [(8_299_000, None), (8_300_000, Some(9_300_000))] {
@@ -3345,7 +2908,6 @@ fn the_quit_key_shows_the_result_from_the_charts_start() {
         assert_eq!(rig.shown_at.first().copied(), shown, "{at}");
         assert_eq!(status(one).end, replay::EndStatus::EndedMidway, "{at}");
         if shown.is_some() {
-            // Left by the back at 15 s, not at once.
             assert!(rig.clock.now().0 >= 15_000_000, "{}", rig.clock.now().0);
             let result = one.result.as_ref().unwrap();
             let evaluation = result.evaluation.as_ref().unwrap();
@@ -3357,9 +2919,6 @@ fn the_quit_key_shows_the_result_from_the_charts_start() {
     }
 }
 
-/// A quit that arrives as recording closes, on a play aborted after its
-/// chart started, is taken with that play: its result shows and stays
-/// until the back at 15 s.
 #[test]
 fn a_quit_during_close_after_an_abort_shows_the_result() {
     let dir = tempfile::tempdir().unwrap();
@@ -3384,8 +2943,6 @@ fn a_quit_during_close_after_an_abort_shows_the_result() {
     assert!(rig.clock.now().0 >= 15_000_000, "{}", rig.clock.now().0);
 }
 
-/// The quit key in the tail stops the audio in that step, shows the
-/// result there, and saves the record complete.
 #[test]
 fn a_quit_in_the_tail_stops_the_audio_and_shows_the_result_at_once() {
     let dir = tempfile::tempdir().unwrap();
@@ -3405,12 +2962,9 @@ fn a_quit_in_the_tail_stops_the_audio_and_shows_the_result_at_once() {
     assert_eq!(rig.shown_at.first(), Some(&10_100_000));
     assert!(matches!(one.saved, Some(Ok(_))), "{:?}", one.saved);
     assert_eq!(status(one).end, replay::EndStatus::PlayedToEnd);
-    // C26-2: a completed play's tail is no Closing, cut or not.
     assert_eq!((rig.readies, rig.closings.len()), (1, 0));
 }
 
-/// The quit key that arrives as a completed play's recording closes skips
-/// the tail too.
 #[test]
 fn a_quit_during_close_after_completion_skips_to_the_result() {
     let dir = tempfile::tempdir().unwrap();
@@ -3427,8 +2981,6 @@ fn a_quit_during_close_after_completion_skips_to_the_result() {
     assert_eq!((rig.cancels, rig.shows), (1, 1));
 }
 
-/// A record sink that saves nothing and presses the quit key while it
-/// saves: a slow save the player does not wait for.
 struct QuitWhileSaving(std::sync::Arc<std::sync::Mutex<Vec<Command>>>);
 
 impl game::RecordSink for QuitWhileSaving {
@@ -3440,12 +2992,6 @@ impl game::RecordSink for QuitWhileSaving {
     }
 }
 
-/// The quit key pressed while a play is saved belongs to that play, never
-/// to its result: after a completed play's tail ran out it is the skip to
-/// its result, and after a play the quit key ended at 9.5 s, while the
-/// chart played, it is taken with that play; either way the result shows
-/// and stays until the next quit at 16 s, instead of reading that press
-/// as its back.
 #[test]
 fn a_quit_during_the_save_shows_the_result() {
     for (abort, end) in [
@@ -3456,8 +3002,6 @@ fn a_quit_during_the_save_shows_the_result() {
     }
 }
 
-/// [`a_quit_during_the_save_shows_the_result`] with the quit key at
-/// `abort`, if given, and the play ending as `end`.
 fn quit_during_the_save(abort: Option<i64>, end: PlayEnd) {
     let dir = tempfile::tempdir().unwrap();
     let root = DataRoot::new(dir.path().to_owned());
@@ -3497,7 +3041,6 @@ fn quit_during_the_save(abort: Option<i64>, end: PlayEnd) {
     assert!(matches!(one.saved, Some(Ok(_))), "{end:?}: {:?}", one.saved);
     assert_eq!(rig.shows, 1, "{end:?}");
     assert!(rig.pressed.lock().unwrap().is_empty(), "{end:?}");
-    // Left by the quit at 16 s, not at once.
     assert!(
         rig.clock.now().0 >= 16_000_000,
         "{end:?}: {}",
@@ -3505,8 +3048,6 @@ fn quit_during_the_save(abort: Option<i64>, end: PlayEnd) {
     );
 }
 
-/// A record sink whose save tells its test it began, then blocks until the
-/// test releases it: a slow save, with the test acting while it waits.
 struct BlockedSave {
     began: std::sync::mpsc::SyncSender<()>,
     release: std::sync::mpsc::Receiver<()>,
@@ -3522,17 +3063,9 @@ impl game::RecordSink for BlockedSave {
     }
 }
 
-/// Where the commands of the ResultPreparing tests arrive, after the
-/// first play's save (its chart ends near 10 s on the clock, and its tail,
-/// holding 5 s past its last note's end, near 14.8 s), and where the result
-/// they show is left.
 const FRESH_AT: i64 = 17_000_000;
 const LEAVE_AT: i64 = 25_000_000;
 
-/// [`chart`] played on `rig` through [`run_chart`](game::live::run_chart)
-/// with every save blocked: while the first one waits, `during_save` runs
-/// on another thread, then each save is released. How the chart was left,
-/// and the session's events.
 fn with_blocked_save(
     rig: &mut Fake,
     during_save: impl FnOnce() + Send,
@@ -3541,7 +3074,6 @@ fn with_blocked_save(
     (left.unwrap(), events)
 }
 
-/// [`with_blocked_save`], the run's error kept.
 fn try_with_blocked_save(
     rig: &mut Fake,
     during_save: impl FnOnce() + Send,
@@ -3558,7 +3090,6 @@ fn try_with_blocked_save(
             saving.recv().unwrap();
             during_save();
             release.send(()).unwrap();
-            // Every later save, released at once.
             while saving.recv().is_ok() {
                 release.send(()).unwrap();
             }
@@ -3584,7 +3115,6 @@ fn try_with_blocked_save(
     })
 }
 
-/// Whether `events` hold a result shown for `attempt`.
 fn result_of(events: &[SessionEvent], attempt: u32) -> bool {
     events.contains(&SessionEvent::Result { attempt })
 }
@@ -3597,10 +3127,6 @@ fn withdrawn(rig: &Fake) -> usize {
     rig.withdrawn.load(std::sync::atomic::Ordering::SeqCst)
 }
 
-/// The quit key, or the result's back, pressed while the save blocks
-/// belongs to the play (design.md "State Model", ResultPreparing): the
-/// save completes, the result's preparation follows, and the result shows
-/// once, its event emitted, until the quit at 25 s leaves it.
 #[test]
 fn a_quit_during_a_blocked_save_completes_it_and_shows_the_result() {
     for case in ["quit", "back"] {
@@ -3634,10 +3160,6 @@ fn a_quit_during_a_blocked_save_completes_it_and_shows_the_result() {
     }
 }
 
-/// Retry pressed while the save blocks belongs to the play: the save
-/// completes and the next attempt is prepared, with no preparation, no
-/// end screen and no result event for the first play; the second play's
-/// result is the only one.
 #[test]
 fn a_retry_during_a_blocked_save_completes_it_and_retries() {
     let mut rig = Fake::new(Vec::new(), &[(30_000_000, Command::Quit)], i64::MAX);
@@ -3657,12 +3179,6 @@ fn a_retry_during_a_blocked_save_completes_it_and_retries() {
     assert!(result_of(&events, 2));
 }
 
-/// After the save, while the result's preparation is pending, a fresh
-/// quit, back or retry withdraws it (design.md "State Model",
-/// ResultPreparing): no result event and no end screen for that play;
-/// quit and back leave the chart, retry plays the next attempt, whose
-/// result shows. A quit pressed during the save comes before and is the
-/// play's, never the fresh one.
 #[test]
 fn a_fresh_command_during_the_preparation_withdraws_it() {
     use game::MenuCommand::Back;
@@ -3680,7 +3196,6 @@ fn a_fresh_command_during_the_preparation_withdraws_it() {
             rig.menu = vec![(FRESH_AT, Back)];
         }
         if case == "retry" {
-            // The next attempt's preparation finishes.
             let open = std::sync::Arc::clone(&gate);
             rig.at.push((
                 FRESH_AT + 1,
@@ -3699,8 +3214,6 @@ fn a_fresh_command_during_the_preparation_withdraws_it() {
         assert!(!result_of(&events, 1), "{case}");
         assert_eq!(withdrawn(&rig), 1, "{case}");
         assert_eq!(rig.withdraw_calls, 1, "{case}");
-        // The preparation began after the save and before the fresh
-        // command.
         assert!(rig.preps[0] < FRESH_AT, "{case}");
         if case == "retry" {
             assert_eq!((rig.reports.len(), rig.attempts.len()), (2, 2));
@@ -3711,17 +3224,12 @@ fn a_fresh_command_during_the_preparation_withdraws_it() {
         } else {
             assert_eq!(rig.reports.len(), 1, "{case}");
             assert_eq!(rig.shows, 0, "{case}");
-            // Left by the fresh command, before the result's quit.
             let now = rig.clock.now().0;
             assert!((FRESH_AT..LEAVE_AT).contains(&now), "{case}: {now}");
         }
     }
 }
 
-/// A fresh command taken during the poll that finds the preparation
-/// ready is still served before the result shows: a quit leaves with no
-/// result, a retry plays the next attempt with the first play's result
-/// never shown.
 #[test]
 fn a_command_during_the_ready_poll_is_served_before_the_result() {
     for (pressed, plays, leave) in [
@@ -3746,14 +3254,9 @@ fn a_command_during_the_ready_poll_is_served_before_the_result() {
     }
 }
 
-/// A record sink whose save succeeds at once and whose best lookup, after
-/// answering the first play's begin at once, tells its test it began, then
-/// blocks until the test releases it: a slow read of the own view's best,
-/// with the test acting while it waits.
 struct BlockedLookup {
     began: std::sync::mpsc::SyncSender<()>,
     release: std::sync::mpsc::Receiver<()>,
-    /// Whether the first play's begin has read.
     begun: bool,
 }
 
@@ -3774,17 +3277,9 @@ impl game::RecordSink for BlockedLookup {
     }
 }
 
-/// C3 for the best's read: the uncounted play's own best is read after
-/// the preparation began (design.md "State Model", ResultPreparing), so a
-/// result back, a quit or a retry pressed while that read blocks is fresh
-/// and withdraws the result, as during a pending poll: no result event
-/// and no end screen for the play; back and quit leave the chart, retry
-/// plays the next attempt.
 #[test]
 fn a_fresh_command_during_the_best_read_withdraws_the_result() {
     for case in ["back", "quit", "retry"] {
-        // (The S10-09i design's Q1: no layout is asked for, and the rig's
-        // withdrawal runs once; asserted below.)
         let mut rig = Fake::new(Vec::new(), &[(LEAVE_AT, Command::Quit)], i64::MAX);
         let pressed = std::sync::Arc::clone(&rig.pressed);
         let menu = std::sync::Arc::clone(&rig.menu_pressed);
@@ -3801,7 +3296,6 @@ fn a_fresh_command_during_the_best_read_withdraws_the_result() {
                     _ => pressed.lock().unwrap().push(Command::Retry),
                 }
                 release.send(()).unwrap();
-                // Every later read, released at once.
                 while reading.recv().is_ok() {
                     release.send(()).unwrap();
                 }
@@ -3831,8 +3325,6 @@ fn a_fresh_command_during_the_best_read_withdraws_the_result() {
         assert!(!result_of(&events, 1), "{case}");
         assert_eq!(withdrawn(&rig), 1, "{case}");
         assert_eq!(rig.withdraw_calls, 1, "{case}");
-        // The withdrawn play's layout is never asked for; a retry's next
-        // play asks for its own.
         assert_eq!(rig.compared, usize::from(case == "retry"), "{case}");
         if case == "retry" {
             assert_eq!(rig.reports.len(), 2);
@@ -3846,11 +3338,6 @@ fn a_fresh_command_during_the_best_read_withdraws_the_result() {
     }
 }
 
-// The screen failing as the preparation is found ready is built again
-/// first, and a command or a close that arrives while it is rebuilt is
-/// served before the result shows: quit and back leave, retry plays the
-/// next attempt, a close ends the run; the first play's result never
-/// shows.
 #[test]
 fn a_command_during_a_screen_rebuild_is_served_before_the_result() {
     for (pressed, plays, leave) in [
@@ -3868,7 +3355,6 @@ fn a_command_during_a_screen_rebuild_is_served_before_the_result() {
         rig.in_rebuild = Some(pressed);
         let (left, events) = with_blocked_save(&mut rig, || {});
         assert_eq!(left, leave, "{pressed:?}");
-        // The play's own screen preparation, then the rebuild.
         assert!(rig.screen_at.len() >= 2, "{pressed:?}");
         assert!(rig.screen_at[1] >= rig.preps[0], "{pressed:?}");
         assert_eq!(rig.reports.len(), plays, "{pressed:?}");
@@ -3879,8 +3365,6 @@ fn a_command_during_a_screen_rebuild_is_served_before_the_result() {
     }
 }
 
-/// Closing the window while the preparation is pending withdraws it and
-/// ends the run, the play saved and no result shown.
 #[test]
 fn a_window_close_during_the_preparation_ends_the_run() {
     let gate = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -3896,10 +3380,6 @@ fn a_window_close_during_the_preparation_ends_the_run() {
     assert_eq!(rig.clock.now().0, FRESH_AT);
 }
 
-/// The screen failing while the preparation is pending is built again
-/// between polls, before the result shows on it, as on the result; a
-/// screen that cannot be built again ends the run with its error, no
-/// result shown. Each pending poll waits at most `IDLE_WAIT`.
 #[test]
 fn a_screen_failure_during_the_preparation_rebuilds_it_first() {
     for rebuilt in [true, false] {
@@ -3908,7 +3388,6 @@ fn a_screen_failure_during_the_preparation_rebuilds_it_first() {
         rig.prep_gate = Some(std::sync::Arc::clone(&gate));
         rig.screen_fails_at = FRESH_AT;
         if !rebuilt {
-            // The play's own preparation was the first; the next fails.
             rig.prepare_fails_from = 2;
         }
         rig.at.push((
@@ -3940,8 +3419,6 @@ fn a_screen_failure_during_the_preparation_rebuilds_it_first() {
     }
 }
 
-/// A preset step during the preparation is dropped: the result opens on
-/// the played preset, as it does with no step.
 #[test]
 fn a_preset_step_during_the_preparation_is_dropped() {
     use game::MenuCommand::{NextPreset, PrevPreset};
@@ -3967,9 +3444,6 @@ fn a_preset_step_during_the_preparation_is_dropped() {
     assert_eq!(withdrawn(&rig), 0);
 }
 
-/// Before each opening: the device, then the preset refreshed, then audio
-/// and the attempt on the screen with that preset, then its commit and the
-/// end of the loading state; a retry goes through the same steps.
 #[test]
 fn the_attempt_is_prepared_after_the_preset_refresh_and_before_loading_ends() {
     let dir = tempfile::tempdir().unwrap();
@@ -3994,8 +3468,6 @@ fn the_attempt_is_prepared_after_the_preset_refresh_and_before_loading_ends() {
     );
 }
 
-/// The handshakes of one attempt opened the standard way, from the screen
-/// to the opening, each once.
 const STANDARD_ATTEMPT: [&str; 8] = [
     "screen",
     "before play",
@@ -4007,7 +3479,6 @@ const STANDARD_ATTEMPT: [&str; 8] = [
     "open",
 ];
 
-/// [`loaded`], saving through a [`NotingSink`] that notes into `order`.
 fn noting_loaded(
     dir: &Path,
     order: &std::sync::Arc<std::sync::Mutex<Vec<&'static str>>>,
@@ -4037,16 +3508,12 @@ fn noting_loaded(
     Loaded::load(root, settings, &chart_path, config, parts).unwrap()
 }
 
-/// A first play completes, shows its result, and the result's retry plays
-/// again: each attempt is prepared, opened and saved exactly once, the
-/// retry through the standard opening (plan §2.4.1, the path table).
 #[test]
 fn a_completed_first_play_then_result_retry_opens_once_each() {
     let dir = tempfile::tempdir().unwrap();
     let order = std::sync::Arc::default();
     let mut loaded = noting_loaded(dir.path(), &order);
     let items = vec![key(9_303_000, Z, 1), key(9_353_000, Z, 0)];
-    // The retry is taken on play 1's result; the window closes on play 2's.
     let mut rig = Fake::new(items, &[(15_600_000, Command::Retry)], 25_000_000);
     rig.order = std::sync::Arc::clone(&order);
     let left = game::live::run_chart(&mut loaded, &mut rig).unwrap();
@@ -4066,7 +3533,6 @@ fn a_completed_first_play_then_result_retry_opens_once_each() {
         panic!("{} plays", rig.reports.len());
     };
     assert_eq!((one.end, two.end), (PlayEnd::Completed, PlayEnd::Completed));
-    // Both results were prepared; the first one's retry was the retry.
     assert_eq!(rig.preps.len(), 2);
     assert_eq!(rig.accepted, [game::MenuCommand::Retry]);
     assert_eq!(
@@ -4075,9 +3541,6 @@ fn a_completed_first_play_then_result_retry_opens_once_each() {
     );
 }
 
-/// A retry during the first play retries at once: the next attempt is
-/// prepared and opened the standard way, and each attempt is prepared,
-/// opened and saved exactly once, with no result between them.
 #[test]
 fn an_immediate_play_retry_uses_the_standard_opening() {
     let dir = tempfile::tempdir().unwrap();
@@ -4104,7 +3567,6 @@ fn an_immediate_play_retry_uses_the_standard_opening() {
     };
     assert_eq!(one.end, PlayEnd::Aborted(AbortCause::Retry));
     assert_eq!(two.end, PlayEnd::Completed);
-    // Only the second play's result was prepared, after its opening.
     let [prep] = rig.preps[..] else {
         panic!("{:?}", rig.preps);
     };
@@ -4112,8 +3574,6 @@ fn an_immediate_play_retry_uses_the_standard_opening() {
     assert!(rig.accepted.is_empty(), "{:?}", rig.accepted);
 }
 
-/// A first play retried at once, its retry's cutoff scripted: the rig and
-/// the run's end.
 fn retried_with_cutoff(
     script: CutoffScript,
 ) -> (Fake, Result<game::Leave, LiveError<SurfaceLost>>) {
@@ -4126,7 +3586,6 @@ fn retried_with_cutoff(
     (rig, ran)
 }
 
-/// The retry's steps up to its end of loading.
 const RETRY_TO_END_LOADING: [&str; 7] = [
     "screen",
     "before play",
@@ -4137,8 +3596,6 @@ const RETRY_TO_END_LOADING: [&str; 7] = [
     "end loading",
 ];
 
-/// The scripted cutoff's asks, each a production slice (10 ms) after the
-/// one before, `n` of them.
 fn assert_sliced(rig: &Fake, n: usize) -> Vec<i64> {
     let asks = rig.cutoff.as_ref().unwrap().asks.clone();
     assert_eq!(asks.len(), n, "{:?}", rig.steps);
@@ -4146,20 +3603,11 @@ fn assert_sliced(rig: &Fake, n: usize) -> Vec<i64> {
     asks
 }
 
-// Revert: the cutoff asked before the end of loading -> the retry's
-// steps put `cutoff` before `end loading`, the order assertion fails.
-// Revert: the last look before the cutoff's wait -> the quit that comes
-// with the cutoff is not looked at and the retry opens, fails.
-/// A retry, a standard attempt, waits after its end of loading for the
-/// render side's cutoff, in production slices, and opens once it is cut
-/// off, after the last look: a quit that came with the cutoff leaves the
-/// retry there. The first attempt, unscripted, is cut off at once.
 #[test]
 fn a_retry_waits_for_the_cutoff_then_looks_last() {
     for quit in [false, true] {
         let with = quit.then_some(FirstPoll::Command(Command::Quit));
         let (rig, ran) = retried_with_cutoff(CutoffScript::new(2, 3, CutoffEnd::CutOff, with));
-        // Left at the retry's last look, or played to the window's close.
         let left = if quit {
             game::Leave::Back
         } else {
@@ -4180,17 +3628,11 @@ fn a_retry_waits_for_the_cutoff_then_looks_last() {
                 rig.steps,
                 [&STANDARD_ATTEMPT[..], &waited[..], &["open"]].concat()
             );
-            // Opened at the answer that cut off.
             assert_eq!(rig.origins[1].0, asks[3] + 1_000_000);
         }
     }
 }
 
-// Revert: the wait parked until a zero count's wake, with no slice looks
-// -> neither case leaves while the cutoff waits on, and the rig's second
-// of slices fails.
-/// A quit key or a close while a retry's cutoff is waited for leaves the
-/// retry at the next slice's look, before recording opens.
 #[test]
 fn a_quit_or_close_while_a_retrys_cutoff_waits_leaves_it() {
     for (case, what, left) in [
@@ -4218,14 +3660,6 @@ fn a_quit_or_close_while_a_retrys_cutoff_waits_leaves_it() {
     }
 }
 
-// Revert: the wait parked until a zero count's wake, with no slice looks
-// -> the failed screen never ends the wait, and the rig's second of
-// slices fails. Revert: the slice's looks before the cutoff's answer ->
-// the lost cutoff ends the run as `ScreenLost`, fails.
-/// A screen lost under a retry's asked cutoff ends the run with the
-/// screen's error, though the drop also latched the screen's failure; a
-/// screen failed while the cutoff waits on ends it as lost at the next
-/// slice's look. The retry's recording never opens.
 #[test]
 fn a_lost_or_failed_screen_while_a_retrys_cutoff_waits_ends_the_run() {
     for (case, end, with) in [
@@ -4252,9 +3686,6 @@ fn a_lost_or_failed_screen_while_a_retrys_cutoff_waits_ends_the_run() {
     }
 }
 
-/// `live::play`, which `Session::play` runs, is one attempt: prepared,
-/// opened and saved once, its report returned without a result, and a
-/// retry during it does not play again.
 #[test]
 fn live_play_keeps_its_one_attempt_wrapper() {
     let dir = tempfile::tempdir().unwrap();
@@ -4269,8 +3700,6 @@ fn live_play_keeps_its_one_attempt_wrapper() {
     assert_eq!(rig.steps, STANDARD_ATTEMPT);
     assert_eq!(rig.opens, 1);
     assert_eq!(rig.begun.len(), 1);
-    // Saved once; the rig's `ended` and the result are the run's, not the
-    // wrapper's.
     assert_eq!(*order.lock().unwrap(), ["play over", "saved"]);
     assert!(rig.reports.is_empty());
     assert!(rig.preps.is_empty(), "{:?}", rig.preps);
@@ -4278,8 +3707,6 @@ fn live_play_keeps_its_one_attempt_wrapper() {
     assert_eq!(loaded.attempt().number, 1);
 }
 
-/// A session policy that shows the gauge a test sets, whatever the
-/// states: the resolved gauge moves with no preset or settings change.
 struct ShownGauge(std::sync::Arc<std::sync::atomic::AtomicUsize>);
 
 impl game::SessionPolicy for ShownGauge {
@@ -4303,7 +3730,6 @@ impl game::SessionPolicy for ShownGauge {
     }
 }
 
-/// [`loaded`], with the displayed gauge `shown` holds.
 fn loaded_showing(dir: &Path, shown: &std::sync::Arc<std::sync::atomic::AtomicUsize>) -> Loaded {
     let root = DataRoot::new(dir.to_owned());
     let mut settings = tapestry_settings(&root);
@@ -4330,9 +3756,6 @@ fn loaded_showing(dir: &Path, shown: &std::sync::Arc<std::sync::atomic::AtomicUs
     Loaded::load(root, settings, &chart_path, config, parts).unwrap()
 }
 
-/// The displayed gauge the retry resolves (design.md "Play Lifecycle",
-/// preparing each attempt: the loading descriptor and the attempt's gauge
-/// read it) moves the retry's preparation key, and nothing else does.
 #[test]
 fn a_resolved_gauge_change_moves_the_key() {
     let dir = tempfile::tempdir().unwrap();
@@ -4341,7 +3764,6 @@ fn a_resolved_gauge_change_moves_the_key() {
     assert!(rules::tapestry().gauges.len() > 1);
     let items = vec![key(9_303_000, Z, 1), key(9_353_000, Z, 0)];
     let mut rig = Fake::new(items, &[(9_500_000, Command::Retry)], 12_500_000);
-    // Between play 1's opening and the retry's preset refresh.
     let to = std::sync::Arc::clone(&shown);
     rig.at.push((
         9_400_000,
@@ -4366,8 +3788,6 @@ fn a_resolved_gauge_change_moves_the_key() {
     );
 }
 
-/// The settings are lent to every opening (`Rig::before_play`); a borrow
-/// that changes nothing leaves the retry's preparation key as it was.
 #[test]
 fn an_unchanged_borrow_keeps_the_key() {
     let dir = tempfile::tempdir().unwrap();
@@ -4383,9 +3803,6 @@ fn an_unchanged_borrow_keeps_the_key() {
     assert!(first.changes(second).none());
 }
 
-/// A volume or offset set between plays reaches the retry's starting
-/// settings but not its preparation key: those values go to the attempt at
-/// its opening, not to what the preparation read.
 #[test]
 fn a_volume_or_offset_change_keeps_the_key() {
     let dir = tempfile::tempdir().unwrap();
@@ -4395,7 +3812,6 @@ fn a_volume_or_offset_change_keeps_the_key() {
     rig.offset_changes = vec![(9_400_000, 8_000)];
     rig.volume_changes = vec![(9_400_000, 0.25)];
     game::live::run_chart(&mut loaded, &mut rig).unwrap();
-    // Both reached the retry's settings.
     assert_eq!(loaded.settings().device.input_offset_us, 8_000);
     assert!((loaded.settings().device.key_volume - 0.25).abs() < f32::EPSILON);
     let [one, two] = &rig.reports[..] else {
@@ -4413,9 +3829,6 @@ fn a_volume_or_offset_change_keeps_the_key() {
     assert_eq!(first, second);
 }
 
-/// The play preset is edited while the result views another preset: the
-/// retry's attempt is prepared, fresh, with the refreshed play preset, its
-/// gauges in their order, never with the viewed one.
 #[test]
 fn a_retry_prepares_with_the_refreshed_play_preset_not_the_viewed_one() {
     let dir = tempfile::tempdir().unwrap();
@@ -4433,7 +3846,6 @@ fn a_retry_prepares_with_the_refreshed_play_preset_not_the_viewed_one() {
     rig.at
         .push((16_000_000, Box::new(move || rewrite_preset(&path, &to))));
     game::live::run_chart(&mut loaded, &mut rig).unwrap();
-    // The result viewed another preset when the retry was taken.
     assert_ne!(viewed(shown(&rig, 16_400_000)), user("mine"));
     let [one, two, ..] = &rig.attempts[..] else {
         panic!("{:?}", rig.attempts.len());
@@ -4442,11 +3854,8 @@ fn a_retry_prepares_with_the_refreshed_play_preset_not_the_viewed_one() {
     assert_eq!(two.gauges, edited.gauges);
     assert_eq!(two.preset.0, "mine");
     assert_eq!(rig.reports[1].preset, mine(edited));
-    // Fresh per attempt: its own number, from the same chart.
     assert_eq!((one.number, two.number), (1, 2));
     assert_eq!(one.kind, two.kind);
-    // The retry's preparation is keyed with the refreshed preset; the
-    // displayed gauge it resolves stays the first.
     let [first, second] = &rig.begun[..] else {
         panic!("{:?}", rig.begun);
     };
@@ -4458,11 +3867,6 @@ fn a_retry_prepares_with_the_refreshed_play_preset_not_the_viewed_one() {
     );
 }
 
-/// A final readiness answering `Stale` because the screen's structural
-/// inputs changed after the staging (a device rebuilt) is never repaired
-/// in place: the preparation is begun again at once with the new key, and
-/// its readiness then opens the play, committed once (design.md "Play
-/// Lifecycle", preparing each attempt).
 #[test]
 fn a_stale_readiness_with_a_changed_screen_prepares_again_at_once() {
     let dir = tempfile::tempdir().unwrap();
@@ -4495,18 +3899,13 @@ fn a_stale_readiness_with_a_changed_screen_prepares_again_at_once() {
     let [first, second] = &rig.begun[..] else {
         panic!("{:?}", rig.begun);
     };
-    // Begun again with the screen as it is now, nothing else changed.
     assert_eq!(first.screen(), None);
     assert_eq!(second.screen(), Some(rebuilt));
-    // The same attempt both times: its number, asked of each readiness.
     assert_eq!(rig.readied, [(1, 1), (1, 2)]);
     assert_eq!(rig.attempts.len(), 2);
     assert!(rig.attempts.iter().all(|a| a.number == 1));
 }
 
-/// A final readiness answering `Stale` with nothing structural changed
-/// (the staging lost) ends the run with the screen's error and is never
-/// retried: one preparation, no commit, what it staged discarded.
 #[test]
 fn a_stale_readiness_with_an_unchanged_key_ends_the_run_untried() {
     let dir = tempfile::tempdir().unwrap();
@@ -4530,9 +3929,6 @@ fn a_stale_readiness_with_an_unchanged_key_ends_the_run_untried() {
     );
 }
 
-/// `n` screens, each structurally different from the one before: a
-/// final readiness answering `Stale` with each would begin the
-/// preparation again every time.
 fn changed_screens(n: u64) -> Vec<game::ScreenKey> {
     (1..=n)
         .map(|device| game::ScreenKey {
@@ -4543,11 +3939,6 @@ fn changed_screens(n: u64) -> Vec<game::ScreenKey> {
         .collect()
 }
 
-/// A screen that failed after the attempt was staged, seen at a `Stale`
-/// final readiness, ends the run before recording opens (design.md "Play
-/// Lifecycle", preparing each attempt): the preparation is not begun
-/// again, though beginning it would build the screen again and hide the
-/// failure; nothing is committed and the staging is discarded.
 #[test]
 fn a_screen_failed_after_staging_ends_the_run_at_a_stale_readiness() {
     let dir = tempfile::tempdir().unwrap();
@@ -4569,14 +3960,6 @@ fn a_screen_failed_after_staging_ends_the_run_at_a_stale_readiness() {
     );
 }
 
-/// A quit key, a close, a failure of the input thread or the audio
-/// output, or a screen failed after the staging, coming at a `Stale`
-/// final readiness ends the play at once, at the first `Stale`, whether
-/// the key changed (the readiness keeps answering `Stale` with genuine
-/// changes) or not (the staging lost): a thread's failure is the run's
-/// end with its cause, a failed screen the run's end as lost, a quit or a
-/// close leaves the play. The preparation is not begun again, nothing is
-/// committed, recording never opens.
 #[test]
 fn a_terminal_event_at_a_stale_readiness_ends_the_play_at_once() {
     let cases = [
@@ -4622,11 +4005,6 @@ fn a_terminal_event_at_a_stale_readiness_ends_the_play_at_once() {
     }
 }
 
-/// ST15b: audio's readiness answering `Cancelled` (the quit key, a close
-/// or a thread failure during the system sounds' settlement) begins no
-/// preparation of the attempt: a quit or a close leaves the play, its
-/// quit taken, and a thread's failure ends the run with its own cause,
-/// never as an audio error. Recording never opens.
 #[test]
 fn cancelled_audio_readiness_begins_no_preparation() {
     let cases = [
@@ -4656,10 +4034,6 @@ fn cancelled_audio_readiness_begins_no_preparation() {
     }
 }
 
-/// Terminal events coming together at a `Stale` final readiness end the
-/// play with the commit's precedence: the input thread's failure, then
-/// the audio output's, then a screen failed after the staging, then a
-/// quit or a close. Each case drops the event that won the one before.
 #[test]
 fn terminal_events_together_at_a_stale_readiness_keep_the_commits_precedence() {
     let all = [
@@ -4689,9 +4063,6 @@ fn terminal_events_together_at_a_stale_readiness_keep_the_commits_precedence() {
     }
 }
 
-/// A preparation polled while still pending is polled again until it
-/// ends, then readied once and committed once: the flow's slices, not
-/// one wait.
 #[test]
 fn a_pending_preparation_is_polled_until_it_ends() {
     let dir = tempfile::tempdir().unwrap();
@@ -4710,9 +4081,6 @@ fn a_pending_preparation_is_polled_until_it_ends() {
     );
 }
 
-/// A screen error while the preparation is polled, or at its final
-/// readiness, ends the run with it: nothing is committed and the staging
-/// is discarded.
 #[test]
 fn a_screen_error_while_preparing_or_readying_ends_the_run() {
     for case in ["poll", "ready"] {
@@ -4742,9 +4110,6 @@ fn a_screen_error_while_preparing_or_readying_ends_the_run() {
     }
 }
 
-/// A screen lost while a held START defers the opening ends the run as
-/// before any opening, without waiting for the release: recording never
-/// opens. Exercises `game::live::open_and_play` through `open_gated`.
 #[test]
 fn a_screen_lost_while_the_opening_is_deferred_opens_nothing() {
     const Q: ControlId = ControlId(0x10);
@@ -4772,12 +4137,6 @@ fn a_screen_lost_while_the_opening_is_deferred_opens_nothing() {
     );
 }
 
-/// With the start gate (design.md "Play Lifecycle", the start gate), a
-/// START held at the opening defers it: an attempt with a loading lifetime
-/// resumes it (Preparing → Loading), one without waits in Preparing;
-/// either way the loading state is quiesced again and the opening asked
-/// again once the hold is released, and READY opens at that release.
-/// Exercises `game::live::open_and_play` through `open_gated`.
 #[test]
 fn a_hold_at_the_opening_defers_it_with_or_without_a_loading_lifetime() {
     const Q: ControlId = ControlId(0x10);
@@ -4819,7 +4178,6 @@ fn a_hold_at_the_opening_defers_it_with_or_without_a_loading_lifetime() {
                 "open",
             ]
         );
-        // READY opened at the release, a full lead-in before chart time 0.
         assert_eq!(rig.origins.len(), 1);
         assert!(
             rig.origins[0].0 >= 8_000_000 + 1_000_000,
@@ -4829,8 +4187,6 @@ fn a_hold_at_the_opening_defers_it_with_or_without_a_loading_lifetime() {
     }
 }
 
-/// The screen refuses the attempt: the run stops with the refusal before
-/// anything opens or is reported, and the play's number goes back.
 #[test]
 fn a_refused_preparation_opens_nothing_and_gives_the_number_back() {
     let dir = tempfile::tempdir().unwrap();
@@ -4849,7 +4205,6 @@ fn a_refused_preparation_opens_nothing_and_gives_the_number_back() {
     assert_eq!(why.to_string(), "skin.json:7: a font cannot be drawn");
     assert_eq!((rig.opens, rig.reports.len()), (0, 0));
     assert!(!rig.steps.contains(&"end loading"));
-    // What the refused preparation readied is dropped, never committed.
     assert!(
         rig.steps.ends_with(&["attempt", "discard"]),
         "{:?}",
@@ -4859,9 +4214,6 @@ fn a_refused_preparation_opens_nothing_and_gives_the_number_back() {
     assert_eq!(loaded.begin_play().attempt, 1);
 }
 
-/// A refusal of the attempt that comes with a failed audio output ends the
-/// run with the output's failure, not with the refusal the player could go
-/// back from; nothing opens.
 #[test]
 fn a_refused_preparation_never_hides_a_failed_output() {
     let dir = tempfile::tempdir().unwrap();
@@ -4877,9 +4229,6 @@ fn a_refused_preparation_never_hides_a_failed_output() {
     assert_eq!((rig.opens, rig.reports.len()), (0, 0));
 }
 
-/// A preparation slower than the player: the quit key during it cancels it
-/// at the next wait, recording never opens and the chart is left; the
-/// quit is taken with it. A close during it ends the run the same way.
 #[test]
 fn a_slow_preparation_stays_cancellable_and_never_opens_recording() {
     for (quit, close, leave) in [
@@ -4894,30 +4243,23 @@ fn a_slow_preparation_stays_cancellable_and_never_opens_recording() {
             vec![(quit, Command::Quit)]
         };
         let mut rig = Fake::new(Vec::new(), &commands, close);
-        // Ten seconds of preparation.
         rig.prepare_waits = 10_000;
         let left = game::live::run_chart(&mut loaded, &mut rig).unwrap();
         assert_eq!(left, leave);
         assert_eq!((rig.opens, rig.reports.len()), (0, 0), "{leave:?}");
         assert!(!rig.steps.contains(&"end loading"), "{leave:?}");
-        // A late answer of the cancelled preparation can never install:
-        // it is discarded, and nothing is committed.
         assert!(
             rig.steps.ends_with(&["attempt", "discard"]),
             "{leave:?}: {:?}",
             rig.steps
         );
         assert!(!rig.steps.contains(&"commit"), "{leave:?}");
-        // Cancelled at the wait that saw it, not at the preparation's end.
         assert_eq!(rig.clock.now().0, 7_400_000, "{leave:?}");
         assert!(rig.commands.is_empty(), "{leave:?}");
         assert_eq!(loaded.begin_play().attempt, 1, "{leave:?}");
     }
 }
 
-/// Whether each step's view published playing: false through
-/// READY, true from the chart's start through the step that completes
-/// the play, and false through the tail and once recording closed.
 #[test]
 fn the_play_phase_is_published_as_each_step_enters_it() {
     let dir = tempfile::tempdir().unwrap();
@@ -4933,14 +4275,11 @@ fn the_play_phase_is_published_as_each_step_enters_it() {
         let expected = t >= 0 && i <= completed;
         assert_eq!(playing, expected, "step {i} at {t}");
     }
-    // The completing step entered playing; the tail did not.
     assert!(phases[completed].1);
     assert!(phases.len() > completed + 40);
     assert_eq!(rig.closed_phases, [false]);
 }
 
-/// The quit key during play stops it: no frame from the stop on is
-/// playing.
 #[test]
 fn a_stopped_play_publishes_that_it_is_not_playing() {
     let dir = tempfile::tempdir().unwrap();
@@ -4952,7 +4291,6 @@ fn a_stopped_play_publishes_that_it_is_not_playing() {
     assert_eq!(rig.closed_phases, [false]);
 }
 
-/// A policy that ends the play when a survival gauge fails.
 struct Strict;
 
 impl game::SessionPolicy for Strict {
@@ -4974,8 +4312,6 @@ impl game::SessionPolicy for Strict {
     }
 }
 
-/// The step that processes a survival gauge's failure entered playing and
-/// publishes so; the stop that follows does not.
 #[test]
 fn the_step_processing_a_gauge_failure_enters_playing() {
     let dir = tempfile::tempdir().unwrap();
@@ -4984,8 +4320,6 @@ fn the_step_processing_a_gauge_failure_enters_playing() {
     settings.device.input_offset_us = OFFSET;
     let chart_path = dir.path().join("play.chart");
     std::fs::write(&chart_path, b"built in code").unwrap();
-    // Sixteen unpressed notes 100 ms apart: the survival gauge fails at
-    // the fifteenth miss.
     let notes = (0..16).fold(ChartBuilder::new(150_000), |b, i| {
         b.tap(lane(1), TimeUs((1_000 + i * 100) * MS))
     });
@@ -5017,8 +4351,6 @@ fn the_step_processing_a_gauge_failure_enters_playing() {
     assert_eq!(rig.closed_phases, [false]);
 }
 
-/// A quit key already pending when the preparation answers at once: the
-/// attempt is never committed, but discarded, and recording never opens.
 #[test]
 fn a_quit_pending_at_an_immediate_preparation_commits_nothing() {
     let dir = tempfile::tempdir().unwrap();
@@ -5037,7 +4369,6 @@ fn a_quit_pending_at_an_immediate_preparation_commits_nothing() {
     assert!(rig.commands.is_empty());
 }
 
-/// Session events, collected.
 #[derive(Clone, Default)]
 struct Events(std::rc::Rc<std::cell::RefCell<Vec<game::SessionEvent>>>);
 
@@ -5053,9 +4384,6 @@ impl Events {
     }
 }
 
-/// Sixteen notes on lane 1, 100 ms apart from 1 s: left unpressed, the
-/// tapestry preset's survival gauge (its second) fails at the fifteenth
-/// miss, at 2.58 s, and the last note's miss completes the play at 2.68 s.
 fn sixteen() -> Chart {
     (0..16)
         .fold(ChartBuilder::new(150_000), |b, i| {
@@ -5065,9 +4393,6 @@ fn sixteen() -> Chart {
         .unwrap()
 }
 
-/// A play of `chart` through `player.toml`'s policy: the gauge
-/// `displayed` shown, `on_failure` for its failure; the session's events
-/// into `events`, autoplayed with `autoplay`, its READY `lead_in` long.
 fn closing_loaded(
     dir: &Path,
     chart: Chart,
@@ -5089,7 +4414,6 @@ fn closing_loaded(
     )
 }
 
-/// [`closing_loaded`] with its parts changed by `with`.
 #[expect(
     clippy::too_many_arguments,
     reason = "closing_loaded's, and the change"
@@ -5131,7 +4455,6 @@ fn closing_loaded_with(
     Loaded::load(root, settings, &chart_path, config, parts).unwrap()
 }
 
-/// [`closing_loaded`] of [`sixteen`] with the survival gauge shown.
 fn failing(dir: &Path, on_failure: game::FailureAction, events: &Events) -> Loaded {
     closing_loaded(
         dir,
@@ -5144,14 +4467,10 @@ fn failing(dir: &Path, on_failure: game::FailureAction, events: &Events) -> Load
     )
 }
 
-/// The play's origin on the rig's clock: READY opens at the clock's
-/// start, 1 s before chart time 0.
 const ORIGIN: i64 = CLOCK_START + 1_000_000;
 
 use game::{ClosingEnd, ClosingReport, FailureAction, SessionEvent};
 
-/// Where the sixteen-note play's survival failure is processed: the step
-/// at 2.584 s of play time, its advance finalizing 2.580 999 s.
 const FAILS_AT: i64 = 2_584_000;
 const FAILING_WATERMARK: i64 = 2_580_999;
 
@@ -5159,9 +4478,6 @@ fn closing(report: &PlayReport) -> ClosingReport {
     report.closing.expect("the play entered Closing")
 }
 
-/// C26-2: each of `plays` was admitted to Closing once, its hook called
-/// after the chart's audio was cut and before Closing's start was
-/// published; `rig` opened `readies` READY states (C26-1).
 fn closed_after_the_cut(rig: &Fake, readies: u32, plays: usize) {
     assert_eq!(rig.readies, readies, "READY states opened");
     assert_eq!(rig.closings.len(), plays, "{:?}", rig.closings);
@@ -5182,13 +4498,6 @@ fn end(attempt: u32, status: replay::EndStatus) -> SessionEvent {
     SessionEvent::End { attempt, status }
 }
 
-/// The displayed survival gauge's failure under `close` enters Closing in
-/// the step of the failing advance: the view published at its entry has
-/// Closing's start and is not playing; Closing runs out at the first step
-/// 1 s on, and only then is the play saved, ended midway at the failing
-/// watermark, under `close-on-failure`, and its result shown. The saved
-/// record re-evaluates to the live result, the gauge's real failure time
-/// kept.
 #[test]
 fn a_displayed_survival_failure_closes_the_play() {
     let dir = tempfile::tempdir().unwrap();
@@ -5199,7 +4508,6 @@ fn a_displayed_survival_failure_closes_the_play() {
     assert_eq!(left, game::Leave::Back);
     let one = &rig.reports[0];
     assert_eq!(one.end, PlayEnd::Aborted(AbortCause::GaugeFailed));
-    // The failing advance's step, the last that published playing.
     assert_eq!(rig.phases[0].last(), Some(&(FAILS_AT, true)));
     assert_eq!(
         rig.measured[0].last().unwrap().watermark,
@@ -5219,7 +4527,6 @@ fn a_displayed_survival_failure_closes_the_play() {
     );
     assert_eq!(rig.end_feedbacks, 1);
     assert_eq!(rig.shown_at, [ORIGIN + FAILS_AT + 1_000_000]);
-    // Closing ran out with no second call.
     closed_after_the_cut(&rig, 1, 1);
     let record = one.record.as_ref().unwrap();
     assert_eq!(record.status.end, replay::EndStatus::EndedMidway);
@@ -5240,9 +4547,6 @@ fn a_displayed_survival_failure_closes_the_play() {
     );
 }
 
-/// A hidden survival gauge's failure stops nothing: with the first gauge
-/// shown, the play completes with its tail, no Closing, the hidden
-/// gauge's failure kept.
 #[test]
 fn a_hidden_survival_failure_plays_to_the_end() {
     let dir = tempfile::tempdir().unwrap();
@@ -5273,8 +4577,6 @@ fn a_hidden_survival_failure_plays_to_the_end() {
     assert_eq!(gauges[1].failed_at, Some(TimeUs(2_580_000)));
 }
 
-/// Under play-to-end the shown survival gauge fails and the play goes on
-/// to its end, with no Closing, under `play-to-end`.
 #[test]
 fn play_to_end_keeps_playing_after_a_displayed_failure() {
     let dir = tempfile::tempdir().unwrap();
@@ -5400,10 +4702,6 @@ fn a_retry_after_auto_shift_shows_the_selected_gauge() {
     assert_eq!(two.displayed_gauge, game::GaugeIndex(0));
 }
 
-/// The quit key while the chart plays, its gauges healthy, enters Closing
-/// with cause `Quit` under either `on_failure`: nothing is evaluated during
-/// it, the record ends at the step before the quit, and the result shows
-/// once it ran out: Start, End, Result.
 // Source: SF-013
 #[test]
 fn the_quit_key_during_play_enters_closing() {
@@ -5434,7 +4732,6 @@ fn the_quit_key_during_play_enters_closing() {
                 end: ClosingEnd::RanOut,
             }
         );
-        // Healthy: nothing failed.
         let gauges = &one
             .result
             .as_ref()
@@ -5444,7 +4741,6 @@ fn the_quit_key_during_play_enters_closing() {
             .unwrap()
             .gauges;
         assert!(gauges.iter().all(|g| g.failed_at.is_none()));
-        // No step after the quit's: the watermark and the events stop.
         let last = rig.measured[0].iter().rev().find_map(|a| a.watermark);
         assert_eq!(rig.phases[0].last().unwrap().0, 1_200_000);
         let record = one.record.as_ref().unwrap();
@@ -5464,8 +4760,6 @@ fn the_quit_key_during_play_enters_closing() {
     }
 }
 
-/// The quit key in a full play's READY (its lead-in) leaves with no
-/// result and no Closing.
 #[test]
 fn a_quit_in_ready_leaves_without_closing() {
     let dir = tempfile::tempdir().unwrap();
@@ -5480,9 +4774,6 @@ fn a_quit_in_ready_leaves_without_closing() {
     closed_after_the_cut(&rig, 1, 0);
 }
 
-/// In autoplay the quit key keeps its meaning: during play it aborts the
-/// play and its result shows at once, with no Closing; in READY it
-/// leaves. A gauge failure still closes an autoplayed play.
 #[test]
 fn autoplay_quits_at_once_and_closes_on_failure() {
     for (at, shown) in [(ORIGIN - 1_000, false), (ORIGIN + 1_200_000, true)] {
@@ -5526,22 +4817,15 @@ fn autoplay_quits_at_once_and_closes_on_failure() {
     closed_after_the_cut(&rig, 1, 1);
 }
 
-/// Where the sixteen-note play's Closing starts and runs out, on the
-/// rig's clock.
 const CLOSING_AT: i64 = ORIGIN + FAILS_AT;
 const RUNS_OUT_AT: i64 = CLOSING_AT + 1_000_000;
 
-/// A rig for the sixteen-note play: `commands`, then the quit key at 30 s
-/// that leaves the result.
 fn failing_rig(commands: &[(i64, Command)]) -> Fake {
     let mut all = commands.to_vec();
     all.push((30_000_000, Command::Quit));
     Fake::new(Vec::new(), &all, i64::MAX)
 }
 
-/// The quit key during Closing does nothing, fresh, repeated, or carried
-/// from the close handshake: each is taken as Closing's, Closing runs out
-/// and its result shows, which only the quit at 30 s leaves.
 #[test]
 fn a_quit_in_closing_does_nothing() {
     let dir = tempfile::tempdir().unwrap();
@@ -5573,7 +4857,6 @@ fn a_quit_in_closing_does_nothing() {
     assert_eq!(rig.shown_at, [RUNS_OUT_AT]);
 }
 
-/// A record sink that presses `command` once, while the play is saved.
 struct PressOnce(
     std::sync::Arc<std::sync::Mutex<Vec<Command>>>,
     Option<Command>,
@@ -5590,11 +4873,6 @@ impl game::RecordSink for PressOnce {
     }
 }
 
-/// A retry during Closing ends it at that wake, fresh, carried from the
-/// close handshake, or behind a quit in the same drain: the play is saved
-/// ended midway, its cause kept, and retried with no result: Retry, End,
-/// then the next Start. Retries in the same wake and while it is saved
-/// add no attempt.
 #[test]
 fn a_retry_in_closing_saves_and_retries_once() {
     let fresh = [(11_000_000, Command::Retry), (11_000_000, Command::Retry)];
@@ -5640,8 +4918,6 @@ fn a_retry_in_closing_saves_and_retries_once() {
             "{case}"
         );
         assert_eq!(status(one).end, replay::EndStatus::EndedMidway, "{case}");
-        // One next attempt, which fails and closes in turn; its result is
-        // the only one.
         assert_eq!(rig.reports.len(), 2, "{case}");
         assert_eq!(rig.shows, 1, "{case}");
         assert_eq!(
@@ -5657,15 +4933,10 @@ fn a_retry_in_closing_saves_and_retries_once() {
             "{case}"
         );
         assert_eq!(events.all()[6..], [SessionEvent::Result { attempt: 2 }]);
-        // The retry's READY is the second; each play closed once, the
-        // retry adding no call to the first's.
         closed_after_the_cut(&rig, 2, 2);
     }
 }
 
-/// Closing the window during Closing cuts it at once and ends the run:
-/// the play is saved, and no result shows. With the longest close a skin
-/// can declare, the deadline does not overflow.
 #[test]
 fn a_window_close_in_closing_saves_and_ends_the_run() {
     for declared in [None, Some(TimeUs(i64::from(i32::MAX) * 1_000))] {
@@ -5698,8 +4969,6 @@ fn a_window_close_in_closing_saves_and_ends_the_run() {
     }
 }
 
-/// Closing the window while the chart plays aborts the play with no
-/// Closing.
 #[test]
 fn a_window_close_during_play_enters_no_closing() {
     let dir = tempfile::tempdir().unwrap();
@@ -5715,8 +4984,6 @@ fn a_window_close_during_play_enters_no_closing() {
     closed_after_the_cut(&rig, 1, 0);
 }
 
-/// Focus loss and the removal of the last device during Closing change
-/// nothing: it runs out.
 #[test]
 fn focus_loss_and_device_removal_in_closing_change_nothing() {
     let dir = tempfile::tempdir().unwrap();
@@ -5735,13 +5002,8 @@ fn focus_loss_and_device_removal_in_closing_change_nothing() {
     assert_eq!(rig.shown_at, [RUNS_OUT_AT]);
 }
 
-/// A suspend in the drain that enters Closing (behind the quit key) or at
-/// the close handshake cuts Closing at once, its cause kept, and marks
-/// the record; one during Closing cuts it and leaves the record complete;
-/// a retry beside a suspend in Closing retries.
 #[test]
 fn a_suspend_cuts_closing_and_marks_only_what_recording_saw() {
-    // With the quit that enters it, in the play's last drain.
     let dir = tempfile::tempdir().unwrap();
     let events = Events::default();
     let mut loaded = closing_loaded(
@@ -5773,7 +5035,6 @@ fn a_suspend_cuts_closing_and_marks_only_what_recording_saw() {
     assert!(status(one).incomplete.suspend);
     assert_eq!(rig.shown_at, [9_500_000]);
 
-    // At the handshake, during Closing, and beside a retry.
     for (case, carried, commands, ended, marked) in [
         (
             "handshake",
@@ -5816,13 +5077,9 @@ fn a_suspend_cuts_closing_and_marks_only_what_recording_saw() {
     assert_eq!(rig.reports.len(), 2);
 }
 
-/// The input thread's, the audio output's and the screen's failures cut
-/// Closing to the result, the play's cause kept and its record complete,
-/// with their diagnostics; one at Closing's deadline is still latched.
 #[test]
 fn failures_cut_closing_with_their_diagnostics() {
     for at in [11_000_000, RUNS_OUT_AT] {
-        // The input thread.
         let dir = tempfile::tempdir().unwrap();
         let mut loaded = failing(dir.path(), FailureAction::Close, &Events::default());
         let mut rig = failing_rig(&[]);
@@ -5845,7 +5102,6 @@ fn failures_cut_closing_with_their_diagnostics() {
         assert_eq!(rig.shown_at, [at]);
         closed_after_the_cut(&rig, 1, 1);
 
-        // The audio output.
         let dir = tempfile::tempdir().unwrap();
         let mut loaded = failing(dir.path(), FailureAction::Close, &Events::default());
         let mut rig = failing_rig(&[]);
@@ -5862,7 +5118,6 @@ fn failures_cut_closing_with_their_diagnostics() {
         assert_eq!(rig.shown_at, [at]);
         closed_after_the_cut(&rig, 1, 1);
     }
-    // The screen: built again before the result shows.
     let dir = tempfile::tempdir().unwrap();
     let mut loaded = failing(dir.path(), FailureAction::Close, &Events::default());
     let mut rig = failing_rig(&[]);
@@ -5874,8 +5129,6 @@ fn failures_cut_closing_with_their_diagnostics() {
     closed_after_the_cut(&rig, 1, 1);
 }
 
-/// Closing lasts the skin's declared close, at least 1 s: none, zero,
-/// negative and 500 ms give the floor, 3 s gives 3 s.
 #[test]
 fn closing_lasts_the_declared_close_at_least_the_floor() {
     for (declared, lasts) in [
@@ -5896,8 +5149,6 @@ fn closing_lasts_the_declared_close_at_least_the_floor() {
     }
 }
 
-/// The duration and the deadline, exactly: the floor, no cap, and a
-/// deadline that saturates at the end of the clock.
 #[test]
 fn closing_time_and_deadline_saturate() {
     let max_ms = TimeUs(i64::from(i32::MAX) * 1_000);
@@ -5926,9 +5177,6 @@ fn closing_time_and_deadline_saturate() {
     );
 }
 
-/// A full play's hold deadline is its finish point, its anchor plus 5 s,
-/// plus the skin's finish margin, a negative one read as 0, whatever the
-/// fadeout is, and saturates at the end of the clock.
 #[test]
 fn hold_until_adds_the_margins_saturating() {
     let ending = game::PlayEnding {
@@ -5969,8 +5217,6 @@ fn hold_until_adds_the_margins_saturating() {
     );
 }
 
-/// A fade-out lasts the declared fadeout from its start, saturating; a
-/// fadeout of 0 or less has none.
 #[test]
 fn fade_deadline_is_none_without_a_positive_fadeout() {
     assert_eq!(
@@ -5985,9 +5231,6 @@ fn fade_deadline_is_none_without_a_positive_fadeout() {
     );
 }
 
-/// A quit at the chart's start before any advance, READY having no
-/// lead-in: Closing still runs and its result shows, and with nothing
-/// finalized no record is made or saved.
 #[test]
 fn a_closing_with_no_watermark_saves_nothing_and_shows_its_result() {
     let dir = tempfile::tempdir().unwrap();
@@ -6014,11 +5257,6 @@ fn a_closing_with_no_watermark_saves_nothing_and_shows_its_result() {
     assert_eq!(rig.shown_at, [CLOCK_START + 1_001_000]);
 }
 
-/// An abort close that fails, while the ordinary close would succeed,
-/// marks the record incomplete (input failed) with no arrivals, and the
-/// failure cuts Closing; a retry carried from that handshake still ends
-/// Closing first, and the run then ends with the input cause after the
-/// Retry and End events, with no next attempt.
 #[test]
 fn a_failed_abort_close_marks_the_record_and_ends_the_run() {
     for carried in [None, Some(Command::Retry)] {
@@ -6062,8 +5300,6 @@ fn a_failed_abort_close_marks_the_record_and_ends_the_run() {
     }
 }
 
-/// Closing the window with a retry in the same Closing wake ends the run:
-/// no Retry event, no result.
 #[test]
 fn a_window_close_beside_a_retry_in_closing_ends_the_run() {
     let dir = tempfile::tempdir().unwrap();
@@ -6086,11 +5322,6 @@ fn a_window_close_beside_a_retry_in_closing_ends_the_run() {
     );
 }
 
-/// A shown gauge the preset does not have resolves to the first, once for
-/// the attempt: the attempt the screen prepares, what closes the play and
-/// the report all use it, so the sixteen misses, failing only the hidden
-/// survival gauge, play to the end. Under the survival gauge's own index
-/// every one of them is the survival gauge.
 #[test]
 fn an_unknown_shown_gauge_resolves_to_the_first_everywhere() {
     for (displayed, resolved, closes) in [(5, 0, false), (1, 1, true)] {
@@ -6115,9 +5346,6 @@ fn an_unknown_shown_gauge_resolves_to_the_first_everywhere() {
     }
 }
 
-/// A record sink that saves locally, answers the play's count as `count`
-/// says, and answers each view's best before the play by its preset's
-/// hash, noting each key it is asked.
 struct BestsSink {
     local: game::LocalRecords,
     count: Option<game::BestView>,
@@ -6143,9 +5371,6 @@ impl game::RecordSink for BestsSink {
     }
 }
 
-/// A record sink that saves locally and answers the player's totals as
-/// `answer` says, noting in `order` when it counts a play and when it is
-/// asked for them.
 struct TotalsSink {
     local: game::LocalRecords,
     answer: Option<game::PlayerTotals>,
@@ -6168,10 +5393,6 @@ impl game::RecordSink for TotalsSink {
     }
 }
 
-/// C12: a result reads the player's totals once, after its play was
-/// counted and before its own view's layout is asked for, whatever the
-/// sink answers; every view shows the same, and a read answered
-/// unavailable is not asked again.
 #[test]
 fn the_result_reads_the_totals_once_after_the_count() {
     use game::MenuCommand::{NextPreset, PrevPreset};
@@ -6225,7 +5446,6 @@ fn the_result_reads_the_totals_once_after_the_count() {
             ["after_result", "totals", "result_compared"],
             "{answer:?}"
         );
-        // Every view shown, the own and the others, holds the one read.
         let views: Vec<_> = [15_999_000, 16_050_000, 16_150_000, 16_250_000]
             .map(|at| shown(&rig, at))
             .to_vec();
@@ -6233,7 +5453,6 @@ fn the_result_reads_the_totals_once_after_the_count() {
         for screen in &views {
             assert_eq!(screen.totals(), Some(answer), "{answer:?}");
         }
-        // Read: not asked again, an unavailable answer included.
         let mut again = views[3].clone();
         let mut asked = 0;
         again.read_totals(&mut || {
@@ -6244,7 +5463,6 @@ fn the_result_reads_the_totals_once_after_the_count() {
     }
 }
 
-/// [`loaded`] of `chart` with a [`BestsSink`].
 fn loaded_with_bests(
     dir: &Path,
     ingest: Box<dyn game::ChartIngest>,
@@ -6285,7 +5503,6 @@ fn loaded_with_bests(
     )
 }
 
-/// A best of `ex`, `bp` and `clear`.
 fn best(ex: u32, bp: u32, clear: game::BestLamp) -> game::BestScore {
     game::BestScore {
         plays: 3,
@@ -6296,17 +5513,12 @@ fn best(ex: u32, bp: u32, clear: game::BestLamp) -> game::BestScore {
     }
 }
 
-/// The best comparison a result screen shows, which must be read.
 fn compared(screen: &ResultScreen) -> game::BestCompare {
     ready(screen)
         .best
         .expect("the best was read before the view showed")
 }
 
-/// C7: the own view of a counted play compares with its count's previous
-/// best, read from no store; another view with the store's best under its
-/// preset before the play, read once per view; a known-empty best is the
-/// source's empty score.
 #[test]
 fn each_view_compares_with_its_presets_best_before_the_play() {
     use game::BestCompare::Known;
@@ -6326,7 +5538,6 @@ fn each_view_compares_with_its_presets_best_before_the_play() {
             BestLookup::Known(best(3, 0, BestLamp::FullCombo)),
         ),
         (hash(&rules::lr2_style()), BestLookup::KnownEmpty),
-        // Never asked: the own view takes the count's previous best.
         (hash(&rules::tapestry()), BestLookup::KnownEmpty),
     ];
     let (mut loaded, asked) =
@@ -6343,10 +5554,8 @@ fn each_view_compares_with_its_presets_best_before_the_play() {
     game::live::run_chart(&mut loaded, &mut rig).unwrap();
     let own = ready(shown(&rig, 15_999_000));
     let (ex, bp) = (own.tally.ex_score, own.tally.bp);
-    // Two notes at the tapestry preset's largest weight.
     assert_eq!((own.figures.notes, own.figures.max_ex), (2, 4));
     assert!(ex > 1 && bp == 1, "{:?}", own.tally);
-    // The view's figures come from its evaluation: one press, one sample.
     let events = &rig.reports[0]
         .result
         .as_ref()
@@ -6357,7 +5566,6 @@ fn each_view_compares_with_its_presets_best_before_the_play() {
         .events;
     assert_eq!(own.figures.timing, game::TimingStats::of(events));
     assert_eq!(own.figures.timing.map(|t| t.samples), Some(1));
-    // One press and one miss: its deviation and a second, over two notes.
     assert_eq!(own.figures.duration_us, game::mean_duration(events, 2));
     assert!(own.figures.duration_us.is_some_and(|d| d >= 500_000));
     assert_eq!(own.figures.rate, game::Rate::of(ex, 4));
@@ -6422,9 +5630,6 @@ fn each_view_compares_with_its_presets_best_before_the_play() {
             }),
         })
     );
-    // Back on each view, its best is the one read before: each key asked
-    // once, the own never. Each play's begin reads under the play preset:
-    // the first play's before any view, the retry's after them.
     assert_eq!(
         compared(shown(&rig, 16_250_000)),
         compared(shown(&rig, 16_050_000))
@@ -6458,10 +5663,6 @@ fn each_view_compares_with_its_presets_best_before_the_play() {
     );
 }
 
-/// C7: a play that was not counted reads its own view's best from the
-/// store too, and an unavailable answer leaves every best value
-/// unavailable; a chart that declares `#RANDOM` has no best rate, while
-/// its EX and BP differences stay.
 #[test]
 fn an_uncounted_play_reads_its_own_best_and_a_random_chart_has_no_best_rate() {
     use game::{BestCompare, BestLookup, BestView};
@@ -6472,7 +5673,6 @@ fn an_uncounted_play_reads_its_own_best_and_a_random_chart_has_no_best_rate() {
             "not saved",
         )))
     };
-    // Unavailable: nothing answers for the key.
     let dir = tempfile::tempdir().unwrap();
     let (mut loaded, asked) = loaded_with_bests(
         dir.path(),
@@ -6483,10 +5683,7 @@ fn an_uncounted_play_reads_its_own_best_and_a_random_chart_has_no_best_rate() {
     let mut rig = Fake::new(items(), &[(16_000_000, Command::Retry)], 17_000_000);
     game::live::run_chart(&mut loaded, &mut rig).unwrap();
     assert_eq!(compared(shown(&rig, 15_999_000)), BestCompare::Unavailable);
-    // The play's begin read first, then the own view's.
     assert_eq!(asked.lock().unwrap()[1].preset_sha256, tapestry);
-    // Known on a chart a `#RANDOM` drew: the differences, no rate; on one
-    // whose values all come from `#SETRANDOM`, the rate too.
     let mut fixed = chart();
     fixed.identity.random_results = vec![2];
     for (ingest, rated) in [
@@ -6512,13 +5709,10 @@ fn an_uncounted_play_reads_its_own_best_and_a_random_chart_has_no_best_rate() {
         assert_eq!(b.bp_diff, Some(i64::from(own.tally.bp) - 5));
         assert_eq!(b.clear, Some(game::BestLamp::Failed));
         assert_eq!(b.rate.is_some(), rated);
-        // The view's own rate still shows.
         assert!(own.figures.rate.is_some());
     }
 }
 
-/// The clock time the result of [`outro_rig`]'s play shows at: the same in
-/// every run of it, on the virtual clock.
 fn result_start() -> i64 {
     let dir = tempfile::tempdir().unwrap();
     let mut loaded = loaded(dir.path());
@@ -6527,8 +5721,6 @@ fn result_start() -> i64 {
     rig.shown_at[0]
 }
 
-/// A rig whose one play shows its result, with the skin's `timing`, until
-/// the window closes at `quit_at`; idle waits go to their deadlines.
 fn outro_rig(timing: Option<game::ResultTiming>, quit_at: i64) -> Fake {
     let items = vec![key(9_303_000, Z, 1), key(9_353_000, Z, 0)];
     let mut rig = Fake::new(items, &[], quit_at);
@@ -6537,8 +5729,6 @@ fn outro_rig(timing: Option<game::ResultTiming>, quit_at: i64) -> Fake {
     rig
 }
 
-/// `rig`'s result commands `menu`, each taken at its clock time (an idle
-/// wait wakes there).
 fn press(rig: &mut Fake, menu: &[(i64, game::MenuCommand)]) {
     for &(at, c) in menu {
         rig.menu.push((at, c));
@@ -6554,10 +5744,6 @@ fn timing(outro: i64, input: i64, scene: Option<i64>) -> Option<game::ResultTimi
     })
 }
 
-/// C13 (the S10-09i design): until the skin's input time has passed from
-/// the result's start, retry, back, the quit key and preset steps are
-/// dropped with nothing accepted, so nothing is settled; back after it is
-/// accepted. The close acts during it.
 #[test]
 fn commands_before_the_input_time_are_dropped() {
     use game::MenuCommand::{Back, NextPreset, Retry};
@@ -6578,7 +5764,6 @@ fn commands_before_the_input_time_are_dropped() {
     assert_eq!(left, game::Leave::Back);
     assert_eq!(rig.shown_at[0], s);
     assert_eq!(rig.accepted, [Back]);
-    // Back and retry before it were judged at the pin, and refused there.
     assert_eq!(
         rig.result_order,
         [
@@ -6588,11 +5773,9 @@ fn commands_before_the_input_time_are_dropped() {
             ("accept", s + 2_500_000)
         ]
     );
-    // The preset step was dropped: the view never changed.
     assert_eq!(rig.shows, 1);
     assert_eq!(rig.reports.len(), 1, "no retry");
 
-    // The close during the input time ends the run then.
     let mut loaded = self::loaded(dir.path());
     let mut rig = outro_rig(timing(0, 2_000_000, None), s + 1_000_000);
     press(&mut rig, &[(s + 500_000, Back)]);
@@ -6603,10 +5786,6 @@ fn commands_before_the_input_time_are_dropped() {
     assert!(rig.accepted.is_empty());
 }
 
-/// C14: a command accepted after the input time pins the view and starts
-/// the fade-out before the rig settles it, and is served when the outro is
-/// over, not before; commands while it plays are dropped. Back leaves at
-/// its end; a retry's next attempt is prepared at its end.
 #[test]
 fn an_accepted_command_is_served_after_its_outro() {
     use game::MenuCommand::{Back, NextPreset, Retry};
@@ -6627,13 +5806,11 @@ fn an_accepted_command_is_served_after_its_outro() {
     assert_eq!(left, game::Leave::Back);
     assert_eq!(rig.result_order, [("outro", at), ("accept", at)]);
     assert_eq!(rig.accepted, [Back]);
-    // Served at the outro's end exactly: the idle wait ends there.
     assert_eq!(rig.clock.now().0, at + 500_000);
     assert!(rig.idle_waits.iter().any(|&(_, d)| d == at + 500_000));
     assert_eq!(rig.shows, 1, "the preset step was dropped");
     assert_eq!(rig.reports.len(), 1, "the retry was dropped");
 
-    // A retry: the next attempt's screen is prepared at the outro's end.
     let mut loaded = self::loaded(dir.path());
     let mut rig = outro_rig(timing(500_000, 0, None), at + 2_000_000);
     press(&mut rig, &[(at, Retry), (at + 100_000, Back)]);
@@ -6643,7 +5820,6 @@ fn an_accepted_command_is_served_after_its_outro() {
     assert_eq!(next, Some(at + 500_000), "{:?}", rig.screen_at);
 }
 
-/// The emphasized slot of each view `rig` showed, with its time.
 fn emphases(rig: &Fake) -> Vec<(i64, Option<u8>)> {
     rig.screens
         .iter()
@@ -6654,12 +5830,6 @@ fn emphases(rig: &Fake) -> Vec<(i64, Option<u8>)> {
         .collect()
 }
 
-/// Controller key 6's gauge step (design.md "Controller Play Loop", the
-/// result): dropped before the skin's input time; after it each step shows
-/// the view again with its next listed gauge emphasized, the last followed
-/// by the first; dropped once a leaving command is accepted and its outro
-/// plays; it never leaves or retries, so steps alone end only with the
-/// window's close.
 #[test]
 fn a_gauge_step_cycles_the_graphs_gauge_within_the_input_gate() {
     use game::MenuCommand::{Back, NextGauge};
@@ -6686,7 +5856,6 @@ fn a_gauge_step_cycles_the_graphs_gauge_within_the_input_gate() {
         panic!("{shown:?}");
     };
     assert_eq!(at, s);
-    // tapestry lists two gauges: normal and survival.
     let other = 1 - first;
     assert_eq!(
         shown,
@@ -6697,7 +5866,6 @@ fn a_gauge_step_cycles_the_graphs_gauge_within_the_input_gate() {
         ]
     );
 
-    // Steps alone neither leave nor retry: the close ends the run.
     let mut loaded = self::loaded(dir.path());
     let mut rig = outro_rig(timing(0, 0, None), s + 2_000_000);
     press(
@@ -6711,7 +5879,6 @@ fn a_gauge_step_cycles_the_graphs_gauge_within_the_input_gate() {
     assert_eq!(rig.shows, 3);
 }
 
-/// The index of the first `step` in `rig`'s steps from `from` on.
 fn step_from(rig: &Fake, from: usize, step: &str) -> Option<usize> {
     rig.steps
         .iter()
@@ -6720,16 +5887,6 @@ fn step_from(rig: &Fake, from: usize, step: &str) -> Option<usize> {
         .map(|i| i + from)
 }
 
-/// A retry accepted with its result's outro ahead (design.md "Play
-/// Lifecycle", Preparing each attempt, a retry from an outro): its loading
-/// state is armed for the outro's end at the acceptance, its attempt
-/// prepared reuse-only during the outro once the reuse is proved, and at
-/// the end the flow reads the reveal before it leaves the result and
-/// prepares the audio (which parks the result's runtime), then goes on
-/// with that preparation (no second begin) to the commit and the second
-/// play.
-// Revert: the preparation served at the outro's end -> no outro attempt.
-// Revert: `prepare_audio` in the outro -> the audio before the step.
 #[test]
 fn a_retry_from_an_outro_is_prepared_during_it() {
     let s = result_start();
@@ -6751,11 +5908,8 @@ fn a_retry_from_an_outro_is_prepared_during_it() {
         "{:?}",
         rig.steps
     );
-    // The audio's preparation, which parks the result's runtime, only
-    // once the reveal is read: the outro plays whole.
     let audio = step_from(&rig, armed, "audio").expect("the audio");
     assert!(screen < audio, "{:?}", rig.steps);
-    // Begun during the outro, never again at its end.
     assert_eq!(step_from(&rig, screen, "attempt"), None, "{:?}", rig.steps);
     assert!(
         step_from(&rig, screen, "commit").is_some(),
@@ -6765,9 +5919,6 @@ fn a_retry_from_an_outro_is_prepared_during_it() {
     assert_eq!(rig.reports.len(), 2, "the retry played");
 }
 
-/// A retry from an outro whose reuse is not proved prepares nothing
-/// during it: its attempt is prepared at the outro's end, after the step,
-/// in the ordinary mode.
 #[test]
 fn an_unproved_retry_is_prepared_at_the_outros_end() {
     let s = result_start();
@@ -6790,8 +5941,6 @@ fn an_unproved_retry_is_prepared_at_the_outros_end() {
     assert_eq!(rig.reports.len(), 2, "the retry played");
 }
 
-/// The outro's reuse-only preparation missed (a stage that would import):
-/// the attempt is prepared again at the outro's end in the ordinary mode.
 #[test]
 fn a_missed_outro_preparation_prepares_again_at_the_end() {
     let s = result_start();
@@ -6806,7 +5955,6 @@ fn a_missed_outro_preparation_prepares_again_at_the_end() {
     let _ = game::live::run_chart(&mut loaded, &mut rig).unwrap();
     let begun = step_from(&rig, 0, "outro attempt").expect("begun reuse-only");
     let step = step_from(&rig, begun, "outro step").expect("the step");
-    // The miss is discarded at once, before the outro's end.
     let discard = step_from(&rig, begun, "discard").expect("discarded");
     assert!(discard < step, "{:?}", rig.steps);
     assert!(
@@ -6817,12 +5965,6 @@ fn a_missed_outro_preparation_prepares_again_at_the_end() {
     assert_eq!(rig.reports.len(), 2, "the retry played");
 }
 
-/// The screen lost under a retry's staging during its outro (design.md
-/// "Play Lifecycle", Preparing each attempt, a retry from an outro: a
-/// screen lost during it is built again as in Result): what it staged
-/// is discarded, the screen built again, and the attempt prepared at
-/// the outro's end, the retry played; the run does not end.
-// Revert: the loss ends the run -> a screen error.
 #[test]
 fn a_loss_under_a_retrys_outro_staging_builds_the_screen_again() {
     let s = result_start();
@@ -6831,8 +5973,6 @@ fn a_loss_under_a_retrys_outro_staging_builds_the_screen_again() {
     let end = at + 500_000;
     let mut loaded = loaded(dir.path());
     let mut rig = outro_rig(timing(500_000, 0, None), end + 30_000_000);
-    // The first play's preparation answers at its first poll: the
-    // second is the outro's.
     rig.poll_fails_on = 2;
     press(&mut rig, &[(at, game::MenuCommand::Retry)]);
     let ran = game::live::run_chart(&mut loaded, &mut rig);
@@ -6841,7 +5981,6 @@ fn a_loss_under_a_retrys_outro_staging_builds_the_screen_again() {
     let discard = step_from(&rig, begun, "discard").expect("discarded");
     let step = step_from(&rig, begun, "outro step").expect("the step");
     assert!(discard < step, "{:?}", rig.steps);
-    // Built again at once, before the outro's end.
     let rebuilt = step_from(&rig, discard, "screen").expect("built again");
     assert!(rebuilt < step, "{:?}", rig.steps);
     assert!(
@@ -6852,11 +5991,6 @@ fn a_loss_under_a_retrys_outro_staging_builds_the_screen_again() {
     assert_eq!(rig.reports.len(), 2, "the retry played");
 }
 
-/// The retry's reveal refused with no refusal of its preparation (no
-/// frame took it within the bound): the retry takes the refusal's
-/// route with the word's reason, what the outro prepared discarded and
-/// nothing of it opened, the word not closed.
-// Revert: a refused reveal read as revealed -> the retry opens.
 #[test]
 fn a_refused_reveal_opens_no_retry() {
     let s = result_start();
@@ -6888,9 +6022,6 @@ fn a_refused_reveal_opens_no_retry() {
     assert_eq!(rig.reports.len(), 1, "no retry");
 }
 
-/// The window closed during a retry's outro: the run ends at once, the
-/// retry's reveal withdrawn and its preparation discarded, before the
-/// outro's end.
 #[test]
 fn a_close_during_a_retrys_outro_withdraws_it() {
     let s = result_start();
@@ -6914,9 +6045,6 @@ fn a_close_during_a_retrys_outro_withdraws_it() {
     assert_eq!(rig.reports.len(), 1, "no retry");
 }
 
-/// The render thread reveals the retry's loading state late: the flow's
-/// step stays pending, in 1 ms looks, and leaves the result only once it
-/// reads the reveal.
 #[test]
 fn a_retry_leaves_its_result_only_once_revealed() {
     let s = result_start();
@@ -6939,9 +6067,6 @@ fn a_retry_leaves_its_result_only_once_revealed() {
     assert_eq!(rig.reports.len(), 2, "the retry played");
 }
 
-/// The result skin falls back during a retry's outro (design.md "State
-/// Model", Result): the retry is served at the next look, well before the
-/// outro's end, and opens once its reveal is read.
 #[test]
 fn a_fallback_during_a_retrys_outro_opens_it_at_once() {
     let s = result_start();
@@ -6963,11 +6088,6 @@ fn a_fallback_during_a_retrys_outro_opens_it_at_once() {
     assert_eq!(rig.reports.len(), 2, "the retry played");
 }
 
-/// The play preset edited during a retry's outro (design.md "Play
-/// Lifecycle", Preparing each attempt, a retry from an outro): what the
-/// outro prepared is keyed with the old preset, so at the end the
-/// attempt is prepared again with the edited one, which the retry plays.
-// Revert: the key check removed -> the old preset's preparation plays.
 #[test]
 fn a_preset_edited_during_a_retrys_outro_prepares_again() {
     let s = result_start();
@@ -7001,10 +6121,6 @@ fn a_preset_edited_during_a_retrys_outro_prepares_again() {
     assert_eq!(rig.reports[1].preset, mine(edited));
 }
 
-/// The retry's preparation refused during its outro (design.md "Play
-/// Lifecycle", Preparing each attempt, a retry from an outro): the reveal
-/// is refused at once, and at the outro's end the retry takes the
-/// refusal's route, nothing opened.
 #[test]
 fn a_refusal_during_a_retrys_outro_refuses_its_reveal() {
     let s = result_start();
@@ -7032,9 +6148,6 @@ fn a_refusal_during_a_retrys_outro_refuses_its_reveal() {
     assert_eq!(rig.reports.len(), 1, "no retry");
 }
 
-/// C15: the window closed during an outro ends the run at once; one closed
-/// while the settle holds ends it when the settle returns, before a
-/// recovery of a screen lost meanwhile (T10).
 #[test]
 fn the_close_during_an_outro_ends_the_run_at_once() {
     let s = result_start();
@@ -7052,7 +6165,6 @@ fn the_close_during_an_outro_ends_the_run_at_once() {
     assert_eq!(rig.prepares, 1, "no recovery");
     assert!(rig.served.is_empty());
 
-    // An ordinary outro, closed during it.
     let mut loaded = self::loaded(dir.path());
     let mut rig = outro_rig(timing(5_000_000, 0, None), s + 2_000_000);
     press(&mut rig, &[(s + 1_000_000, game::MenuCommand::Back)]);
@@ -7062,8 +6174,6 @@ fn the_close_during_an_outro_ends_the_run_at_once() {
     assert_eq!(rig.clock.now().0, s + 2_000_000);
 }
 
-/// C16: a positive scene time passed with no command accepts back, with
-/// its outro.
 #[test]
 fn the_scene_time_accepts_back_with_its_outro() {
     let s = result_start();
@@ -7077,11 +6187,6 @@ fn the_scene_time_accepts_back_with_its_outro() {
     assert_eq!(rig.clock.now().0, s + 3_500_000);
 }
 
-/// The skin's input and scene times count from the result's origin, the
-/// render thread's first commit of a view, not from its show (design.md
-/// "Rendering and Skins", Timers; "State Model", Result): a press after
-/// the input time from the show but before it from the origin is dropped,
-/// one at it accepted, and the scene time accepts back from the origin.
 #[test]
 fn input_and_scene_count_from_the_rigs_origin() {
     use game::MenuCommand::Back;
@@ -7111,8 +6216,6 @@ fn input_and_scene_count_from_the_rigs_origin() {
     assert_eq!(rig.result_order[0], ("outro", o + 3_000_000));
 }
 
-/// C18: with the built-in presentation (no timing) a command takes effect
-/// at once: no outro, no input time.
 #[test]
 fn with_no_skin_timing_commands_act_at_once() {
     let s = result_start();
@@ -7122,15 +6225,11 @@ fn with_no_skin_timing_commands_act_at_once() {
     press(&mut rig, &[(s + 1, game::MenuCommand::Back)]);
     let left = game::live::run_chart(&mut loaded, &mut rig).unwrap();
     assert_eq!(left, game::Leave::Back);
-    // Pinned all the same, so no view prepared meanwhile commits after it.
     assert_eq!(rig.result_order, [("outro", s + 1), ("accept", s + 1)]);
     assert_eq!(rig.served, [(game::MenuCommand::Back, s + 1)]);
     assert_eq!(rig.clock.now().0, s + 1);
 }
 
-/// T1 (the S10-09i i-4 state table): a press made before the input time,
-/// while a recovery that crosses it runs, is dropped as pressed before it,
-/// though it is taken only after; a press after it is accepted.
 #[test]
 fn a_press_before_the_input_time_is_dropped_after_a_recovery() {
     use game::MenuCommand::Back;
@@ -7154,9 +6253,6 @@ fn a_press_before_the_input_time_is_dropped_after_a_recovery() {
     assert_eq!(rig.result_order[0], ("outro", s + 3_000_000));
 }
 
-/// T4: a settle held past the outro's end serves the command as soon as it
-/// returns, with no recovery or view shown first, though the screen failed
-/// meanwhile.
 #[test]
 fn a_settle_held_past_the_outro_serves_at_once() {
     let s = result_start();
@@ -7174,9 +6270,6 @@ fn a_settle_held_past_the_outro_serves_at_once() {
     assert_eq!(rig.shows, 1);
 }
 
-/// T5, T12: a screen lost mid-outro is built again with the command still
-/// pending (no serve before it), and the command is served at the outro's
-/// end.
 #[test]
 fn a_screen_lost_mid_outro_keeps_the_command_pending() {
     let s = result_start();
@@ -7198,9 +6291,6 @@ fn a_screen_lost_mid_outro_keeps_the_command_pending() {
     assert_eq!(rig.result_order, [("outro", at), ("accept", at)]);
 }
 
-/// T9: the input thread failing while a command waits on its outro ends
-/// the run with its cause at the next look, before a recovery that would
-/// fail.
 #[test]
 fn an_input_failure_mid_outro_ends_the_run_before_a_recovery() {
     let s = result_start();
@@ -7222,10 +6312,6 @@ fn an_input_failure_mid_outro_ends_the_run_before_a_recovery() {
     assert_eq!(rig.clock.now().0, at + 1_000_000);
 }
 
-/// The input thread failing during a retry's outro ends the run with its
-/// cause at the next look, long before the outro's end: the retry's
-/// reveal withdrawn and what the outro prepared discarded once, nothing
-/// of the retry opened.
 #[test]
 fn an_input_failure_during_a_retrys_outro_withdraws_it() {
     let s = result_start();
@@ -7254,10 +6340,6 @@ fn an_input_failure_during_a_retrys_outro_withdraws_it() {
     assert_eq!(rig.reports.len(), 1, "no retry");
 }
 
-/// T7, T13: the gate and the pin judge one view. A built-in view sampled
-/// (no gate) whose successor, a skin with a 5 s input time, is on screen
-/// at the pin: the press is refused there and nothing is settled; a press
-/// after that view's input time is taken with its outro.
 #[test]
 fn the_gate_is_the_pinned_views() {
     use game::MenuCommand::Back;
@@ -7278,13 +6360,9 @@ fn the_gate_is_the_pinned_views() {
         ]
     );
     assert_eq!(rig.accepted, [Back]);
-    // The sampled timing (none) is the fallback's: served at the look.
     assert_eq!(rig.served, [(Back, s + 6_000_000)]);
 }
 
-/// T9 at the gate: an input thread failed during the input time does not
-/// make a gated press end the run (it is dropped, nothing settled); the
-/// first press after the gate ends it with the input cause, at once.
 #[test]
 fn an_input_failure_during_the_gate_ends_the_run_at_the_first_accepted_press() {
     use game::MenuCommand::Back;
@@ -7304,9 +6382,6 @@ fn an_input_failure_during_the_gate_ends_the_run_at_the_first_accepted_press() {
     assert_eq!(rig.served, [(Back, s + 3_500_000)]);
 }
 
-/// T4: during a held settle, a second command is dropped, a fallback
-/// serves the command when the settle returns, and an input failure ends
-/// the run then, before a recovery.
 #[test]
 fn what_happens_during_a_held_settle() {
     use game::MenuCommand::{Back, Retry};
@@ -7317,7 +6392,6 @@ fn what_happens_during_a_held_settle() {
         rig.settle_cost = 800_000;
         press(rig, &[(at, Back)]);
     };
-    // A second command pressed during the hold.
     let mut loaded = loaded(dir.path());
     let mut rig = outro_rig(timing(500_000, 0, None), i64::MAX);
     held(&mut rig);
@@ -7329,7 +6403,6 @@ fn what_happens_during_a_held_settle() {
     assert_eq!(rig.accepted, [Back]);
     assert_eq!(rig.served, [(Back, at + 800_000)]);
     assert_eq!(rig.reports.len(), 1, "no retry");
-    // A fallback during the hold (a 5 s outro).
     let mut loaded = self::loaded(dir.path());
     let mut rig = outro_rig(timing(5_000_000, 0, None), i64::MAX);
     held(&mut rig);
@@ -7339,7 +6412,6 @@ fn what_happens_during_a_held_settle() {
         game::Leave::Back
     );
     assert_eq!(rig.served, [(Back, at + 800_000)]);
-    // An input failure during the hold, the screen lost too.
     let mut loaded = self::loaded(dir.path());
     let mut rig = outro_rig(timing(5_000_000, 0, None), i64::MAX);
     held(&mut rig);
@@ -7354,9 +6426,6 @@ fn what_happens_during_a_held_settle() {
     assert_eq!(rig.prepares, 1, "no recovery");
 }
 
-/// T5: a screen lost while the settle holds, which returns before the
-/// outro's end, is built again with the command pending, served at the
-/// outro's end.
 #[test]
 fn a_screen_lost_during_a_short_hold_is_built_again() {
     let s = result_start();
@@ -7377,8 +6446,6 @@ fn a_screen_lost_during_a_short_hold_is_built_again() {
     assert_eq!(rig.served, [(game::MenuCommand::Back, at + 5_000_000)]);
 }
 
-/// T8 at the gate: a skin that falls back during its input time takes the
-/// gate away, so a press then acts at once.
 #[test]
 fn a_fallback_during_the_gate_opens_it() {
     let s = result_start();
@@ -7392,8 +6459,6 @@ fn a_fallback_during_the_gate_opens_it() {
     assert_eq!(rig.served, [(game::MenuCommand::Back, s + 1_000_000)]);
 }
 
-/// T11: a scene time shorter than the input time leaves during the gate
-/// (it is no press); a scene time passing during an outro changes nothing.
 #[test]
 fn the_scene_time_against_the_gate_and_an_outro() {
     use game::MenuCommand::Back;
@@ -7418,9 +6483,6 @@ fn the_scene_time_against_the_gate_and_an_outro() {
     assert_eq!(rig.served, [(Back, s + 6_000_000)]);
 }
 
-/// T9b: an audio failure during an outro does not end the result: the
-/// retry is served at the outro's end and the next play's preparation
-/// ends the run with it.
 #[test]
 fn an_audio_failure_mid_outro_waits_for_the_next_preparation() {
     let s = result_start();
@@ -7438,8 +6500,6 @@ fn an_audio_failure_mid_outro_waits_for_the_next_preparation() {
     assert_eq!(rig.served, [(game::MenuCommand::Retry, at + 500_000)]);
 }
 
-/// C17f's flow half: a skin falling back while a command waits on its
-/// outro (its timing gone) has the command served at the next look.
 #[test]
 fn a_fallback_during_an_outro_serves_the_command() {
     let s = result_start();
@@ -7454,10 +6514,6 @@ fn a_fallback_during_an_outro_serves_the_command() {
     assert_eq!(rig.clock.now().0, s + 2_000_000);
 }
 
-/// C17f with C23 (T16): a screen lost while back waits on a 5 s outro is
-/// built again, its result restore refused (the skin's timing gone), and
-/// back is served at the first look after the rebuild, well before the
-/// outro's end, however long the rebuild took.
 #[test]
 fn a_screen_lost_mid_outro_serves_back_after_its_refused_rebuild() {
     let s = result_start();
@@ -7470,7 +6526,6 @@ fn a_screen_lost_mid_outro_serves_back_after_its_refused_rebuild() {
     rig.falls_back_in_prepare = true;
     let left = game::live::run_chart(&mut loaded, &mut rig).unwrap();
     assert_eq!(left, game::Leave::Back);
-    // One rebuild, during the outro, after the screen failed.
     let rebuilt: Vec<i64> = rig
         .screen_at
         .iter()
@@ -7479,8 +6534,6 @@ fn a_screen_lost_mid_outro_serves_back_after_its_refused_rebuild() {
         .collect();
     assert_eq!(rebuilt.len(), 1, "{:?}", rig.screen_at);
     let ready = rebuilt[0] + 2_500_000;
-    // Served once, at the first look after the rebuild returned, before the
-    // outro's end (s + 6 s).
     assert_eq!(rig.served.len(), 1, "{:?}", rig.served);
     let (cmd, at) = rig.served[0];
     assert_eq!(cmd, game::MenuCommand::Back);
@@ -7491,11 +6544,6 @@ fn a_screen_lost_mid_outro_serves_back_after_its_refused_rebuild() {
     assert!(at < s + 6_000_000, "before the outro's end: {at}");
 }
 
-/// The turntable's signals across the result's outro (docs/stage3.md,
-/// offset 1): the play pauses it before its save, whatever the outro
-/// does; a retry accepted during the result begins the next play state
-/// when it is served at the outro's end, not when accepted; back, the
-/// close and an input failure during the outro begin none.
 #[test]
 fn the_turntable_signals_follow_the_outro() {
     use game::MenuCommand::{Back, Retry};
@@ -7508,7 +6556,6 @@ fn the_turntable_signals_follow_the_outro() {
             .is_some_and(|&(what, t)| what == "paused" && t <= s)
     };
 
-    // A retry: began once, at the outro's end.
     let mut loaded = loaded(dir.path());
     let mut rig = outro_rig(timing(500_000, 0, None), at + 2_000_000);
     press(&mut rig, &[(at, Retry)]);
@@ -7522,7 +6569,6 @@ fn the_turntable_signals_follow_the_outro() {
         .collect();
     assert_eq!(began, [at + 500_000], "{:?}", rig.turntable);
 
-    // Back, served at the outro's end: no new play state.
     let mut loaded = self::loaded(dir.path());
     let mut rig = outro_rig(timing(500_000, 0, None), at + 5_000_000);
     press(&mut rig, &[(at, Back)]);
@@ -7530,7 +6576,6 @@ fn the_turntable_signals_follow_the_outro() {
     assert!(paused_before_result(&rig), "{:?}", rig.turntable);
     assert!(rig.turntable.iter().all(|(what, _)| *what != "began"));
 
-    // The close during a retry's outro: the run ends, no new play state.
     let mut loaded = self::loaded(dir.path());
     let mut rig = outro_rig(timing(5_000_000, 0, None), at + 300_000);
     press(&mut rig, &[(at, Retry)]);
@@ -7539,8 +6584,6 @@ fn the_turntable_signals_follow_the_outro() {
     assert_eq!(left, game::Leave::Quit);
     assert!(rig.turntable.iter().all(|(what, _)| *what != "began"));
 
-    // An input failure during a retry's outro: served at once, so the
-    // retry's play state begins, and the run then ends with the failure.
     let mut loaded = self::loaded(dir.path());
     let mut rig = outro_rig(timing(5_000_000, 0, None), i64::MAX);
     rig.input_fails_at = at + 1_000_000;
@@ -7551,7 +6594,6 @@ fn the_turntable_signals_follow_the_outro() {
     assert!(paused_before_result(&rig), "{:?}", rig.turntable);
 }
 
-/// Reads [`chart`] as [`Built`] does, counting each ingestion.
 struct CountedIngest(std::sync::Arc<std::sync::atomic::AtomicUsize>);
 
 impl game::ChartIngest for CountedIngest {
@@ -7582,9 +6624,6 @@ impl game::ChartIngest for CountedIngest {
     }
 }
 
-/// A record sink that saves locally, answers each best read by its
-/// preset's hash (known empty for any other), noting each key it is asked,
-/// and counts each play as raising its preset's best to `raise`.
 struct Raising {
     local: game::LocalRecords,
     answers: Vec<([u8; 32], game::BestLookup)>,
@@ -7622,9 +6661,6 @@ impl game::RecordSink for Raising {
     }
 }
 
-/// [`chart`] loaded through a [`CountedIngest`] under the preset named
-/// `preset`, the player's target `"next"`, with a [`Raising`] sink; the
-/// ingestions and the keys asked.
 fn loaded_raising(
     dir: &Path,
     preset: &str,
@@ -7673,13 +6709,6 @@ fn loaded_raising(
     )
 }
 
-/// C10 and C13 (stage 3, S10-10): a play reads its best once as it
-/// begins, however many times its attempt is prepared (two `Stale`
-/// readinesses here, so three preparations), and every preparation gets
-/// the same basis, the load's one profile and its MAIN tempo; the chart is
-/// ingested once. The play is counted as raising the best to 3 before the
-/// retry, whose begin reads it: two notes, a maximum of 4, `"next"` above 0
-/// rank 15 (3) and above 3 rank 21 (4).
 #[test]
 fn a_play_reads_its_best_once_however_often_it_is_prepared() {
     let dir = tempfile::tempdir().unwrap();
@@ -7706,7 +6735,6 @@ fn a_play_reads_its_best_once_however_often_it_is_prepared() {
         seeded: false,
     };
     assert_eq!(scores, [first, first, first, retry]);
-    // One read per play, under the play preset.
     let tapestry = game::BestKey {
         ln_mode: bms_model::LnMode::Ln,
         chart_sha256: rig.reports[0]
@@ -7719,8 +6747,6 @@ fn a_play_reads_its_best_once_however_often_it_is_prepared() {
         preset_sha256: replay::preset_hash(&rules::tapestry()),
     };
     assert_eq!(*asked.lock().unwrap(), [tapestry, tapestry]);
-    // The load's one profile, shared, and its MAIN tempo, in every
-    // preparation; one ingestion.
     let profile = rig.attempts[0].profile.clone().unwrap();
     assert_eq!(*profile, bms_model::ChartProfile::of(&chart(), &[]));
     for a in &rig.attempts {
@@ -7733,9 +6759,6 @@ fn a_play_reads_its_best_once_however_often_it_is_prepared() {
     assert_eq!(ingests.load(std::sync::atomic::Ordering::Relaxed), 1);
 }
 
-/// C10: a play reads its best under the result's key, the preset it is
-/// played under: one changed in its file before a retry is read for the
-/// retry, the first play's under the preset before.
 #[test]
 fn a_play_reads_its_best_under_its_refreshed_preset() {
     let dir = tempfile::tempdir().unwrap();
@@ -7781,9 +6804,6 @@ fn a_play_reads_its_best_under_its_refreshed_preset() {
     );
 }
 
-/// A record sink whose save succeeds at once and which answers each play's
-/// read of its best and progress with the next of `answers`, the last one
-/// again once they run out, counting the reads.
 struct PacedReads {
     answers: Vec<game::PlayBest>,
     reads: std::sync::Arc<std::sync::atomic::AtomicUsize>,
@@ -7807,12 +6827,6 @@ impl game::RecordSink for PacedReads {
     }
 }
 
-/// A retry after a finished play reads the best and its progress again,
-/// so a play counted since paces the next attempt (design.md "Personal
-/// Bests", skin projections): play 1 reads a best of EX 3 paced
-/// `[0, 1, 3]` (GREAT, PERFECT) and is retried at 9.5 s; play 2 reads the
-/// new best of EX 4 paced `[0, 2, 4]`, which differs at p = 1. Every
-/// preparation of a play carries its own read's series.
 #[test]
 fn a_retry_reads_the_best_and_its_pace_again() {
     use rules::Judgment::{Great, Perfect};
@@ -7869,9 +6883,6 @@ fn a_retry_reads_the_best_and_its_pace_again() {
     assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 2);
 }
 
-/// V19a's game flow (design.md "State Model", Result): until the result
-/// handed over shows, a preset step is dropped; once it shows, one is
-/// taken.
 #[test]
 fn a_step_before_the_result_shows_is_dropped() {
     use game::MenuCommand::NextPreset;
@@ -7898,8 +6909,6 @@ fn a_step_before_the_result_shows_is_dropped() {
     );
 }
 
-/// V19a's game flow: before the result shows a back is taken in the look
-/// that takes it.
 #[test]
 fn a_back_before_the_result_shows_is_taken_at_once() {
     let s = result_start();
@@ -7913,9 +6922,6 @@ fn a_back_before_the_result_shows_is_taken_at_once() {
     assert_eq!(rig.served, [(game::MenuCommand::Back, s + 500_000)]);
 }
 
-/// V19a's game flow: before the result shows, a back that arrives during a
-/// recovery is taken at the next look, not dropped with what an input
-/// time drops.
 #[test]
 fn a_back_during_a_recovery_before_the_result_shows_is_taken_next() {
     use game::MenuCommand::Back;

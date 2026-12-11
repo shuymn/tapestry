@@ -1,9 +1,3 @@
-//! The attempt's tempo provider through the session (design.md "Play
-//! Adjustments", tempo; "Practice Speed Changes"): each attempt reads the
-//! chart as loaded at its speed, the reducer applies the speed once to the
-//! references and to the event-time lookup, and a practice round weighs
-//! MAIN by its own targets from the 1× page's bar-line times.
-
 mod common;
 
 use std::fs;
@@ -19,8 +13,6 @@ use game::{
 };
 use replay::{BuildProvenance, ReceiveMethod};
 
-/// 150 BPM: a tap at measure 1 (1.6 s); 300 BPM from measure 2 (3.2 s),
-/// with taps at 3.2 s and 3.6 s.
 const CHART: &str = "#BPM 150\n#BPM01 300\n#WAV01 a.wav\n#00111:01\n#00208:01\n#00211:0101\n";
 
 const SELECT: ControlId = ControlId(1);
@@ -71,8 +63,6 @@ fn sudden() -> Covers {
     }
 }
 
-/// A Floating reducer, target green 300 and SUDDEN+ 200 ‰, prepared from
-/// START with the provider's references and speed.
 fn prepared(tempo: &game::AttemptTempo) -> Adjustment {
     let mut roles = ControlRoles::default();
     for (c, role) in [
@@ -106,12 +96,6 @@ fn prepared(tempo: &game::AttemptTempo) -> Adjustment {
     a
 }
 
-/// At 150 % the change to 300 BPM is at playback time
-/// ⌊3 200 000 · 20/30⌋ = 2 133 333 µs. After the speed change the attempt
-/// reads the newly loaded timeline: its lookup answers the original 300
-/// there (150 at 1×), its references stay original, and the reducer
-/// solves from 150 · 1.5 = 225 at preparation and from 300 · 1.5 = 450 at
-/// a later event in the 300 BPM part, never scaling twice.
 #[test]
 fn a_speed_change_brings_the_new_timeline_and_scales_once() {
     let (_dir, mut loaded) = load();
@@ -146,8 +130,6 @@ fn a_speed_change_brings_the_new_timeline_and_scales_once() {
         a.snapshot().hispeed,
         Some(solve(bpm(225), 300, &sudden()).unwrap())
     );
-    // In the 300 BPM part: a target step and back, each solving at the
-    // event's tempo.
     let mut seq = 0;
     let mut ev = |a: &mut Adjustment, at: i64, event: Event| {
         seq += 1;
@@ -185,11 +167,6 @@ fn a_speed_change_brings_the_new_timeline_and_scales_once() {
     );
 }
 
-/// A practice round from measure 1 to measure 2 at 150 %: the page gives
-/// the bar lines' 1× times, the session maps them once, and the round's
-/// provider keeps that section and weighs MAIN by its one tap at 150
-/// while the whole chart's MAIN is 300; START, MIN and MAX stay the
-/// whole chart's.
 #[test]
 fn a_practice_round_weighs_main_by_its_section() {
     let (_dir, mut loaded) = load();

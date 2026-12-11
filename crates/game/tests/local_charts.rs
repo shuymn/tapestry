@@ -1,18 +1,3 @@
-//! The local chart sweep (setup.md "Other"), on the development PC only:
-//!
-//! ```sh
-//! TAPESTRY_CHARTS_DIR=<dir> mise exec -- cargo test -p game --test local_charts -- --ignored --nocapture
-//! ```
-//!
-//! Every `.bms`, `.bme` and `.bml` chart under the directory is loaded and
-//! played headlessly as an autoplay session (design.md "Autoplay"), so its
-//! generated input is planned and budgeted as production autoplay's is,
-//! whatever its density.
-//! Each must judge every judgeable note PERFECT, live evaluation must equal
-//! batch evaluation, and the record's log must decode to the record. One
-//! line per chart is printed with its number, note count and warning
-//! count; titles and paths never are.
-
 mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -33,10 +18,6 @@ use input::{DeviceKind, ScriptedInput, SourceConfig, SourceSet};
 use replay::{BuildProvenance, DecodeLimits, ReceiveMethod};
 use rules::Judgment;
 
-/// Every file under `dir` the BMS adapter reads, in a stable order. Linked
-/// folders are followed, each folder at most once, so a link cycle ends. A
-/// folder or entry that cannot be read counts in `unreadable`, so no part
-/// of the collection is skipped silently.
 fn charts(dir: &Path, out: &mut Vec<PathBuf>, unreadable: &mut usize) {
     charts_in(dir, &mut BTreeSet::new(), out, unreadable);
 }
@@ -60,7 +41,6 @@ fn charts_in(
     };
     let mut paths = Vec::new();
     for entry in entries {
-        // `metadata` follows links, so a linked folder counts as a folder.
         match entry.and_then(|e| {
             let path = e.path();
             let is_dir = fs::metadata(&path)?.is_dir();
@@ -80,8 +60,6 @@ fn charts_in(
     }
 }
 
-/// Links `link` to the folder `target`, or `None` when this system does not
-/// let the test create links.
 fn link_dir(target: &Path, link: &Path) -> Option<()> {
     #[cfg(windows)]
     let made = std::os::windows::fs::symlink_dir(target, link);
@@ -113,7 +91,6 @@ fn linked_folders_are_followed_once() {
         println!("skipped: this system does not allow creating folder links");
         return;
     }
-    // A link back to the root would recurse without end if followed again.
     link_dir(&root, &root.join("plain").join("loop")).unwrap();
 
     let mut found = Vec::new();
@@ -129,8 +106,6 @@ fn linked_folders_are_followed_once() {
     assert_eq!(unreadable, 0);
 }
 
-/// Why a chart was not played, as a category with no detail of the chart.
-/// Only [`allowed`] ones let the sweep pass.
 fn category(e: &SessionError) -> &'static str {
     match e {
         SessionError::Ingest(IngestError::Load(l)) => match l {
@@ -156,7 +131,6 @@ fn category(e: &SessionError) -> &'static str {
         SessionError::Io { .. } => "file error",
         SessionError::Preset(_) => "preset error",
         SessionError::Transform(_) | SessionError::TransformLinks(_) => "transform bug",
-        // Admission checks links first, so only a conflict reaches it.
         SessionError::Presentation { reason, .. } => match **reason {
             PresentationError::EndpointConflict { .. } => "endpoint conflict",
             _ => "invariant failure",
@@ -170,8 +144,6 @@ fn category(e: &SessionError) -> &'static str {
     }
 }
 
-/// An invalid value's category: the refusals by policy by name, any other
-/// as "invalid value".
 fn invalid_value(what: &str, reason: &str) -> &'static str {
     match (what, reason) {
         ("#BPM" | "#BPMxx", r) if r.starts_with("negative BPM") => "negative BPM",
@@ -185,30 +157,19 @@ fn invalid_value(what: &str, reason: &str) -> &'static str {
     }
 }
 
-/// Categories of chart the stage 1 player refuses by design.
 fn allowed(category: &str) -> bool {
     matches!(
         category,
         "unsupported directive"
             | "no judgeable notes"
-            // Timing values are never replaced silently (design.md "Chart
-            // Time", "`#RANDOM`"): reverse scroll is not supported yet, a
-            // measure of no length (as written or cut off to it) has no timing,
-            // and a malformed operand would decide which notes exist.
             | "negative BPM"
             | "zero-length measure"
             | "malformed #RANDOM or #IF operand"
-            // The limits of design.md "Loading Limits": longer than 60 minutes,
-            // a file over 16 MiB, a measure past 999, an exact time past its
-            // size cap.
             | "loading limit"
-            // Two notes sounding at one µs at different positions: no
-            // playhead presents both (design.md "Chart Model", "Timeline").
             | "endpoint conflict"
     )
 }
 
-/// Why the logic refused a play, as a category.
 fn logic_category(e: &LogicError) -> &'static str {
     match e {
         LogicError::Eval(EvalError::NoJudgeableNotes) => "no judgeable notes",
@@ -218,8 +179,6 @@ fn logic_category(e: &LogicError) -> &'static str {
     }
 }
 
-/// Plays one chart; returns its note and warning counts, or why it was not
-/// played.
 fn sweep_one(path: &Path) -> Result<(usize, usize), &'static str> {
     let dir = tempfile::Builder::new()
         .prefix("sweep")
@@ -227,7 +186,6 @@ fn sweep_one(path: &Path) -> Result<(usize, usize), &'static str> {
         .unwrap();
     let root = DataRoot::new(dir.path().to_owned());
     let settings = Settings::load(&root).unwrap();
-    // An autoplay session saves nothing; its record stays in memory.
     let parts = Parts::unsaved(&settings.player);
     let config = SessionConfig {
         lead_in: TimeUs(1_000_000),
@@ -245,7 +203,6 @@ fn sweep_one(path: &Path) -> Result<(usize, usize), &'static str> {
     let chart = loaded.chart().clone();
     let notes = judgeable(&chart);
     let warnings = loaded.warnings().len();
-    // Silence for every sound: the sweep checks judgment, not the mix.
     let bank = SoundBank::from_sounds(
         RATE,
         chart
@@ -258,7 +215,6 @@ fn sweep_one(path: &Path) -> Result<(usize, usize), &'static str> {
         AutoplayError::Plan(e) => logic_category(&e),
         AutoplayError::Time(_) => "autoplay time out of range",
     })?;
-    // The queue sized as production autoplay sizes it.
     let sources = SourceSet::new(SourceConfig {
         queue_capacity: made.queue_capacity(),
         ..common::sources()
@@ -341,11 +297,6 @@ fn local_charts_sweep() {
     assert!(played > 0, "no chart could be played");
 }
 
-/// A burst denser than the test sources' queue between two polls: at 240
-/// thousand BPM a measure lasts 1 ms, and 72 notes on each of 8 lanes make
-/// 1,144 edges in it, of 1,152 in all (each lane's last release comes 80 ms
-/// later). Played as the sweep plays a chart, every note is PERFECT, so no
-/// generated event was dropped.
 #[test]
 fn a_burst_past_a_fixed_queue_is_played_whole() {
     let dir = tempfile::Builder::new()

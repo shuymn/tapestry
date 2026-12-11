@@ -1,11 +1,3 @@
-//! A burst of plays started while the audio thread is held: the second
-//! start must wait for the first switch to be taken, so when the audio
-//! thread runs again every retired command queue comes back to the game
-//! thread to be dropped there, none is leaked, and the audio thread
-//! neither allocates nor frees. Only the audio thread is counted (see
-//! `counting`), from its positive control on; this file holds a single
-//! test. Profiles: design.md "Scope of No Allocation".
-
 mod common;
 mod counting;
 
@@ -23,11 +15,6 @@ static GLOBAL: counting::Counting = counting::Counting;
 
 const PLAYS: usize = 10;
 
-/// Sends `PLAYS` starts from a game thread while the audio thread is held
-/// until the second start is pending, then lets it run. With `keep`, the test keeps each play's
-/// sink and returns how many saw their queue dropped; without, the sinks
-/// go at once, as a finished play's logic step drops them, so the queue's
-/// last owner frees it, and a free on the audio thread is counted.
 fn burst(keep: bool) -> usize {
     let chart = ChartBuilder::new(150_000)
         .sound("s.wav")
@@ -42,12 +29,9 @@ fn burst(keep: bool) -> usize {
     );
     let held = AtomicBool::new(true);
     let stop = AtomicBool::new(false);
-    // Starts the game thread attempted, and starts that returned.
     let attempted = AtomicUsize::new(0);
     let returned = AtomicUsize::new(0);
     let (sinks, pending) = thread::scope(|s| {
-        // However the scope's body ends, the audio thread is let go, so
-        // the scope never waits on it forever.
         let _release = Release {
             held: &held,
             stop: &stop,
@@ -80,9 +64,6 @@ fn burst(keep: bool) -> usize {
             control.ready()?;
             Ok((sinks, control))
         });
-        // The game thread has attempted its second start; while the audio
-        // thread is held, that start cannot have returned. A start that
-        // does not wait returns within this bound.
         while attempted.load(Ordering::Acquire) < 2 {
             thread::yield_now();
         }
@@ -106,7 +87,6 @@ fn burst(keep: bool) -> usize {
     sinks.iter().filter(|s| s.is_abandoned()).count()
 }
 
-/// Lets the audio thread go when dropped.
 struct Release<'a> {
     held: &'a AtomicBool,
     stop: &'a AtomicBool,
@@ -121,12 +101,8 @@ impl Drop for Release<'_> {
 
 #[test]
 fn a_burst_of_plays_returns_every_queue_without_audio_side_frees() {
-    // Every queue came back (the last one with the worker, dropped after
-    // it): none was leaked.
     assert_eq!(burst(true), PLAYS);
     assert_eq!(counting::calls(), 0);
-    // Queues whose last owner is the retired end are freed on the game
-    // thread, never the audio thread.
     assert_eq!(burst(false), 0);
     assert_eq!(counting::calls(), 0);
 }

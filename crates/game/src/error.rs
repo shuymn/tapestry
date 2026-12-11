@@ -1,14 +1,7 @@
-//! What the errors of this crate share: an I/O failure that keeps the
-//! system's message, and the chain formatting the reports print.
-
 use std::error::Error;
 use std::fmt;
 use std::io;
 
-/// An error and its causes on one line: the error's message, then `": "`
-/// and each [`source`](Error::source) in turn, the same text as anyhow's
-/// `{:#}`. Formatting it does not allocate, so in-play and between-play
-/// reports use it.
 #[derive(Clone, Copy, Debug)]
 pub struct Chain<'a>(pub &'a (dyn Error + 'static));
 
@@ -25,19 +18,14 @@ impl fmt::Display for Chain<'_> {
     }
 }
 
-/// An I/O failure: its kind, and the message the system gave, which the
-/// player sees. Unlike [`io::Error`] it is `Clone` and `Eq`, so the errors
-/// holding it keep theirs.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("{message}")]
 pub struct IoFailure {
-    /// The kind of failure.
     pub kind: io::ErrorKind,
     message: String,
 }
 
 impl IoFailure {
-    /// The message the system gave.
     #[must_use]
     pub fn message(&self) -> &str {
         &self.message
