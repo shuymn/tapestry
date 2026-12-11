@@ -2015,20 +2015,48 @@ mod link_tests {
 #[cfg(test)]
 mod wake_tests {
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::time::{Duration, Instant};
 
-    use input::{ClockedThread, QpcClock, SourceSet, Waker};
+    use input::{ClockedThread, Phase, QpcClock, SourceSet, Waker};
 
     use super::autoplay_tests::{LEAD_IN, hooked_with, recorded, set};
     use super::{Hook, InputLink, Request};
 
-    fn spawn(mut hook: Hook, sources: SourceSet, waker: &Waker) -> (ClockedThread, Arc<AtomicU64>) {
-        let wakes = Arc::new(AtomicU64::new(0));
+    #[derive(Default)]
+    struct Wakes {
+        count: AtomicU64,
+        first_idle: AtomicU64,
+        first_open: AtomicU64,
+        opened_from_idle: AtomicBool,
+    }
+
+    fn spawn(mut hook: Hook, sources: SourceSet, waker: &Waker) -> (ClockedThread, Arc<Wakes>) {
+        let wakes = Arc::new(Wakes::default());
         let counted = Arc::clone(&wakes);
+        let mut previous = None;
         let thread = ClockedThread::spawn(QpcClock::start(), sources, waker, move |s, now| {
-            counted.fetch_add(1, Ordering::AcqRel);
-            hook.wake(s, now)
+            let n = counted.count.fetch_add(1, Ordering::AcqRel) + 1;
+            let phase = hook.wake(s, now);
+            match phase {
+                Phase::Idle => {
+                    let _ = counted.first_idle.compare_exchange(
+                        0,
+                        n,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    );
+                }
+                Phase::Open if counted.first_open.load(Ordering::Acquire) == 0 => {
+                    counted
+                        .opened_from_idle
+                        .store(previous == Some(Phase::Idle), Ordering::Release);
+                    counted.first_open.store(n, Ordering::Release);
+                }
+                _ => {}
+            }
+            previous = Some(phase);
+            phase
         })
         .unwrap();
         (thread, wakes)
@@ -2070,19 +2098,20 @@ mod wake_tests {
         let waker = Waker::new().unwrap();
         let (_controls, hook, mut link) = hooked_with(&sources, waker.clone());
         let (thread, wakes) = spawn(hook, sources, &waker);
-        link.idle();
-        settles(&wakes);
-        let begun = Instant::now();
+        link.requests.send(Request::Idle).unwrap();
+        assert!(until(|| wakes.first_idle.load(Ordering::Acquire) != 0));
+        let idle = wakes.first_idle.load(Ordering::Acquire);
         open(&mut link);
+        assert!(until(|| wakes.first_open.load(Ordering::Acquire) != 0));
+        assert!(wakes.first_open.load(Ordering::Acquire) > idle);
         assert!(
-            begun.elapsed() < Duration::from_millis(500),
-            "{:?}",
-            begun.elapsed()
+            wakes.opened_from_idle.load(Ordering::Acquire),
+            "an idle thread, which arms no timer, served the open"
         );
-        let from = wakes.load(Ordering::Acquire);
-        assert!(until(|| wakes.load(Ordering::Acquire) >= from + 10));
+        let from = wakes.count.load(Ordering::Acquire);
+        assert!(until(|| wakes.count.load(Ordering::Acquire) >= from + 10));
         let report = thread.stop().unwrap();
-        assert!(report.causes.event >= 2, "{:?}", report.causes);
+        assert!(report.causes.event >= 1, "{:?}", report.causes);
     }
 
     #[test]
@@ -2107,11 +2136,11 @@ mod wake_tests {
         controls.set_waker(waker.clone());
         let (thread, wakes) = spawn(hook, sources, &waker);
         link.idle();
-        settles(&wakes);
-        let from = wakes.load(Ordering::Acquire);
+        settles(&wakes.count);
+        let from = wakes.count.load(Ordering::Acquire);
         controls.focus(false);
         assert!(until(|| link.tripped()));
-        assert_eq!(wakes.load(Ordering::Acquire), from + 1);
+        assert_eq!(wakes.count.load(Ordering::Acquire), from + 1);
         let report = thread.stop().unwrap();
         assert!(report.causes.heartbeat <= 2, "{:?}", report.causes);
     }

@@ -22,11 +22,13 @@ use image::RgbaImage;
 use miniz_oxide::inflate::stream::{InflateState, inflate};
 use miniz_oxide::{DataFormat, MZError, MZFlush, MZStatus};
 
-use super::decode::{self, DecodeError, Mode, Probe};
+use super::decode::{self, DecodeError, Halt, Mode, Probe, Site};
 use super::{HEADER_BYTES, MAX_IMAGE_TEXELS, MAX_SIDE, Unbanded};
 
 /// The header's bytes: width, height and format code.
 const HEADER_LEN: usize = 12;
+
+const INFLATE_STEP: usize = 1 << 20;
 
 /// The most decoded bytes one image holds at once: the native pixels and
 /// their RGBA8 copy at [`MAX_IMAGE_TEXELS`], 4 bytes a texel each at most.
@@ -174,15 +176,26 @@ impl<'a> Inflater<'a> {
         }
     }
 
+    /// The next input of at most [`INFLATE_STEP`] bytes, up to `end`.
+    fn next_input(&self, end: usize) -> &'a [u8] {
+        let stop = end.min(self.used.saturating_add(INFLATE_STEP));
+        self.input.get(self.used..stop).unwrap_or_default()
+    }
+
     /// Inflates into `out` until it is full, the stream ends or the input
-    /// runs out.
-    fn fill(&mut self, out: &mut [u8]) -> Result<Fill, CimError> {
+    /// runs out, calling `ask` before each inflate call.
+    fn fill<E: From<CimError>>(
+        &mut self,
+        out: &mut [u8],
+        ask: &mut dyn FnMut() -> Result<(), E>,
+    ) -> Result<Fill, E> {
         let mut written = 0;
         while written < out.len() {
             if self.ended {
                 return Ok(Fill::Ended);
             }
-            let input = self.input.get(self.used..self.end).unwrap_or_default();
+            ask()?;
+            let input = self.next_input(self.end);
             let output = out.get_mut(written..).unwrap_or_default();
             let r = inflate(&mut self.state, input, output, MZFlush::None);
             self.used = self.used.saturating_add(r.bytes_consumed);
@@ -194,7 +207,7 @@ impl<'a> Inflater<'a> {
                 }
                 Ok(_) => {}
                 Err(MZError::Buf) => return Ok(Fill::Starved),
-                Err(_) => return Err(CimError::Zlib),
+                Err(_) => return Err(CimError::Zlib.into()),
             }
         }
         Ok(Fill::Full)
@@ -213,7 +226,7 @@ impl<'a> Inflater<'a> {
         let more = more || self.input.len() > prefix;
         self.end = prefix;
         let mut raw = [0_u8; HEADER_LEN];
-        let filled = self.fill(&mut raw).map_err(DecodeError::Cim)?;
+        let filled = self.fill(&mut raw, &mut || Ok::<(), DecodeError>(()))?;
         self.end = self.input.len();
         match filled {
             Fill::Full => {}
@@ -231,28 +244,42 @@ impl<'a> Inflater<'a> {
     }
 
     /// Checks that the stream ends where its content did and that nothing
-    /// follows it: one more byte inflated is an overrun.
-    fn finish(&mut self) -> Result<(), CimError> {
+    /// follows it: one more byte inflated is an overrun. `ask` is called
+    /// before each inflate call.
+    fn finish(&mut self, ask: &mut dyn FnMut() -> Result<(), Halt>) -> Result<(), Halt> {
         let mut probe = [0_u8; 1];
         while !self.ended {
-            let input = self.input.get(self.used..).unwrap_or_default();
+            ask()?;
+            let input = self.next_input(self.input.len());
             let r = inflate(&mut self.state, input, &mut probe, MZFlush::None);
             self.used = self.used.saturating_add(r.bytes_consumed);
             if r.bytes_written > 0 {
-                return Err(CimError::Overrun);
+                return Err(CimError::Overrun.into());
             }
             match r.status {
                 Ok(MZStatus::StreamEnd) => self.ended = true,
-                Ok(_) if r.bytes_consumed == 0 => return Err(CimError::Short),
+                Ok(_) if r.bytes_consumed == 0 => return Err(CimError::Short.into()),
                 Ok(_) => {}
-                Err(MZError::Buf) => return Err(CimError::Short),
-                Err(_) => return Err(CimError::Zlib),
+                Err(MZError::Buf) => return Err(CimError::Short.into()),
+                Err(_) => return Err(CimError::Zlib.into()),
             }
         }
         if self.used < self.input.len() {
-            return Err(CimError::Trailing);
+            return Err(CimError::Trailing.into());
         }
         Ok(())
+    }
+}
+
+impl From<CimError> for DecodeError {
+    fn from(e: CimError) -> Self {
+        Self::Cim(e)
+    }
+}
+
+impl From<CimError> for Halt {
+    fn from(e: CimError) -> Self {
+        Self::Failed(e.into())
     }
 }
 
@@ -286,20 +313,33 @@ pub(crate) fn header(file: &mut File, len: u64) -> Result<Probe, DecodeError> {
 /// inflated into a buffer of exactly their length and the stream checked
 /// to end there with nothing after it, the encoded bytes freed, then the
 /// pixels converted and their buffer freed. The pixel buffer and its RGBA8
-/// copy are charged to [`DECODED_BYTES`] before each is allocated.
+/// copy are charged to [`DECODED_BYTES`] before each is allocated. Pixels
+/// are zeroed up to one [`INFLATE_STEP`] ahead of those inflated; `cancel`
+/// is asked before each inflate call, of at most that much input and
+/// output, and before the conversion.
 ///
 /// # Errors
 ///
-/// [`DecodeError::Changed`] for other dimensions and
-/// [`DecodeError::HeaderChanged`] for another format, before any pixel
-/// memory; [`DecodeError::Refused`] for a charge past the bound or a
-/// buffer the allocator refused; [`DecodeError::Cim`] for the stream.
-pub(crate) fn decode(bytes: Vec<u8>, expect: CimHeader) -> Result<RgbaImage, DecodeError> {
-    decode_within(bytes, expect, DECODED_BYTES)
+/// [`Halt::Cancelled`] once `cancel` answers yes. [`DecodeError::Changed`]
+/// for other dimensions and [`DecodeError::HeaderChanged`] for another
+/// format, before any pixel memory; [`DecodeError::Refused`] for a charge
+/// past the bound or a buffer the allocator refused; [`DecodeError::Cim`]
+/// for the stream.
+pub(crate) fn decode(
+    bytes: Vec<u8>,
+    expect: CimHeader,
+    cancel: &dyn Fn() -> bool,
+) -> Result<RgbaImage, Halt> {
+    decode_within(bytes, expect, DECODED_BYTES, cancel)
 }
 
 /// [`decode`] with the decoded bytes bounded at `limit`.
-fn decode_within(bytes: Vec<u8>, expect: CimHeader, limit: u64) -> Result<RgbaImage, DecodeError> {
+fn decode_within(
+    bytes: Vec<u8>,
+    expect: CimHeader,
+    limit: u64,
+    cancel: &dyn Fn() -> bool,
+) -> Result<RgbaImage, Halt> {
     let mut left = limit;
     let mut charge = |n: u64| {
         left = left.checked_sub(n).ok_or(DecodeError::Refused)?;
@@ -311,28 +351,43 @@ fn decode_within(bytes: Vec<u8>, expect: CimHeader, limit: u64) -> Result<RgbaIm
         let mut inflater = Inflater::new(&bytes);
         let now = inflater.header(false)?;
         if now.dims != expect.dims {
-            return Err(DecodeError::Changed);
+            return Err(DecodeError::Changed.into());
         }
         if now.format != expect.format {
-            return Err(DecodeError::HeaderChanged);
+            return Err(DecodeError::HeaderChanged.into());
         }
         if w > MAX_SIDE || h > MAX_SIDE || texels > MAX_IMAGE_TEXELS {
-            return Err(DecodeError::Refused);
+            return Err(DecodeError::Refused.into());
         }
         let step = u64::try_from(expect.format.bytes()).unwrap_or(u64::MAX);
         let native = texels * step;
         charge(native)?;
-        let mut pixels = decode::zeroed(native)?;
-        match inflater.fill(&mut pixels).map_err(DecodeError::Cim)? {
-            Fill::Full => {}
-            Fill::Ended | Fill::Starved => return Err(DecodeError::Cim(CimError::Short)),
+        let total = usize::try_from(native).map_err(|_| DecodeError::Refused)?;
+        let mut pixels = Vec::new();
+        pixels
+            .try_reserve_exact(total)
+            .map_err(|_| DecodeError::Refused)?;
+        let mut ask = || decode::checkpoint(cancel, Site::Band).map_err(|_| Halt::Cancelled);
+        while pixels.len() < total {
+            let from = pixels.len();
+            pixels.resize(total.min(from.saturating_add(INFLATE_STEP)), 0);
+            let step = pixels.get_mut(from..).unwrap_or_default();
+            match inflater.fill(step, &mut ask)? {
+                Fill::Full => {}
+                Fill::Ended | Fill::Starved => return Err(CimError::Short.into()),
+            }
         }
-        inflater.finish().map_err(DecodeError::Cim)?;
+        inflater.finish(&mut ask)?;
+        if expect.format != CimFormat::Rgba8888 {
+            ask()?;
+        }
+        #[cfg(any(test, feature = "dev-tools"))]
+        crate::dev::whole_decode();
         pixels
     };
     drop(bytes);
     if expect.format == CimFormat::Rgba8888 {
-        return RgbaImage::from_raw(w, h, pixels).ok_or(DecodeError::Refused);
+        return RgbaImage::from_raw(w, h, pixels).ok_or(DecodeError::Refused.into());
     }
     charge(texels * 4)?;
     let mut out = decode::zeroed(texels * 4)?;
@@ -343,7 +398,7 @@ fn decode_within(bytes: Vec<u8>, expect: CimHeader, limit: u64) -> Result<RgbaIm
         *dst = expect.format.rgba(src);
     }
     drop(pixels);
-    RgbaImage::from_raw(w, h, out).ok_or(DecodeError::Refused)
+    RgbaImage::from_raw(w, h, out).ok_or(DecodeError::Refused.into())
 }
 
 #[cfg(test)]

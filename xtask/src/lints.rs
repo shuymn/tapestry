@@ -15,7 +15,12 @@
 //!   every in-play site in [`IN_PLAY`] carries the attribute denying
 //!   `unwrap`, `expect` and indexing, no attribute in its file lowers
 //!   them to `allow` or `warn`, and its file names neither `anyhow` nor
-//!   the `log` facade (both scans partial, see [`names_log`]); the test
+//!   the `log` facade (both scans partial, see [`names_log`]); every file
+//!   carrying [`MODULE_ATTR`] and every function carrying [`FN_ATTR`] is
+//!   in [`IN_PLAY`] or, with its reason, in [`NOT_IN_PLAY`] (a function
+//!   by an entry that names it, not a whole-file one), and the
+//!   function attribute stands only where an entry can name it (a function
+//!   or a method outside test modules); the test
 //!   allowances of the two `clippy.toml` files match;
 //!   `crates/eval/clippy.toml` lists every path in [`REQUIRED_DISALLOWED`];
 //!   and the fixture files are exactly
@@ -262,11 +267,39 @@ pub const IN_PLAY: &[Site] = &[
             "closing_deadline",
             "open_gated",
             "cancel_reason",
+            "wait_cutoff",
+            "ready_to_open",
+            "ready_to_commit",
+            "prepare_attempt",
+            "FadeEnd::of",
+            "finish_point",
+            "Rig::result_sound_due",
+            "Rig::result_view_shown",
         ],
     ),
-    // The loading opener's deferral, as `open_gated`'s.
-    Site::Fns("crates/game/src/opening.rs", &["open_loading"]),
-    Site::Fns("crates/game/src/decision.rs", &["Verdict::leaves"]),
+    // The loading opener's READY and deferral, as `ready_standard`'s and
+    // `open_gated`'s.
+    Site::Fns(
+        "crates/game/src/opening.rs",
+        &[
+            "open_loading",
+            "ready_loading",
+            "before_commit",
+            "commit",
+            "wait_loading",
+            "wait_slice",
+            "next_wake",
+        ],
+    ),
+    Site::Fns(
+        "crates/game/src/decision.rs",
+        &[
+            "Verdict::leaves",
+            "Decision::commit_step",
+            "Decision::refuse_step",
+            "Decision::take_refusal",
+        ],
+    ),
     Site::Fns(
         "crates/game/src/session.rs",
         &[
@@ -277,6 +310,8 @@ pub const IN_PLAY: &[Site] = &[
             "Command::cause",
             "arrival",
             "replay_kind",
+            "SessionRig::ready_began",
+            "SessionRig::closing_began",
         ],
     ),
     Site::Fns(
@@ -340,6 +375,16 @@ pub const IN_PLAY: &[Site] = &[
             "PlayerRig::closing_began",
             "until_due",
             "until_fired",
+            "PlayerRig::take_received",
+            "PlayerRig::result_view_shown",
+            "PlayerRig::result_sound_due",
+            "PlayerRig::cutoff",
+            "PlayerRig::cutoff_park",
+            "PlayerRig::poll_preparation",
+            "PlayerRig::ready_attempt",
+            "PlayerRig::start_tuning",
+            "PlayerRig::fade_phase",
+            "PlayerRig::fade_skipped",
         ],
     ),
     Site::Fns(
@@ -362,8 +407,13 @@ pub const IN_PLAY: &[Site] = &[
             "Controls::pad_command",
             "Controls::enter_pad",
             "Controls::settings_key",
+            "Controls::enter_pad_at",
+            "Controls::decision_taken_over",
+            "Controls::take_received",
+            "Controls::take_quit_since",
         ],
     ),
+    Site::Fns("crates/player/src/end_screen.rs", &["SpeedLine::of"]),
     Site::File("crates/player/src/tuning.rs"),
     Site::File("crates/player/src/failures.rs"),
     Site::File("crates/player/src/start_gate.rs"),
@@ -382,7 +432,12 @@ pub const IN_PLAY: &[Site] = &[
     Site::File("crates/game/src/audio_loop.rs"),
     Site::Fns(
         "crates/game/src/restore.rs",
-        &["Restore::apply", "Restored::code", "refusal"],
+        &[
+            "Restore::apply",
+            "Restored::code",
+            "refusal",
+            "Restored::from_code",
+        ],
     ),
     Site::File("crates/player/src/recording.rs"),
     Site::File("crates/audio/src/clock.rs"),
@@ -563,8 +618,11 @@ pub const IN_PLAY: &[Site] = &[
         "crates/bms-model/src/bga.rs",
         &["ChartBga::base", "ChartBga::layer", "ChartBga::poor"],
     ),
-    // Each play frame's live BGA key.
-    Site::Fns("crates/render/src/bga.rs", &["BgaArray::key"]),
+    // Each play frame's live BGA key and the BGA's boundary writes.
+    Site::Fns(
+        "crates/render/src/bga.rs",
+        &["BgaArray::key", "BgaArray::write_some"],
+    ),
     // The skin movie hook's write path: a due frame taken into its
     // movie's mapped upload buffer, and each frame's copies into the
     // planes; each movie quad's chroma flags (`Instance::of`).
@@ -574,8 +632,16 @@ pub const IN_PLAY: &[Site] = &[
     ),
     Site::Fns(
         "crates/render/src/upload.rs",
-        // The slice clock's fallback, read at every frame boundary.
-        &["write_buffer_with_unpaced", "MonoClock::now", "micros"],
+        // The boundary's writes and the slice clock's fallback.
+        &[
+            "write_buffer_with_unpaced",
+            "MonoClock::now",
+            "micros",
+            "write",
+            "write_unpaced",
+            "write_buffer_unpaced",
+            "put",
+        ],
     ),
     // A window frame's present stamps (dev-tools), read around each
     // present call.
@@ -599,14 +665,72 @@ pub const IN_PLAY: &[Site] = &[
             "Gpu::saw",
             "Gpu::latest_index",
             "Gpu::poll_watch",
+            "Gpu::count_write",
+            "Gpu::writes",
         ],
     ),
-    // A result frame's live chart key reads its array's number, and a
-    // use stamps its array's last submission.
+    // A result frame's live chart key reads its array's number, a use
+    // stamps its array's last submission, and the boundary writes pages.
     Site::Fns(
         "crates/render/src/skin_atlas.rs",
-        &["AtlasTexture::serial", "AtlasTexture::mark"],
+        &[
+            "AtlasTexture::serial",
+            "AtlasTexture::mark",
+            "AtlasWrites::settle",
+            "AtlasWrites::next_staged",
+            "AtlasWrites::write_one",
+        ],
     ),
+    Site::Fns(
+        "crates/skin-model/src/atlas/mod.rs",
+        &["PackedPages::side", "PackedPages::pages", "Page::level"],
+    ),
+    Site::Fns(
+        "crates/render/src/text_upload.rs",
+        &[
+            "TextUpload::write_step",
+            "TextUpload::advance",
+            "TextUpload::bytes",
+            "TextUpload::written",
+            "TextUpload::abort",
+            "TextScratch::bytes",
+            "TextScratch::mask_bound",
+            "rasterize",
+            "expand",
+            "band_rows",
+            "padded",
+            "padded_side",
+            "a8_bytes",
+        ],
+    ),
+    Site::Fns(
+        "crates/render/src/text_cache.rs",
+        &[
+            "Placement::bytes",
+            "TextCache::bytes",
+            "TextCache::side",
+            "TextCache::abandon",
+            "TextCache::rollback",
+            "TextCache::release",
+            "Holder::bytes",
+            "Holder::release_named",
+        ],
+    ),
+    Site::Fns(
+        "crates/render/src/outline.rs",
+        &[
+            "OutlineText::raster_line",
+            "OutlineText::lock",
+            "system_mut",
+            "place_points",
+            "composite",
+        ],
+    ),
+    Site::Fns(
+        "crates/skin-model/src/atlas/mip.rs",
+        &["downsample_rgba", "mean"],
+    ),
+    Site::Fns("crates/player/src/attempt_context.rs", &["bpm_range"]),
     Site::File("crates/player/src/measure.rs"),
     Site::File("crates/player/src/render_side.rs"),
     // The render thread's report lines: a frame's refusal or failure
@@ -689,6 +813,12 @@ pub const IN_PLAY: &[Site] = &[
             "MenuScreen::grant_ready",
             "MenuScreen::bga_in_use",
             "strip_sprites",
+            "MenuScreen::creating",
+            "MenuScreen::take_residency_line",
+            "MenuScreen::install_result_text",
+            "MenuScreen::use_result_strip",
+            "MenuScreen::build_result",
+            "result_strip_sprites",
         ],
     ),
     // A skinned decision frame: its timers from the choice and its build
@@ -722,6 +852,91 @@ pub const IN_PLAY: &[Site] = &[
     // A failed frame's report.
     Site::Fns("crates/game/src/error.rs", &["Chain::fmt"]),
 ];
+
+pub const NOT_IN_PLAY: &[(Site, &str)] = &[
+    (
+        Site::Fns(
+            "crates/bms-model/src/scroll.rs",
+            &[
+                "ScrollSegment::value",
+                "ScrollMap::initial_rate",
+                "ScrollMap::position_at",
+            ],
+        ),
+        "the chart's scroll positions, computed when a chart is built and its playhead \
+         prepared; a frame reads the playhead's own",
+    ),
+    (
+        Site::Fns(
+            "crates/render/src/video.rs",
+            &["Video::reserve", "Video::release"],
+        ),
+        "a movie's admission and release, which make and free its planes outside any \
+         frame's hook",
+    ),
+    (
+        Site::File("crates/player/src/attempt_context.rs"),
+        "the attempt's skin data, made for the call that prepares the play screen, and the \
+         result's and loading text's facts (`bpm_whole_change`, `lane_option_of`), read when \
+         those are prepared",
+    ),
+    (
+        Site::File("crates/player/src/loading_state.rs"),
+        "the loading lifetime's state, updated before recording opens",
+    ),
+    (
+        Site::File("crates/render/src/outline.rs"),
+        "outline fonts' loading and line layout, done when text is prepared",
+    ),
+    (
+        Site::File("crates/render/src/text_cache.rs"),
+        "text placement and publication (`place`, `publish`, `Holder::extend`), which \
+         allocate when text is prepared or its upload is published",
+    ),
+    (
+        Site::File("crates/render/src/text_upload.rs"),
+        "text preparation (`prepare`, `TextUpload::begin`), its publication \
+         (`TextUpload::finish`) and the decision labels' lines (`line_levels`), which allocate \
+         when text is prepared or published",
+    ),
+    (
+        Site::File("crates/skin-model/src/atlas/mod.rs"),
+        "the atlas build at a skin's load",
+    ),
+    (
+        Site::File("crates/skin-model/src/atlas/mip.rs"),
+        "cell writes and premultiplication, made when an atlas, a BGA or a chart image is \
+         packed",
+    ),
+    (
+        Site::File("crates/skin-model/src/atlas/pack.rs"),
+        "the atlas's page packing at a skin's load",
+    ),
+    (Site::File("crates/skin-model/src/image/mod.rs"), SKIN_FILES),
+    (
+        Site::File("crates/skin-model/src/image/builder.rs"),
+        SKIN_FILES,
+    ),
+    (Site::File("crates/skin-model/src/image/cim.rs"), SKIN_FILES),
+    (
+        Site::File("crates/skin-model/src/image/decode.rs"),
+        SKIN_FILES,
+    ),
+    (Site::File("crates/skin-model/src/image/fnt.rs"), SKIN_FILES),
+    (
+        Site::File("crates/skin-model/src/image/font.rs"),
+        SKIN_FILES,
+    ),
+    (
+        Site::File("crates/skin-model/src/image/path.rs"),
+        SKIN_FILES,
+    ),
+    (
+        Site::File("crates/skin-model/src/image/source.rs"),
+        SKIN_FILES,
+    ),
+];
+const SKIN_FILES: &str = "a skin's image and font files, read and decoded at its load";
 
 /// The workspace `clippy.toml` and `eval`'s, which must agree on
 /// [`TEST_ALLOWANCES`]: clippy reads only the nearest file.
@@ -1039,6 +1254,8 @@ pub fn check_sites(root: &Path, members: &[PathBuf]) -> anyhow::Result<Vec<Strin
     for site in IN_PLAY {
         out.extend(check_site(root, *site)?);
     }
+    let files = source_files(root, members)?;
+    out.extend(check_registered(root, &files, IN_PLAY, NOT_IN_PLAY)?);
     out.extend(check_clippy_toml(root)?);
     out.extend(check_fixture_files(root)?);
     Ok(out)
@@ -1085,6 +1302,168 @@ fn check_site(root: &Path, site: Site) -> anyhow::Result<Vec<String>> {
                     if !whole && !attrs.contains(&fn_attr) {
                         out.push(format!(
                             "{file}: in-play function `{name}` lacks `{FN_ATTR}`"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn source_files(root: &Path, members: &[PathBuf]) -> anyhow::Result<Vec<String>> {
+    let mut files = BTreeSet::new();
+    for manifest in members {
+        let Some(dir) = manifest.parent() else {
+            continue;
+        };
+        let mut stack = vec![dir.to_owned()];
+        while let Some(dir) = stack.pop() {
+            for entry in fs::read_dir(&dir).with_context(|| format!("reading {}", dir.display()))? {
+                let path = entry
+                    .with_context(|| format!("reading {}", dir.display()))?
+                    .path();
+                if path.is_dir() {
+                    if path.file_name().is_some_and(|n| n != "target")
+                        && !path.join("Cargo.toml").exists()
+                    {
+                        stack.push(path);
+                    }
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    files.insert(relative(root, &path));
+                }
+            }
+        }
+    }
+    Ok(files.into_iter().collect())
+}
+
+fn fn_attr_count(tokens: TokenStream, fn_attr: &str) -> usize {
+    let mut n = 0;
+    for_each_tree(tokens, &mut |tree, rest| {
+        if let TokenTree::Punct(p) = tree
+            && p.as_char() == '#'
+            && let Some(("", g)) = attribute_after(rest)
+            && attribute_text("", g) == fn_attr
+        {
+            n += 1;
+        }
+    });
+    n
+}
+
+fn fn_attr_in_tests(items: &[syn::Item], fn_attr: &str) -> usize {
+    struct Count<'a>(&'a str, usize);
+    impl<'ast> syn::visit::Visit<'ast> for Count<'_> {
+        fn visit_attribute(&mut self, attr: &'ast syn::Attribute) {
+            if attr_text(attr) == self.0 {
+                self.1 += 1;
+            }
+        }
+    }
+    let mut count = Count(fn_attr, 0);
+    for item in items {
+        if let syn::Item::Mod(m) = item {
+            if is_test_module(&m.attrs) {
+                syn::visit::Visit::visit_item_mod(&mut count, m);
+            } else if let Some((_, items)) = &m.content {
+                count.1 += fn_attr_in_tests(items, fn_attr);
+            }
+        }
+    }
+    count.1
+}
+
+fn names_site(table: &[Site], file: &str, name: Option<&str>) -> bool {
+    table.iter().any(|site| match (*site, name) {
+        (Site::File(f), _) | (Site::Fns(f, _), None) => f == file,
+        (Site::Fns(f, names), Some(name)) => f == file && names.contains(&name),
+    })
+}
+
+fn check_registered(
+    root: &Path,
+    files: &[String],
+    in_play: &[Site],
+    excluded: &[(Site, &str)],
+) -> anyhow::Result<Vec<String>> {
+    let excluded_sites: Vec<Site> = excluded.iter().map(|&(site, _)| site).collect();
+    let fn_attr = normalize(FN_ATTR);
+    let mut out = Vec::new();
+    let mut carried: BTreeSet<(&str, Option<String>)> = BTreeSet::new();
+    for file in files {
+        let (source, tokens) = parse_and_lex(root, file)?;
+        let unnamed = fn_attr_count(tokens, &fn_attr)
+            .saturating_sub(fn_attr_in_tests(&source.items, &fn_attr))
+            .saturating_sub(
+                fn_attributes(&source)
+                    .iter()
+                    .filter(|(_, attrs)| attrs.contains(&fn_attr))
+                    .count(),
+            );
+        if unnamed > 0 {
+            out.push(format!(
+                "{file}: carries `{FN_ATTR}` {unnamed} time(s) where no IN_PLAY entry can name \
+                 it; put it on a function or a method"
+            ));
+        }
+        if has_module_attr(&source) {
+            carried.insert((file, None));
+            let excluded_file = excluded_sites
+                .iter()
+                .any(|site| matches!(site, Site::File(f) if f == file));
+            if !names_site(in_play, file, None) && !excluded_file {
+                out.push(format!(
+                    "{file}: carries `{MODULE_ATTR}` but is in neither IN_PLAY nor NOT_IN_PLAY \
+                     (xtask/src/lints.rs)"
+                ));
+            }
+        }
+        for (name, attrs) in fn_attributes(&source) {
+            if !attrs.contains(&fn_attr) {
+                continue;
+            }
+            let excluded_fn = excluded_sites.iter().any(
+                |site| matches!(site, Site::Fns(f, names) if f == file && names.contains(&name.as_str())),
+            );
+            if !names_site(in_play, file, Some(&name)) && !excluded_fn {
+                out.push(format!(
+                    "{file}: function `{name}` carries `{FN_ATTR}` but is in neither IN_PLAY \
+                     nor NOT_IN_PLAY (xtask/src/lints.rs)"
+                ));
+            }
+            carried.insert((file, Some(name)));
+        }
+    }
+    for &(site, reason) in excluded {
+        let (Site::File(file) | Site::Fns(file, _)) = site;
+        if reason.trim().is_empty() {
+            out.push(format!("{file}: NOT_IN_PLAY entry gives no reason"));
+        }
+        match site {
+            Site::File(file) => {
+                if !carried.contains(&(file, None)) {
+                    out.push(format!(
+                        "{file}: NOT_IN_PLAY file entry, but the file does not carry `{MODULE_ATTR}`"
+                    ));
+                }
+                if in_play
+                    .iter()
+                    .any(|site| matches!(site, Site::File(f) if *f == file))
+                {
+                    out.push(format!("{file}: in both IN_PLAY and NOT_IN_PLAY"));
+                }
+            }
+            Site::Fns(file, names) => {
+                for &name in names {
+                    if !carried.contains(&(file, Some(name.to_owned()))) {
+                        out.push(format!(
+                            "{file}: NOT_IN_PLAY function `{name}` does not carry `{FN_ATTR}`"
+                        ));
+                    }
+                    if names_site(in_play, file, Some(name)) {
+                        out.push(format!(
+                            "{file}: function `{name}` in both IN_PLAY and NOT_IN_PLAY"
                         ));
                     }
                 }
@@ -1483,9 +1862,9 @@ mod tests {
     use std::time::Duration;
 
     use super::{
-        Diag, FN_ATTR, IN_PLAY_LINTS, LINTS, MODULE_ATTR, Site, check_site, classify,
-        fixture_violation, fn_attributes, has_module_attr, json_messages, lowering_attributes,
-        normalize, workspace_relative,
+        Diag, FN_ATTR, IN_PLAY_LINTS, LINTS, MODULE_ATTR, Site, check_registered, check_site,
+        classify, fixture_violation, fn_attributes, has_module_attr, json_messages,
+        lowering_attributes, normalize, source_files, workspace_relative,
     };
 
     fn diag(file: &str, code: &str, error: bool) -> Diag {
@@ -1668,6 +2047,172 @@ mod tests {
         assert!(late[0].contains("lacks"), "{late:?}");
         // A file that does not parse fails closed.
         assert!(check_site(dir.path(), Site::Fns("broken.rs", &["f"])).is_err());
+    }
+
+    #[test]
+    fn a_file_entry_in_not_in_play_names_no_function() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let file = |name: &str, text: &str| fs::write(root.join(name), text).unwrap();
+        let mixed = |extra: &str| {
+            format!("{MODULE_ATTR}\n{FN_ATTR}\nfn hot() {{}}\nfn cold() {{}}\n{extra}")
+        };
+        file("mixed.rs", &mixed(""));
+        file("plain.rs", &format!("{FN_ATTR}\nfn spare() {{}}\n"));
+        let files = ["mixed.rs".to_owned(), "plain.rs".to_owned()];
+        let in_play = [Site::Fns("mixed.rs", &["hot"])];
+        let listed = [
+            (Site::File("mixed.rs"), "the rest"),
+            (Site::Fns("plain.rs", &["spare"]), "why"),
+        ];
+        assert!(
+            check_registered(root, &files, &in_play, &listed)
+                .unwrap()
+                .is_empty()
+        );
+
+        file("mixed.rs", &mixed(&format!("{FN_ATTR}\nfn added() {{}}\n")));
+        let out = check_registered(root, &files, &in_play, &listed).unwrap();
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert!(out[0].starts_with("mixed.rs: function `added`"), "{out:?}");
+
+        let whole = [
+            (Site::File("mixed.rs"), "the rest"),
+            (Site::File("plain.rs"), "why"),
+        ];
+        let out = check_registered(root, &files, &in_play, &whole).unwrap();
+        assert_eq!(out.len(), 3, "{out:?}");
+        assert!(out[0].starts_with("mixed.rs: function `added`"), "{out:?}");
+        assert!(out[1].starts_with("plain.rs: function `spare`"), "{out:?}");
+        assert!(
+            out[2].starts_with("plain.rs: NOT_IN_PLAY file entry"),
+            "{out:?}"
+        );
+    }
+
+    #[test]
+    fn a_function_attribute_no_entry_can_name_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let file = |name: &str, text: &str| fs::write(root.join(name), text).unwrap();
+        file(
+            "hidden.rs",
+            &format!(
+                "{FN_ATTR}\nimpl S {{\n    fn f() {{}}\n}}\n\
+                 fn outer() {{\n    {FN_ATTR}\n    fn inner() {{}}\n}}\n\
+                 macro_rules! m {{ () => {{ {FN_ATTR} fn g() {{}} }}; }}\n\
+                 const S: &str = \"{FN_ATTR}\";\n"
+            ),
+        );
+        file(
+            "named.rs",
+            &format!(
+                "{MODULE_ATTR}\n{FN_ATTR}\nfn hot() {{}}\nfn cold() {{}}\n\
+                 #[cfg(test)]\nmod tests {{\n    {FN_ATTR}\n    impl T {{}}\n}}\n"
+            ),
+        );
+        let files = ["hidden.rs".to_owned(), "named.rs".to_owned()];
+        let in_play = [Site::Fns("named.rs", &["hot"])];
+        let excluded = [(Site::File("named.rs"), "the rest")];
+        let out = check_registered(root, &files, &in_play, &excluded).unwrap();
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert!(
+            out[0].starts_with(&format!("hidden.rs: carries `{FN_ATTR}` 3 time(s)")),
+            "{out:?}"
+        );
+    }
+
+    #[test]
+    fn attributed_code_outside_both_tables_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let file = |name: &str, text: &str| {
+            let path = root.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        file("a/Cargo.toml", "");
+        file("a/src/hot.rs", &format!("{MODULE_ATTR}\nfn f() {{}}\n"));
+        file("a/src/stray.rs", &format!("{MODULE_ATTR}\nfn f() {{}}\n"));
+        file(
+            "a/src/fns.rs",
+            &format!(
+                "impl S {{\n    {FN_ATTR}\n    fn hot() {{}}\n    {FN_ATTR}\n    fn stray() {{}}\n}}\n\
+                 {FN_ATTR}\nfn spare() {{}}\n\
+                 #[cfg(test)]\nmod tests {{\n    {FN_ATTR}\n    fn t() {{}}\n}}\n"
+            ),
+        );
+        file("a/src/cold.rs", "fn f() {}\n");
+
+        file("a/target/debug/build.rs", &format!("{MODULE_ATTR}\n"));
+        file("a/nested/Cargo.toml", "");
+        file("a/nested/src/lib.rs", &format!("{MODULE_ATTR}\n"));
+        let files = source_files(root, &[root.join("a/Cargo.toml")]).unwrap();
+        assert_eq!(
+            files,
+            [
+                "a/src/cold.rs",
+                "a/src/fns.rs",
+                "a/src/hot.rs",
+                "a/src/stray.rs"
+            ]
+        );
+
+        let in_play = [
+            Site::File("a/src/hot.rs"),
+            Site::Fns("a/src/fns.rs", &["S::hot"]),
+        ];
+        let excluded = [(Site::Fns("a/src/fns.rs", &["spare"]), "why")];
+        let out = check_registered(root, &files, &in_play, &excluded).unwrap();
+        assert_eq!(out.len(), 2, "{out:?}");
+        assert!(
+            out[0].starts_with("a/src/fns.rs: function `S::stray`"),
+            "{out:?}"
+        );
+        assert!(out[1].starts_with("a/src/stray.rs: carries"), "{out:?}");
+
+        let excluded = [
+            (Site::Fns("a/src/fns.rs", &["spare", "S::stray"]), "why"),
+            (Site::File("a/src/stray.rs"), "why"),
+        ];
+        assert!(
+            check_registered(root, &files, &in_play, &excluded)
+                .unwrap()
+                .is_empty()
+        );
+
+        let partial = [
+            (Site::Fns("a/src/fns.rs", &["spare", "S::stray"]), "why"),
+            (Site::Fns("a/src/stray.rs", &["f"]), " "),
+        ];
+        let out = check_registered(root, &files, &in_play, &partial).unwrap();
+        assert_eq!(out.len(), 3, "{out:?}");
+        assert!(out[0].starts_with("a/src/stray.rs: carries"), "{out:?}");
+        assert_eq!(out[1], "a/src/stray.rs: NOT_IN_PLAY entry gives no reason");
+        assert!(out[2].contains("function `f` does not carry"), "{out:?}");
+
+        let stale = [
+            (
+                Site::Fns("a/src/fns.rs", &["spare", "S::stray", "S::hot"]),
+                "why",
+            ),
+            (Site::File("a/src/stray.rs"), "why"),
+            (Site::File("a/src/cold.rs"), "why"),
+            (Site::File("a/src/hot.rs"), "why"),
+            (Site::Fns("a/src/cold.rs", &["f"]), "why"),
+        ];
+        let out = check_registered(root, &files, &in_play, &stale).unwrap();
+        assert_eq!(
+            out,
+            [
+                "a/src/fns.rs: function `S::hot` in both IN_PLAY and NOT_IN_PLAY".to_owned(),
+                format!(
+                    "a/src/cold.rs: NOT_IN_PLAY file entry, but the file does not carry `{MODULE_ATTR}`"
+                ),
+                "a/src/hot.rs: in both IN_PLAY and NOT_IN_PLAY".to_owned(),
+                format!("a/src/cold.rs: NOT_IN_PLAY function `f` does not carry `{FN_ATTR}`"),
+            ]
+        );
     }
 
     #[test]

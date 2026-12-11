@@ -57,9 +57,7 @@ use skin_model::present::{self, Cmp, Domain, Insn, MAX_CALLBACK_OPS, MAX_REGISTE
 
 use super::Unsupported;
 use super::callback::Analysis;
-use super::residual::{
-    self, Conv, FLT, INT, LIMITS, MathOp, Node, R, Residual, Stop, Val, charge, did,
-};
+use super::residual::{self, Conv, FLT, INT, LIMITS, MathOp, Node, R, Residual, Stop, Val, charge};
 use super::syntax::{Bin, EXACT};
 
 /// A read the program evaluates: its expression's source over the play
@@ -156,7 +154,7 @@ fn value_domain<L: Leaves>(
     k: u16,
     own: Domain,
 ) -> R<Domain> {
-    charge(an, "compile:slot", 1)?;
+    charge(an, "compile:slot", 1)?.start();
     let join = |a: Domain, b: Domain| Domain {
         off: a.off || b.off,
         ints: match (a.ints, b.ints) {
@@ -212,7 +210,7 @@ fn at_start<L: Leaves>(
     v: u32,
     (k, init): (u16, present::Val),
 ) -> R<Option<At0>> {
-    charge(an, "compile:slot", 1)?;
+    charge(an, "compile:slot", 1)?.start();
     Ok(match res.node(v) {
         Node::Slot(j) if j == k => match init {
             present::Val::Int(n) => Some(At0::Int(n)),
@@ -262,7 +260,7 @@ fn at_start<L: Leaves>(
 /// slot, whose change can enable it after the last play frame; the clock;
 /// any other field.
 fn frozen<L: Leaves>(an: &Analysis, leaves: &mut L, res: &Residual, c: u32, k: u16) -> R<()> {
-    charge(an, "compile:slot", 1)?;
+    charge(an, "compile:slot", 1)?.start();
     match res.node(c) {
         Node::Known(_) | Node::Unreachable => Ok(()),
         Node::Slot(j) if j == k => Ok(()),
@@ -287,7 +285,7 @@ fn frozen<L: Leaves>(an: &Analysis, leaves: &mut L, res: &Residual, c: u32, k: u
 
 /// Whether `c` having truthiness `pol` implies slot `k` is off.
 fn implies_off(an: &Analysis, res: &Residual, c: u32, pol: bool, k: u16) -> R<bool> {
-    charge(an, "compile:slot", 1)?;
+    charge(an, "compile:slot", 1)?.start();
     let off_test = |x: u32, y: u32| {
         matches!(res.node(x), Node::Slot(j) if j == k) && res.val(y) == Some(Val::OffValue)
     };
@@ -323,7 +321,7 @@ fn check_writes<L: Leaves>(
     (k, init): (u16, present::Val),
     path: &mut Vec<(u32, bool)>,
 ) -> R<()> {
-    charge(an, "compile:slot", 1)?;
+    charge(an, "compile:slot", 1)?.start();
     match res.node(v) {
         Node::Slot(j) if j == k => Ok(()),
         Node::Unreachable => Ok(()),
@@ -437,8 +435,7 @@ pub(crate) fn intervals<L: Leaves>(an: &Analysis, leaves: &L, res: &Residual) ->
     let mut ivs: Vec<Iv> = Vec::with_capacity(n as usize);
     let mut marks: Vec<bool> = Vec::with_capacity(n as usize);
     for r in 0..n {
-        charge(an, "compile:interval", 1)?;
-        did("compile:interval");
+        charge(an, "compile:interval", 1)?.start();
         let get = |x: u32| ivs.get(x as usize).copied().flatten();
         let marked = |x: u32| marks.get(x as usize).copied().unwrap_or(false);
         let ints = |x: u32| res.kind(x) & INT != 0;
@@ -553,8 +550,7 @@ pub(crate) fn compile<L: Leaves>(
         Conv::Text | Conv::Index => return Err(Stop::Unsupported(Unsupported::Type)),
     };
     for _ in 0..res.len() {
-        charge(an, "compile:interval", 1)?;
-        did("compile:interval");
+        charge(an, "compile:interval", 1)?.start();
     }
     let guards = leaves.guards(res);
     let mut c = C {
@@ -662,8 +658,7 @@ impl<L: Leaves> C<'_, L> {
     /// Node `r` emitted into register `dst`, its operands into the ones
     /// above it.
     fn emit(&mut self, res: &Residual, r: u32, dst: u8) -> R<()> {
-        charge(self.an, "compile:node", 1)?;
-        did("compile:node");
+        charge(self.an, "compile:node", 1)?.start();
         let dst = self.reg(dst)?;
         let up = dst.saturating_add(1);
         if let Some(leaf) = self.leaves.leaf(res, r)? {

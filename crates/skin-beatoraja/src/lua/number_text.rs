@@ -13,6 +13,8 @@ use std::fmt::Write as _;
 
 use skin_model::present::Val;
 
+use super::residual::{Paid, Text};
+
 /// The longest text [`number_text`] writes, in bytes.
 pub(crate) const NUMBER_TEXT_MAX: usize = 24;
 
@@ -22,19 +24,30 @@ const PRECISION: usize = 14;
 /// `v` written by the number text rule, at most [`NUMBER_TEXT_MAX`]
 /// bytes; `None` for nil and a boolean, which no number text writes
 /// (Lua's `..` raises on them).
-pub(crate) fn number_text(v: Val) -> Option<String> {
-    let mut out = String::with_capacity(NUMBER_TEXT_MAX);
-    match v {
-        Val::Nil | Val::Bool(_) => return None,
-        Val::Int(n) => write!(out, "{n}").ok()?,
-        Val::Float(f) if f.is_nan() => out.push_str("nan"),
-        Val::Float(f) if f.is_infinite() => out.push_str(if f > 0.0 { "inf" } else { "-inf" }),
-        Val::Float(f) => match whole(f) {
-            Some(n) => write!(out, "{n}").ok()?,
-            None => general(f, &mut out)?,
-        },
+pub(crate) fn number_text(paid: Paid, v: Val) -> Option<String> {
+    if matches!(v, Val::Nil | Val::Bool(_)) {
+        return None;
     }
-    Some(out)
+    paid.text(NUMBER_TEXT_MAX, |out| {
+        match v {
+            Val::Nil | Val::Bool(_) => None,
+            Val::Int(n) => write!(out, "{n}").ok(),
+            Val::Float(f) if f.is_nan() => {
+                out.push_str("nan");
+                Some(())
+            }
+            Val::Float(f) if f.is_infinite() => {
+                out.push_str(if f > 0.0 { "inf" } else { "-inf" });
+                Some(())
+            }
+            Val::Float(f) => match whole(f) {
+                Some(n) => write!(out, "{n}").ok(),
+                None => general(f, out),
+            },
+        }
+        .ok_or(())
+    })
+    .ok()
 }
 
 /// `f`'s integer when it holds one in `-2^63 <= x < 2^63`.
@@ -54,7 +67,7 @@ fn whole(f: f64) -> Option<i64> {
 /// `%.14g` of a finite `f`: its 14 significant digits rounded exactly
 /// (Rust's float formatting is exact, so the same on every platform),
 /// laid out by the decimal exponent.
-fn general(f: f64, out: &mut String) -> Option<()> {
+fn general(f: f64, out: &mut Text) -> Option<()> {
     let sci = format!("{:.*e}", PRECISION - 1, f);
     let (mantissa, exp) = sci.split_once('e')?;
     let exp: i32 = exp.parse().ok()?;
@@ -105,8 +118,15 @@ fn general(f: f64, out: &mut String) -> Option<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{NUMBER_TEXT_MAX, number_text};
-    use skin_model::present::Val;
+    use super::{NUMBER_TEXT_MAX, Val};
+    use crate::lua::callback::Analysis;
+    use crate::lua::residual::charge;
+
+    fn number_text(v: Val) -> Option<String> {
+        let an = Analysis::default();
+        let paid = charge(&an, "number text", 24).unwrap_or_else(|_| panic!("refused"));
+        super::number_text(paid, v)
+    }
 
     /// A row's Rust value: `int:<decimal>` or `f64:<IEEE 754 bits in hex>`.
     fn value(s: &str) -> Val {

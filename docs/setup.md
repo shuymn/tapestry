@@ -120,6 +120,15 @@ The fuzz targets are in `fuzz/`, a crate outside the workspace with its own `fuz
 - A failing run writes its inputs to a fresh `artifacts/<target>-<time>-<pid>/` under the corpus root and prints them in base64 (at most four, each at most 64 KiB; the others by size and SHA-256), so a CI log is enough to reproduce a failure.
 - The `canary` target proves the limits are in force: `scripts/fuzz-selftest.sh` runs a panic, a hang, one 128 MiB allocation and 512 MiB of held memory through `scripts/wsl.sh`, each with only the limit it must trip lowered, and requires a non-zero exit, libFuzzer's diagnostic and no other error class, and the reproducer.
 
+## Windows Cross-Checks on Linux
+
+On Linux, the Windows-only crates can be checked (not tested or run) by cross-compiling with [cargo-xwin](https://github.com/rust-cross/cargo-xwin), which mise installs on Linux only. It needs the `x86_64-pc-windows-msvc` target (`mise exec -- rustup target add x86_64-pc-windows-msvc`) and, on `PATH` outside mise and the Nix shells, `clang` (run as `clang-cl` for the bundled C code), `llvm-lib` and `lld-link` (Debian and Ubuntu packages `clang`, `llvm` and `lld`). `player` also needs the FFmpeg release in `target/ffmpeg/` (`mise exec -- cargo xtask ffmpeg fetch`, which downloads it with `curl`, unpacks it with `unzip` and makes its import libraries with the `llvm` package's `llvm-dlltool`) and `libclang` for its bindings (the `libclang-dev` package; "FFmpeg" below). On first use it downloads the MSVC CRT and Windows SDK under Microsoft's license (set `XWIN_ACCEPT_LICENSE=1`, or pre-cache them with `XWIN_ACCEPT_LICENSE=1 mise exec -- cargo xwin cache xwin`):
+
+```sh
+mise exec -- cargo xwin clippy --workspace --all-targets --target x86_64-pc-windows-msvc -- -D warnings
+mise exec -- cargo xwin clippy -p player -p game -p audio -p input -p skin-beatoraja -p skin-model --all-targets --features player/dev-tools,game/dev-tools,audio/dev-tools,input/dev-tools,skin-beatoraja/dev-tools,skin-model/dev-tools --target x86_64-pc-windows-msvc -- -D warnings
+```
+
 ## FFmpeg
 
 Video is decoded with tapestry's own build of FFmpeg: shared LGPL libraries for 64-bit Windows, without programs, devices, filters or any hardware or Windows media component, with zlib linked in statically, and with only the decoders and demuxers of the media worker's codec and container allow-list, the muxers of its containers and no protocol (design.md "Libraries", the FFmpeg row; "Threat Model" T02). `ffmpeg.toml` at the repository root is its manifest: the FFmpeg source (commit `7adfbe40dcde598f93a6963d2f7b22cd75202ccc` on `release/9.0`, its archive's sha256 and its unpacked tree's `nix hash path`), the build revision, the fixed path the build runs at, the five DLLs, the configure flags, the components configure must register, zlib's version and tarball sha256, and, once the owner has published one, the release that setup and CI unpack.

@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashMap};
+use std::convert::Infallible;
 
 use skin_model::output::OutTy;
 
@@ -16,9 +17,7 @@ use crate::lua::callback::{
     resolve_callee, tree,
 };
 use crate::lua::compile::{self, Compiled, Leaf, Leaves, Slot};
-use crate::lua::residual::{
-    self, Conv, LIMITS, Node, R, Residual, Stop, Val, charge, did, stop, units,
-};
+use crate::lua::residual::{self, Conv, LIMITS, Node, R, Residual, Stop, Val, charge, stop, units};
 use crate::lua::syntax::{Ast, Bin, DeclKind, Expr, List, Stmt};
 use crate::lua::{HOST_APIS, LuaLimit, LuaWhy, Unsupported};
 use crate::tree::{CallableKind, Kind, LuaScalar, NONE};
@@ -205,12 +204,12 @@ impl Lower<'_> {
         if n > MAX_SOURCE_BYTES {
             return Err(Stop::Fatal(LuaWhy::Limit(LuaLimit::Generated)));
         }
-        charge(an, "text", units(n))?;
-        did("text");
-        let mut s = String::with_capacity(n);
-        for p in parts {
-            s.push_str(p);
-        }
+        let Ok(s) = charge(an, "text", units(n))?.text(n, |s| {
+            for p in parts {
+                s.push_str(p);
+            }
+            Ok::<(), Infallible>(())
+        });
         Ok(s)
     }
 
@@ -225,18 +224,18 @@ impl Lower<'_> {
         if len > MAX_SOURCE_BYTES {
             return Err(Stop::Fatal(LuaWhy::Limit(LuaLimit::Generated)));
         }
-        charge(an, "text", units(len))?;
-        did("text");
-        #[cfg(test)]
-        did("work:int");
-        let mut s = String::with_capacity(len);
-        if n < 0 {
-            s.push_str("(-");
-        }
-        let _ = std::fmt::Write::write_fmt(&mut s, format_args!("{}", n.unsigned_abs()));
-        if n < 0 {
-            s.push(')');
-        }
+        let Ok(s) = charge(an, "text", units(len))?.text(len, |s| {
+            #[cfg(test)]
+            residual::did("work:int");
+            if n < 0 {
+                s.push_str("(-");
+            }
+            let _ = std::fmt::Write::write_fmt(s, format_args!("{}", n.unsigned_abs()));
+            if n < 0 {
+                s.push(')');
+            }
+            Ok::<(), Infallible>(())
+        });
         Ok(s)
     }
 
@@ -251,8 +250,7 @@ impl Lower<'_> {
 
     fn attach(&mut self, res: &Residual) -> R<()> {
         for &r in &res.reads {
-            charge(self.an, "attach", 1)?;
-            did("attach");
+            charge(self.an, "attach", 1)?.start();
             if let Node::Read { api, arg } = res.node(r) {
                 self.cur.clear();
                 let m = self.map(api, arg)?;
@@ -283,17 +281,14 @@ impl Lower<'_> {
                 (Some(V::Int { src, .. }), Conv::Int | Conv::Index) => src,
                 _ => return Err(Stop::Unsupported(Unsupported::Type)),
             };
-            charge(self.an, "memo", units(src.len()))?;
-            did("memo");
-            src.clone()
+            charge(self.an, "memo", units(src.len()))?.owned(src)
         };
         let ty = if conv == Conv::Truthy {
             Ty::Bool
         } else {
             Ty::Int
         };
-        charge(self.an, "compile", units(src.len()))?;
-        did("compile");
+        charge(self.an, "compile", units(src.len()))?.start();
         let tried = skin_model::compile(&src, &Scope::new(schema(self.kind)), ty);
         #[cfg(test)]
         TRIED.with(|t| {
@@ -410,9 +405,9 @@ impl Lower<'_> {
             }
             "option" => {
                 let id = id.ok_or_else(unmapped)?;
-                charge(self.an, "option", units(ops::MAX_COND_BYTES))?;
+                charge(self.an, "option", units(ops::MAX_COND_BYTES))?.start();
                 #[cfg(test)]
-                did("work:option");
+                residual::did("work:option");
                 if self.kind == ScreenKind::Result
                     && let Ok(abs) = i32::try_from(id.unsigned_abs())
                     && let g = super::result::profile::option_guard(abs)
@@ -465,8 +460,7 @@ impl Lower<'_> {
     }
 
     fn emit(&mut self, res: &Residual, r: u32) -> R<()> {
-        charge(self.an, "emit", 1)?;
-        did("emit");
+        charge(self.an, "emit", 1)?.start();
         if self.memo.contains_key(&r) {
             return Ok(());
         }
@@ -1090,8 +1084,7 @@ fn known_string(an: &Analysis, res: &Residual, v: Val) -> R<Option<String>> {
         residual::S::Empty => Some(b""),
         residual::S::Lit { file, id } => an.ast(file).map(|a| a.str(id)),
         residual::S::Name(n) => {
-            charge(an, "str", units(an.names.len()))?;
-            did("str");
+            charge(an, "str", units(an.names.len()))?.start();
             an.names.iter().find_map(|(b, &i)| (i == n).then_some(&**b))
         }
         residual::S::Built(k) => res.built(k),
@@ -1099,9 +1092,14 @@ fn known_string(an: &Analysis, res: &Residual, v: Val) -> R<Option<String>> {
     let Some(bytes) = bytes else {
         return Ok(None);
     };
-    charge(an, "str", units(bytes.len()))?;
-    did("str");
-    Ok(std::str::from_utf8(bytes).ok().map(str::to_owned))
+    let paid = charge(an, "str", units(bytes.len()))?;
+    Ok(match std::str::from_utf8(bytes) {
+        Ok(s) => Some(paid.owned(s)),
+        Err(_) => {
+            paid.start();
+            None
+        }
+    })
 }
 
 fn text_fold(an: &Analysis, res: &Residual, kind: ScreenKind) -> R<Option<TextFold>> {
@@ -2193,7 +2191,7 @@ impl Cx<'_> {
             if an.written_at(i.file, d).is_none() {
                 continue;
             }
-            charge(an, "slot:captors", units(an.instances.len()))?;
+            charge(an, "slot:captors", units(an.instances.len()))?.start();
             let captors = an
                 .instances
                 .iter()
