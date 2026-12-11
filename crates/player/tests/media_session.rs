@@ -197,18 +197,29 @@ impl Rig {
             .iter()
             .position(|(_, e)| *e == Event::Opened)
             .unwrap_or(events.len());
-        events
-            .iter()
-            .enumerate()
-            .filter(|(i, (_, e))| match e {
+        let mut launched = None;
+        let mut excused = false;
+        let mut terminated = 0;
+        for (i, (at, e)) in events.iter().enumerate() {
+            match e {
+                Event::Stage {
+                    name: "media_launch_start",
+                    ..
+                } => launched = Some(*at),
                 Event::Terminated {
                     why: Loss::Heartbeat,
                     ..
-                } => *i > opened,
-                Event::Terminated { .. } => true,
-                _ => false,
-            })
-            .count()
+                } if i < opened
+                    && !excused
+                    && launched.is_some_and(|l| *at > l + Deadlines::GAME.heartbeat) =>
+                {
+                    excused = true;
+                }
+                Event::Terminated { .. } => terminated += 1,
+                _ => {}
+            }
+        }
+        terminated
     }
 
     fn play_written(&self, player: u8) -> Duration {
@@ -549,6 +560,11 @@ fn idle_worker_beats_at_production_deadlines() {
     let gaps: Vec<Duration> = beats.windows(2).map(|w| w[1] - w[0]).collect();
     let longest = gaps.iter().max().copied().unwrap_or_default();
     assert!(beats.len() >= 30, "{} beats: {beats:?}", beats.len());
+    let period = (beats[beats.len() - 1] - beats[0]) / u32::try_from(gaps.len()).unwrap();
+    assert!(
+        period <= Duration::from_millis(525),
+        "a mean period of {period:?}: {beats:?}"
+    );
     assert!(
         longest <= Duration::from_millis(600),
         "a gap of {longest:?}: {beats:?}, {:?}",
@@ -784,8 +800,8 @@ fn session_close_deadline_bounds_the_departure() {
     for (m, r) in movies.iter().zip(&renders) {
         playing(m, r);
     }
-    handed_off("the departure", rig.enter(2));
     let left = rig.session.now();
+    handed_off("the departure", rig.enter(2));
     until(LAUNCH, || rig.count(|e| *e == Event::Closed) == 2)
         .unwrap_or_else(|| panic!("not both closed: {:?}", rig.session.events()));
     let closed: Vec<Duration> = rig
@@ -922,7 +938,17 @@ fn decoder_stall_loses_only_its_player() {
     rig.open(&frozen, true);
     rig.open(&peer, true);
     let renders = [Render::start(&frozen, false), Render::start(&peer, false)];
-    until(LAUNCH, || frozen.status() != Status::Pending).expect("never answered");
+    let pending = std::cell::Cell::new(Duration::ZERO);
+    until(LAUNCH, || {
+        let now = rig.session.now();
+        let answered = frozen.status() != Status::Pending;
+        if !answered {
+            pending.set(now);
+        }
+        answered
+    })
+    .expect("never answered");
+    let pending = pending.get();
     let seen_live = rig.session.now();
     lost(&frozen, Duration::from_secs(5)).expect("no loss within 5 s");
     assert_eq!(frozen.loss(), Some(Loss::Progress));
@@ -936,9 +962,11 @@ fn decoder_stall_loses_only_its_player() {
     let sent = rig.play_written(1);
     let deadline = Deadlines::GAME.progress;
     assert!(
-        at >= sent + deadline - SLACK && at <= seen_live + deadline + SLACK,
+        at >= pending + deadline - SLACK
+            && at <= seen_live + deadline + SLACK
+            && at <= sent + Deadlines::GAME.answer + deadline + deadline + SLACK,
         "the decoder's progress: lost at {at:?}, its play written at {sent:?}, \
-         seen live at {seen_live:?}: {:?}",
+         pending at {pending:?}, seen live at {seen_live:?}: {:?}",
         rig.session.events()
     );
     playing(&peer, &renders[1]);
@@ -1673,12 +1701,13 @@ fn a_peer_loss_strikes_nothing() {
             until(LAUNCH, || m.status() == Status::Live)
                 .unwrap_or_else(|| panic!("never live: {:?}", m.loss()));
         }
+        let closed = || rig.count(|e| *e == Event::Closed);
+        let (closed_before, reaped_before) = (closed(), reaped());
         lost_first.lose(Loss::Fault);
         peer.lose(Loss::Peer);
         // Both players go: closed, or their worker ended and reaped.
-        let n = usize::try_from(generation).unwrap();
         let gone = until(Duration::from_secs(5), || {
-            rig.count(|e| *e == Event::Closed) >= 2 * n || reaped() >= n
+            closed() >= closed_before + 2 || reaped() > reaped_before
         });
         assert!(gone.is_some(), "{:?}", rig.session.events());
     }
