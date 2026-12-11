@@ -170,11 +170,10 @@ fn serve_on(out: &Out) -> ExitCode {
     let mut due = Instant::now() + beat;
     loop {
         let received = commands.recv_timeout(due.saturating_duration_since(Instant::now()));
-        let now = Instant::now();
-        if now >= due {
+        due = beat_if_due(due, beat, Instant::now(), || {
             out.send(&Reply::Beat);
-            due = next_beat(due, beat, now);
-        }
+            Instant::now()
+        });
         let (id, command) = match received {
             Ok(c) => c,
             Err(RecvTimeoutError::Timeout) => continue,
@@ -274,9 +273,18 @@ fn serve_on(out: &Out) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// The heartbeat's deadline after `now`, on the grid of `beat` through
-/// `due`: a late wake moves it to the grid's next point, so a beat is never
-/// made up.
+fn beat_if_due(
+    due: Instant,
+    beat: Duration,
+    now: Instant,
+    send: impl FnOnce() -> Instant,
+) -> Instant {
+    if now < due {
+        return due;
+    }
+    next_beat(due, beat, send())
+}
+
 fn next_beat(due: Instant, beat: Duration, now: Instant) -> Instant {
     let late = now.saturating_duration_since(due).as_nanos();
     let into = late.checked_rem(beat.as_nanos()).unwrap_or(0);
@@ -436,9 +444,10 @@ fn read_command(input: &mut impl std::io::Read) -> Option<(u32, Command)> {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use std::time::{Duration, Instant};
 
-    use super::next_beat;
+    use super::{beat_if_due, next_beat};
 
     const BEAT: Duration = Duration::from_millis(500);
 
@@ -461,5 +470,30 @@ mod tests {
         assert_eq!(next_beat(due, BEAT, now), start + 5 * BEAT);
         let on_point = due + 3 * BEAT;
         assert_eq!(next_beat(due, BEAT, on_point), start + 5 * BEAT);
+    }
+
+    // Covers: T02
+    #[test]
+    fn a_send_that_completes_past_grid_points_beats_once() {
+        let start = Instant::now();
+        let sent = Cell::new(0);
+        let send_until = |done: Instant| {
+            sent.set(sent.get() + 1);
+            done
+        };
+        let due = start + BEAT;
+        let done = start + Duration::from_millis(1150);
+        let due = beat_if_due(due, BEAT, start + Duration::from_millis(510), || {
+            send_until(done)
+        });
+        assert_eq!(due, start + 3 * BEAT);
+        let due = beat_if_due(due, BEAT, done, || send_until(done));
+        assert_eq!((sent.get(), due), (1, start + 3 * BEAT));
+
+        let done = due + 2 * BEAT + Duration::from_millis(300);
+        let due = beat_if_due(due, BEAT, due, || send_until(done));
+        assert_eq!(due, start + 6 * BEAT);
+        let due = beat_if_due(due, BEAT, done, || send_until(done));
+        assert_eq!((sent.get(), due), (2, start + 6 * BEAT));
     }
 }
