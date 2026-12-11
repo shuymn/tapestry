@@ -1,34 +1,19 @@
-//! The lane options (design.md "Lane Options"): which key each note sits
-//! on. The scratch lane never moves, a long note's head and end stay on one
-//! key, and every note keeps its times, positions and timeline rows, so the
-//! rows' identity is kept and the output passes `Chart::validate` whenever
-//! the input passes it with its links (`Chart::validate_presentation_links`).
-
 use bms_model::{Chart, LANE_COUNT, Note, NoteKind};
 
 use crate::{ChartTransform, PASSTHROUGH, Stream, TransformId};
 
-/// The number of keys, lanes 1 to 7.
 const KEYS: u8 = 7;
 
-/// A lane option, by the record's id for it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum LaneOption {
-    /// The chart as written: the pass-through.
     Off,
-    /// Key k goes to key 8 − k.
     Mirror,
-    /// One permutation of the seven keys for the whole chart.
     Random,
-    /// The seven keys rotated by 1 to 6 in either direction, for the whole
-    /// chart.
     RRandom,
-    /// Each timeline row's notes take keys drawn afresh.
     SRandom,
 }
 
 impl LaneOption {
-    /// Every option, OFF first.
     pub const ALL: [Self; 5] = [
         Self::Off,
         Self::Mirror,
@@ -37,7 +22,6 @@ impl LaneOption {
         Self::SRandom,
     ];
 
-    /// The option's id and the version of its rules.
     #[must_use]
     pub const fn transform_id(self) -> TransformId {
         match self {
@@ -61,8 +45,6 @@ impl LaneOption {
         }
     }
 
-    /// The option a record names by `id` at `version`, or `None` for an id
-    /// or a version this build does not know.
     #[must_use]
     pub fn of(id: &str, version: u32) -> Option<Self> {
         Self::ALL.into_iter().find(|o| {
@@ -109,11 +91,8 @@ impl ChartTransform for LaneOption {
     }
 }
 
-/// Where each lane's notes go, by source lane: the scratch's entry is 0,
-/// and the keys' are a permutation of 1 to 7.
 type LaneMap = [u8; LANE_COUNT];
 
-/// Key k to key 8 − k.
 fn mirror() -> LaneMap {
     let mut map = [0; LANE_COUNT];
     for (k, dest) in (1..=KEYS).zip(map.iter_mut().skip(1)) {
@@ -122,9 +101,6 @@ fn mirror() -> LaneMap {
     map
 }
 
-/// A Fisher–Yates shuffle of keys 1 to 7: for slot i from 6 down to 1 of
-/// the keys in order, one draw below i + 1 picks the slot it swaps with;
-/// source key k then goes to the key in slot k − 1. Six draws.
 fn random(stream: &mut Stream) -> LaneMap {
     let mut keys: [u8; KEYS as usize] = [1, 2, 3, 4, 5, 6, 7];
     for i in (1..KEYS).rev() {
@@ -138,9 +114,6 @@ fn random(stream: &mut Stream) -> LaneMap {
     map
 }
 
-/// The amount, 1 to 6, as one draw below 6 plus 1, then the direction as
-/// one draw below 2 (0 toward higher keys, 1 toward lower): source key k
-/// goes to the key the amount away, wrapping from 7 to 1 or 1 to 7.
 fn rotation(stream: &mut Stream) -> LaneMap {
     let amount = stream.below(KEYS - 1) + 1;
     let up = stream.below(2) == 0;
@@ -152,7 +125,6 @@ fn rotation(stream: &mut Stream) -> LaneMap {
     map
 }
 
-/// Moves each lane's notes to the lane `map` names for it.
 fn permute(mut chart: Chart, map: LaneMap) -> Chart {
     let mut lanes: [Vec<Note>; LANE_COUNT] = Default::default();
     for (notes, &dest) in chart.lanes.iter_mut().zip(&map) {
@@ -164,22 +136,12 @@ fn permute(mut chart: Chart, map: LaneMap) -> Chart {
     chart
 }
 
-/// A long note that holds a key: the key it went to and the row of its end.
 #[derive(Clone, Copy, Debug)]
 struct Hold {
     key: u8,
     end_row: u32,
 }
 
-/// S-RANDOM (design.md "Lane Options", S-RANDOM's draws). The rows are
-/// taken in order, each row a note's head names; within a row the source
-/// keys 1 to 7 in increasing order. A source key held at the row by a long
-/// note (from after its head's row through its end's row) keeps that
-/// note's key for every note it has at the row; each other source key with
-/// a note there draws one key below the number of keys still free (held by
-/// no long note and not yet drawn at the row), naming the free keys in
-/// increasing order, and all its notes at the row go to it. A long note
-/// holds the key it went to from its head's row through its end's row.
 fn per_row(mut chart: Chart, stream: &mut Stream) -> Chart {
     let mut sources: [std::vec::IntoIter<Note>; LANE_COUNT] = Default::default();
     let mut lanes: [Vec<Note>; LANE_COUNT] = Default::default();
@@ -187,7 +149,6 @@ fn per_row(mut chart: Chart, stream: &mut Stream) -> Chart {
         *out = Vec::with_capacity(notes.len());
         *source = std::mem::take(notes).into_iter();
     }
-    // The scratch stays.
     if let (Some(scratch), Some(source)) = (lanes.first_mut(), sources.first_mut()) {
         scratch.extend(source.by_ref());
     }
@@ -196,11 +157,8 @@ fn per_row(mut chart: Chart, stream: &mut Stream) -> Chart {
         *slot = source.next();
     }
     let mut holds: [Option<Hold>; LANE_COUNT] = [None; LANE_COUNT];
-    // Every iteration moves at least the note at the lowest head row.
     while let Some(row) = next.iter().flatten().map(|n| n.anchors.head.0).min() {
         let held = |hold: &Option<Hold>| hold.filter(|h| h.end_row >= row);
-        // Keys taken at this row: by a long note, or drawn by an earlier
-        // source key; bit k for key k.
         let mut taken: u8 = holds
             .iter()
             .filter_map(held)
@@ -247,10 +205,6 @@ fn per_row(mut chart: Chart, stream: &mut Stream) -> Chart {
     chart
 }
 
-/// One draw below the number of keys not in `taken` (bit k for key k),
-/// naming the free keys in increasing order. A row never runs out of keys
-/// (design.md "Lane Options"); if one did, key 1 is returned without a
-/// draw.
 fn draw_free(taken: u8, stream: &mut Stream) -> u8 {
     let free = |k: &u8| taken & (1 << k) == 0;
     let count = (1..=KEYS).filter(free).count();
