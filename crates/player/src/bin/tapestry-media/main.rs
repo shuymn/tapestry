@@ -167,13 +167,13 @@ fn serve_on(out: &Out) -> ExitCode {
     let mut closing: Vec<JoinHandle<()>> = Vec::new();
     let mut quit = control::NO_COMMAND;
     let beat = Duration::from_millis(control::BEAT_INTERVAL_MS);
-    let mut last_beat = Instant::now();
+    let mut due = Instant::now() + beat;
     loop {
-        let wait = beat.saturating_sub(last_beat.elapsed());
-        let received = commands.recv_timeout(wait);
-        if last_beat.elapsed() >= beat {
+        let received = commands.recv_timeout(due.saturating_duration_since(Instant::now()));
+        let now = Instant::now();
+        if now >= due {
             out.send(&Reply::Beat);
-            last_beat = Instant::now();
+            due = next_beat(due, beat, now);
         }
         let (id, command) = match received {
             Ok(c) => c,
@@ -272,6 +272,16 @@ fn serve_on(out: &Out) -> ExitCode {
         let _ = thread.join();
     }
     ExitCode::SUCCESS
+}
+
+/// The heartbeat's deadline after `now`, on the grid of `beat` through
+/// `due`: a late wake moves it to the grid's next point, so a beat is never
+/// made up.
+fn next_beat(due: Instant, beat: Duration, now: Instant) -> Instant {
+    let late = now.saturating_duration_since(due).as_nanos();
+    let into = late.checked_rem(beat.as_nanos()).unwrap_or(0);
+    let into = Duration::from_nanos(u64::try_from(into).unwrap_or(0));
+    now.max(due) + beat.saturating_sub(into)
 }
 
 /// Sends `message`, command `id`'s, to `player`'s thread, or rejects the
@@ -421,5 +431,35 @@ fn read_command(input: &mut impl std::io::Read) -> Option<(u32, Command)> {
             ));
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::next_beat;
+
+    const BEAT: Duration = Duration::from_millis(500);
+
+    // Covers: T02
+    #[test]
+    fn a_late_wake_keeps_the_beat_on_its_grid() {
+        let start = Instant::now();
+        let due = start + BEAT;
+        let now = due + Duration::from_millis(110);
+        assert_eq!(next_beat(due, BEAT, now), start + 2 * BEAT);
+        assert_eq!(next_beat(due, BEAT, due), start + 2 * BEAT);
+    }
+
+    // Covers: T02
+    #[test]
+    fn a_wake_beats_late_gives_the_grid_s_next_point_after_it() {
+        let start = Instant::now();
+        let due = start + BEAT;
+        let now = due + 3 * BEAT + Duration::from_millis(40);
+        assert_eq!(next_beat(due, BEAT, now), start + 5 * BEAT);
+        let on_point = due + 3 * BEAT;
+        assert_eq!(next_beat(due, BEAT, on_point), start + 5 * BEAT);
     }
 }
