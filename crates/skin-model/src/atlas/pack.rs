@@ -70,12 +70,8 @@ impl<'a> Work<'a> {
     }
 }
 
-/// `etagere` 0.3.0 numbers its items with `u16`, `u16::MAX` meaning none.
-/// With one column and no deallocation, an allocator starts with one item
-/// and each allocation adds at most two: one when it splits the free shelf
-/// it lands on, one when it splits the free item it takes. So `N`
-/// allocations make at most `1 + 2N` items, and `N = 32 767` keeps that
-/// within 65 535.
+/// `etagere` 0.3.0 numbers its items with `u16`; `N` allocations make at most
+/// `1 + 2N` items (each may split a free shelf and a free item).
 pub(crate) const MAX_CELLS_PER_PAGE: usize = 32_767;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

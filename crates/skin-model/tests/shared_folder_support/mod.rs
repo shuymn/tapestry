@@ -1,11 +1,5 @@
-//! Under cargo-nextest each test is a process of its own, and many run at
-//! once. A file one of them replaces is, on Windows, briefly absent to
-//! another that opens it then, or refuses to open, so no file here is ever
-//! replaced: the folder is named by its files' contents, and each file is
-//! created whole (written aside, then moved to its name only if that name
-//! is free). A process that finds a file already there, before or while
-//! creating it, only reads it and checks it holds the bytes it would have
-//! written.
+//! On Windows another process's open can fail while a file is being replaced,
+//! so no file here is ever replaced.
 
 #![allow(dead_code)]
 

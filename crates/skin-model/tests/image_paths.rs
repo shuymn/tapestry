@@ -118,10 +118,7 @@ fn short(path: &std::path::Path) -> std::path::PathBuf {
     }
 }
 
-/// Opening a FIFO with no writer blocks, so the file type must be checked
-/// before the file is opened. The load runs on a thread with a deadline;
-/// past it the test fails at once and leaves the thread blocked, since
-/// opening the FIFO to release it could block too.
+/// Opening a FIFO with no writer blocks.
 #[cfg(unix)]
 #[test]
 fn a_fifo_is_refused_without_opening_it() {
