@@ -202,6 +202,9 @@ struct Seen {
     fail: AtomicBool,
     /// The next decision frame is refused by the renderer.
     refuse_frame: AtomicBool,
+    /// The first decision frame drawn at or past this time is refused by
+    /// the renderer.
+    refuse_from: Mutex<Option<TimeUs>>,
     /// The next settling of the labels fails as a poll fails.
     fail_settle: AtomicBool,
     /// A filling slot's settling is refused, as a refused write is, while
@@ -566,7 +569,14 @@ impl Screen for Recorder {
         labels: skin_model::DecisionLabels<'_>,
         frame: &skin_model::DecisionFrame<'_>,
     ) -> Result<(), skin_model::BuildError> {
-        if self.seen.refuse_frame.swap(false, Ordering::AcqRel) {
+        let due = self
+            .seen
+            .refuse_from
+            .lock()
+            .unwrap()
+            .take_if(|at| frame.now >= *at)
+            .is_some();
+        if self.seen.refuse_frame.swap(false, Ordering::AcqRel) || due {
             self.menu.decision_fault(false);
         }
         self.menu.build_decision(dec, labels, frame)?;

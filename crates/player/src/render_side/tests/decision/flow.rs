@@ -637,8 +637,7 @@ fn takeover_restarts_no_clock_and_plays_no_tone() {
             assert_eq!(probe.system_starts(audio::SystemKind::Decide), 1);
             let origin = d.origin();
             assert!(wait_until(|| skins_after(&f.seen, 0) > 0));
-            until_clock(rig, TimeUs(origin.0 + refused_ms * MS));
-            f.seen.refuse_frame.store(true, Ordering::Release);
+            *f.seen.refuse_from.lock().unwrap() = Some(TimeUs(origin.0 + refused_ms * MS));
             // As App's look takes it, through the rig.
             let began = std::time::Instant::now();
             let t = loop {
