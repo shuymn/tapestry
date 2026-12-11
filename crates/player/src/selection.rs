@@ -23,7 +23,7 @@ use crate::{dev::SelectStep, dev::scenario::InputRef, input_side::Mode};
 #[cfg(feature = "dev-tools")]
 type Feed = (input::AutoplayInput, usize, Vec<eval::ControlId>);
 use crate::selection_skin::SkinFeed;
-use crate::shelf::{Shelf, file_name};
+use crate::shelf::{Polled, Shelf, file_name};
 use crate::ui_text::{Label, Message};
 use crate::window::ImeSwitch;
 
@@ -554,9 +554,9 @@ impl Selection {
 
     fn take_scan(&mut self, now: Instant) {
         match self.shelf.poll(now) {
-            crate::shelf::Polled::Quiet => {}
-            crate::shelf::Polled::Status => self.dirty = true,
-            crate::shelf::Polled::List => self.refresh(),
+            Polled::NothingNew => {}
+            Polled::PassEndedUnchanged => self.dirty = true,
+            Polled::ListChanged => self.refresh(),
         }
     }
 
@@ -8231,16 +8231,76 @@ pub(crate) mod tests {
         update
     }
 
-    fn passed(sel: &mut Selection, passes: u64) {
-        let target = sel.shelf.passes() + passes;
+    fn two_passes(sel: &mut Selection, mut poll: impl FnMut(&mut Selection)) {
+        let target = sel.shelf.passes() + 2;
         let begun = Instant::now();
         while sel.shelf.passes() < target {
             assert!(
                 begun.elapsed() < Duration::from_secs(600),
                 "the scan stopped passing"
             );
-            sel.take_scan(Instant::now());
+            poll(sel);
             std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn passed(sel: &mut Selection) {
+        two_passes(sel, |sel| {
+            assert!(sel.shelf.pass_finished(Duration::from_secs(600)));
+            sel.take_scan(Instant::now());
+        });
+    }
+
+    fn play_saved(root: &std::path::Path, records: &std::path::Path) {
+        let text = std::fs::read_to_string(root.join("hidden.bms")).unwrap();
+        let record = crate::bests::common::record_of(&text, 0, Vec::new());
+        let folder = records.join(crate::bests::common::hex(&record.chart.identity.sha256));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("1-1.tprl"), replay::encode(&record)).unwrap();
+    }
+
+    #[test]
+    fn a_launch_keeps_the_prepared_entry_unless_its_catch_up_counts_a_play() {
+        for (counts, polled_mid_pass) in [(false, false), (false, true), (true, false)] {
+            let case = format!("counts {counts}, polled mid-pass {polled_mid_pass}");
+            let dir = tempfile::tempdir().unwrap();
+            let records = dir.path().join("records");
+            let root = dir.path().join("root0");
+            for file in ["a.bms", "b.bms", "hidden.bms"] {
+                write_chart(&root, file);
+            }
+            if !counts {
+                play_saved(&root, &records);
+            }
+            let roots = [root.clone()];
+            settle(&mut launched(dir.path(), &roots, Some(records.clone())));
+            if counts {
+                play_saved(&root, &records);
+            }
+            let mut sel = launched(dir.path(), &roots, Some(records.clone()));
+            sel.screen.set_bests_preset(Some(rules::tapestry()));
+            sel.feed.window = Some((3, 7));
+            let (id, prepared) = sel.prefetch_entry(TimeUs(1)).unwrap();
+            sel.entered(TimeUs(2));
+            let revision = sel.feed.list_revision;
+            sel.dirty = false;
+            if polled_mid_pass {
+                two_passes(&mut sel, |sel| sel.take_scan(Instant::now()));
+            } else {
+                passed(&mut sel);
+            }
+            assert!(sel.dirty, "{case}");
+            let u = first_update(&mut sel, TimeUs(3));
+            assert_eq!(u.view.list_revision, sel.feed.list_revision, "{case}");
+            if counts {
+                assert!(sel.feed.list_revision > revision, "{case}");
+                assert_eq!(u.prefetched, None, "{case}");
+                assert_ne!(u.view.totals, prepared.view.totals, "{case}");
+            } else {
+                assert_eq!(sel.feed.list_revision, revision, "{case}");
+                assert_eq!(u.prefetched, Some(id), "{case}");
+                assert_eq!(u.view.list_revision, prepared.view.list_revision, "{case}");
+            }
         }
     }
 
@@ -8254,7 +8314,7 @@ pub(crate) mod tests {
         sel.entered(TimeUs(2));
         let revision = sel.feed.list_revision;
         sel.dirty = false;
-        passed(&mut sel, 2);
+        passed(&mut sel);
         assert_eq!(sel.feed.list_revision, revision);
         assert!(sel.dirty, "the page's scan status");
         assert_eq!(sel.shelf.status(), "");
@@ -8286,7 +8346,7 @@ pub(crate) mod tests {
             sel.entered(TimeUs(step));
             let revision = sel.feed.list_revision;
             change(sel);
-            passed(sel, 2);
+            passed(sel);
             assert!(sel.feed.list_revision > revision, "{what}");
             let u = first_update(sel, TimeUs(step + 1));
             assert_eq!(u.prefetched, None, "{what}");
@@ -8303,27 +8363,16 @@ pub(crate) mod tests {
         assert!(titles(&before.view).contains(&"c".to_owned()));
         assert!(!titles(&after.view).contains(&"c".to_owned()));
         let (before, after) = written(&mut sel, "a best", &|sel| {
-            let text = std::fs::read_to_string(root.join("hidden.bms")).unwrap();
-            let record = crate::bests::common::record_of(&text, 0, Vec::new());
-            let folder = records.join(crate::bests::common::hex(&record.chart.identity.sha256));
-            std::fs::create_dir_all(&folder).unwrap();
-            std::fs::write(folder.join("1-1.tprl"), replay::encode(&record)).unwrap();
+            play_saved(&root, &records);
             sel.shelf.best_writer().unwrap().request_pass().unwrap();
         });
         assert_ne!(before.view.totals, after.view.totals);
     }
 
     fn scanned(sel: &mut Selection) {
-        let target = sel.shelf.passes() + 2;
-        let begun = Instant::now();
-        while sel.shelf.passes() < target {
-            assert!(
-                begun.elapsed() < Duration::from_secs(600),
-                "the scan stopped passing"
-            );
+        two_passes(sel, |sel| {
             sel.shelf.poll(Instant::now());
-            std::thread::sleep(Duration::from_millis(2));
-        }
+        });
     }
 
     #[test]
@@ -8901,17 +8950,32 @@ pub(crate) mod tests {
         roots: Vec<std::path::PathBuf>,
         records: Option<std::path::PathBuf>,
     ) -> (Selection, Vec<std::path::PathBuf>) {
+        let mut sel = launched(dir, &roots, records);
+        let listed: usize = roots.iter().map(|r| walk_count(r)).sum();
+        settle(&mut sel);
+        if roots.len() > 1 {
+            return (sel, roots);
+        }
+        assert_eq!(sel.screen.listed(), listed, "{:?}", list(&sel));
+        (sel, roots)
+    }
+
+    fn launched(
+        dir: &std::path::Path,
+        roots: &[std::path::PathBuf],
+        records: Option<std::path::PathBuf>,
+    ) -> Selection {
         let (library, _) = open(&DataRoot::new(dir.join("data"))).unwrap();
         let shelf = Shelf::new(
             library,
-            roots.clone(),
+            roots.to_vec(),
             Duration::ZERO,
             records,
             &crate::shelf::tests::coordinator(),
         );
-        let mut sel = Selection {
+        Selection {
             shelf,
-            screen: SelectScreen::new(roots.clone()),
+            screen: SelectScreen::new(roots.to_vec()),
             menu: Arc::new(MenuQueue::default()),
             pointer: crate::pointer::PointerPass::default(),
             dropped_pointer: 0,
@@ -8951,14 +9015,7 @@ pub(crate) mod tests {
             unload_fault: None,
             #[cfg(feature = "dev-tools")]
             witness: crate::bank_witness::BankWitness::new(),
-        };
-        let listed: usize = roots.iter().map(|r| walk_count(r)).sum();
-        settle(&mut sel);
-        if roots.len() > 1 {
-            return (sel, roots);
         }
-        assert_eq!(sel.screen.listed(), listed, "{:?}", list(&sel));
-        (sel, roots)
     }
 
     fn walk_count(dir: &std::path::Path) -> usize {
@@ -8993,16 +9050,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn settle(sel: &mut Selection) {
-        let target = sel.shelf.passes() + 2;
-        let begun = Instant::now();
-        while sel.shelf.passes() < target {
-            assert!(
-                begun.elapsed() < Duration::from_secs(600),
-                "the scan stopped passing"
-            );
-            sel.shelf.poll(Instant::now());
-            std::thread::sleep(Duration::from_millis(2));
-        }
+        scanned(sel);
         sel.refresh();
     }
 
