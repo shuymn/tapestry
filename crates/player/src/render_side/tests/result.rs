@@ -5233,6 +5233,31 @@ fn a_minimized_bitmap_frame_refills_the_allowance_for_a_second_creation() {
     );
     rig.link.record_heavy(64);
     rig.link.pause_result_staging(true);
+    let creations = |rig: &Rig| -> Vec<_> {
+        rig.link
+            .heavy_record()
+            .into_iter()
+            .filter(|r| r.kind == HeavyKind::ResultCreation)
+            .collect()
+    };
+    let refilling = || rig.link.shared.refilling_frames.load(Ordering::SeqCst);
+    let gates = [rig.link.frame_gate(0), rig.link.frame_gate(2)];
+    let park = |at: usize| {
+        let (to, from) = (gates[at], gates[1 - at]);
+        to.hold(true);
+        let passed = from.passed();
+        from.hold(false);
+        assert!(
+            wait_until(|| from.passed() > passed && to.waiting()),
+            "the render thread never reached frame gate {at}"
+        );
+        from.hold(true);
+    };
+    gates[0].hold(true);
+    assert!(
+        wait_until(|| gates[0].waiting()),
+        "the render thread never held past a boundary"
+    );
     show(
         &rig.link,
         lifetime,
@@ -5240,17 +5265,17 @@ fn a_minimized_bitmap_frame_refills_the_allowance_for_a_second_creation() {
         &payload(1, Some(&a), 1_000, &[]),
         &Overlay::default(),
     );
-    let creations = |rig: &Rig| {
-        rig.link
-            .heavy_record()
-            .iter()
-            .filter(|r| r.kind == HeavyKind::ResultCreation)
-            .count()
-    };
-    assert!(
-        wait_until(|| creations(&rig) >= 1),
-        "the first view's creation"
-    );
+    for _ in 0..1_000 {
+        if !creations(&rig).is_empty() {
+            break;
+        }
+        park(1);
+        park(0);
+    }
+    let first = creations(&rig);
+    assert_eq!(first.len(), 1, "the first view's creation");
+    let refilled = refilling();
+    assert_eq!(refilled, first[0].refills, "a refill before the frame");
     let bitmap = rig.link.bitmap_frames();
     rig.link.end_result();
     rig.link.hold_result(bms_model::TimeSource::now(&rig.clock));
@@ -5262,17 +5287,38 @@ fn a_minimized_bitmap_frame_refills_the_allowance_for_a_second_creation() {
         &payload(2, Some(&b), 2_000, &[]),
         &Overlay::default(),
     );
-    let end = Instant::now() + Duration::from_secs(10);
-    while creations(&rig) < 2 {
-        assert!(
-            Instant::now() < end,
-            "the next result's creation never admitted, {} bitmap frames drawn minimized since: {:?}",
-            rig.link.bitmap_frames() - bitmap,
-            rig.link.heavy_record()
-        );
-        std::thread::sleep(Duration::from_millis(2));
+    park(1);
+    assert_eq!(
+        rig.link.bitmap_frames(),
+        bitmap + 1,
+        "the first creation's frame not a bitmap frame"
+    );
+    assert_eq!(refilling(), refilled);
+    assert_eq!(
+        creations(&rig).len(),
+        1,
+        "the next result's creation admitted with the allowance spent"
+    );
+    park(0);
+    assert!(
+        refilling() > refilled,
+        "a minimized bitmap frame refilled no allowance"
+    );
+    for _ in 0..1_000 {
+        if creations(&rig).len() > 1 {
+            break;
+        }
+        park(1);
+        park(0);
     }
-    assert!(rig.link.bitmap_frames() > bitmap, "no bitmap frame between");
+    let created = creations(&rig);
+    assert!(
+        created.len() == 2 && created[1].refills > created[0].refills,
+        "the next result's creation never admitted, {} bitmap frames drawn minimized since: {created:?}",
+        rig.link.bitmap_frames() - bitmap
+    );
+    gates[0].hold(false);
+    gates[1].hold(false);
     rig.link.pause_result_staging(false);
     rig.gate.release();
     rig.link.exit();
