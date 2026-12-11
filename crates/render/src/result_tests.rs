@@ -1220,8 +1220,6 @@ fn place_text_line(r: &mut Renderer, state: impl Fn(&Renderer) -> Option<(usize,
     panic!("the text upload placed no line");
 }
 
-/// A result committed while its text still uploads onto its own array
-/// carries that array's text cache into its slot with nothing unsettled.
 #[test]
 fn a_committed_result_settles_its_open_text_upload() {
     let mut r = offscreen(W, H);
@@ -1240,8 +1238,6 @@ fn a_committed_result_settles_its_open_text_upload() {
     assert_eq!(r.text_cache_state(ScreenKind::Result), Some((0, free)));
 }
 
-/// A selection replaced by a bundle on the same array keeps that array's
-/// text cache with nothing the replaced bundle's text upload left open.
 #[test]
 fn a_selection_replaced_on_its_array_settles_the_old_text_upload() {
     let mut r = offscreen(W, H);

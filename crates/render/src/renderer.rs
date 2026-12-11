@@ -10739,17 +10739,26 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_wait_with_nothing_submitted_keeps_the_cache() {
+    fn a_failed_wait_with_nothing_submitted_releases_only_the_placed_line() {
+        use std::sync::atomic::Ordering;
         let mut r = crate::test_common::offscreen(1_920, 1_080);
-        let (_dir, b, _) = sized_bundle(&r, 1);
+        let (_dir, b, p) = sized_bundle(&r, 1);
         crate::test_common::install(&mut r, &b, 1);
         cached_labels(&mut r, &b);
+        let (free, placed) = (r.text_cache.free(), r.text_cache.len());
         r.enter_loading(1);
-        r.prepare_loading_text(1, 1, skin_model::TextSlots::ALL, &labels("T", "", ""));
+        r.prepare_loading_text(1, 1, skin_model::TextSlots::ALL, &labels("U", "", ""));
         assert_eq!(r.loading_text_in_hand(), Some((1, 1)));
-        assert_eq!(r.text_cache.unpublished(), 0);
+        assert_eq!(r.text_cache.unpublished(), 1);
+        assert_eq!(r.text_cache.len(), placed + 1);
+        p.fail_at
+            .store(p.rasters.load(Ordering::SeqCst) + 1, Ordering::SeqCst);
         r.text_hooks.wait = Some(RenderError::Poll(wgpu::PollError::Timeout));
         let token = stage_labels(&mut r, &b, &labels("T", "", ""), 3).unwrap();
+        assert_eq!(
+            p.rasters.load(Ordering::SeqCst),
+            p.fail_at.load(Ordering::SeqCst)
+        );
         let done = r.loading_report.take().unwrap();
         assert!(
             matches!(
@@ -10761,6 +10770,8 @@ mod tests {
         );
         assert!(!r.text_cache.closed());
         assert_eq!(r.text_cache.unpublished(), 0);
+        assert_eq!((r.text_cache.free(), r.text_cache.len()), (free, placed));
+        assert_eq!(r.text_report().counts.hits, 1);
         assert!(r.text_report().notes.is_empty());
         r.commit(token).unwrap();
     }
