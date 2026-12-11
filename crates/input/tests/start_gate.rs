@@ -1,8 +1,3 @@
-//! The start gate on the input side (design.md "Play Lifecycle", the
-//! start gate): a READY candidate opens only where START and SELECT are
-//! verifiably released, a hold in READY cancels nothing, and exactly one of
-//! the commit and the cancellation wins by generation.
-
 use bms_model::TimeUs;
 use eval::ControlId;
 use input::{
@@ -23,8 +18,6 @@ fn packet(control: ControlId, value: i32) -> Packet {
     }
 }
 
-/// A keyboard recording `A`, a tap with START on Q and SELECT on W, and
-/// the tap's start gate.
 fn rig(max_held: usize) -> (SourceSet, StartGate) {
     let mut set = SourceSet::new(SourceConfig {
         max_devices: 2,
@@ -102,9 +95,6 @@ fn a_held_role_defers_the_opening_and_a_release_opens_and_arms() {
     assert_eq!(gate.state(), state(1, GatePhase::Armed));
 }
 
-/// The gate holds in the loading state only: START or SELECT pressed,
-/// held and released in READY leaves the armed candidate armed, and its
-/// transport commits it.
 #[test]
 fn a_hold_in_ready_leaves_the_armed_candidate_armed() {
     let (mut set, gate) = rig(4);
@@ -129,8 +119,6 @@ fn a_hold_after_the_commit_is_an_ordinary_press() {
     assert_eq!(gate.state(), state(1, GatePhase::Committed));
 }
 
-/// An unverified latch (a second held key does not fit the one held
-/// entry) defers an opening, and in READY cancels nothing.
 #[test]
 fn an_unverified_latch_defers_the_opening_and_cancels_nothing() {
     let (mut set, gate) = rig(1);
@@ -146,9 +134,6 @@ fn an_unverified_latch_defers_the_opening_and_cancels_nothing() {
     assert_eq!(gate.state(), state(1, GatePhase::Armed));
 }
 
-/// The commit and the cancellation race on two threads, released together
-/// each round: exactly one wins every round, and the gate ends in that
-/// winner's phase.
 #[test]
 fn a_concurrent_commit_and_cancel_have_exactly_one_winner() {
     use std::sync::{Arc, Barrier};

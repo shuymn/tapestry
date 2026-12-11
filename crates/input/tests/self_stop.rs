@@ -10,7 +10,6 @@ use std::time::{Duration, Instant};
 
 use input::{Capture, InputError, InputThread, Phase, QpcClock, SourceConfig, SourceSet, Waker};
 
-/// Sets its flag when dropped, which happens when the thread's hook is.
 struct DropFlag(Arc<AtomicBool>);
 
 impl Drop for DropFlag {
@@ -42,7 +41,6 @@ fn stopping_from_the_input_thread_detaches_it() {
         move |_, _| {
             let _keep = &flag;
             if let Ok(own) = handle_rx.try_recv() {
-                // Joining itself here would never return.
                 let stopped = own.stop();
                 result_tx
                     .send(matches!(stopped, Err(InputError::StopFromWorker)))
@@ -55,7 +53,6 @@ fn stopping_from_the_input_thread_detaches_it() {
     handle_tx.send(thread).unwrap();
     let stopped_with_error = result_rx.recv_timeout(Duration::from_secs(10));
     assert_eq!(stopped_with_error, Ok(true), "the hook did not return");
-    // The detached thread ends after that wake and drops its hook.
     let deadline = Instant::now() + Duration::from_secs(10);
     while !dropped.load(Ordering::Acquire) {
         assert!(Instant::now() < deadline, "the detached thread did not end");

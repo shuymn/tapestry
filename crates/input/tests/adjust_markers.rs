@@ -1,10 +1,3 @@
-//! The adjustment tap's markers and recoveries (design.md "Play
-//! Adjustments", order and ownership): an opening, a cancelling hold and
-//! a fence in the order the input thread decides them, a loss recovered
-//! once however long the consumer stalls, the FIFO bounded, openings
-//! revalidated against the presentation focus, the owed wake, the repeat
-//! deadlines, and the window's F1 and F2.
-
 use bms_model::TimeUs;
 use eval::ControlId;
 use input::{
@@ -34,9 +27,6 @@ fn packet(control: ControlId, value: i32) -> Packet {
     }
 }
 
-/// A keyboard recording `A`; a tap with START on Q, SELECT on W, a
-/// repeating scratch direction on Left Shift every 50 ms, and F1 and F2;
-/// the presentation focus.
 fn rig() -> (SourceSet, AdjustmentReceiver, PresentationFocus) {
     let mut set = SourceSet::new(SourceConfig {
         max_devices: 2,
@@ -83,8 +73,6 @@ fn drain(rx: &mut AdjustmentReceiver) -> Vec<TapEvent> {
     std::iter::from_fn(|| rx.pop()).map(|o| o.event).collect()
 }
 
-/// Fills the queue with ticks of a held START until only the reserved
-/// slots are left; returns the time after.
 fn fill(set: &mut SourceSet, from: i64) -> i64 {
     batch(set, from, &[packet(Q, 1)]);
     let mut at = from;
@@ -119,8 +107,6 @@ fn an_opening_is_marked_and_a_hold_in_ready_cancels_nothing() {
                 generation: 7,
                 origin: TimeUs(2_020)
             },
-            // The hold alone: the start gate holds in the loading state
-            // only.
             TapEvent::Press(START),
         ]
     );
@@ -174,7 +160,6 @@ fn a_loss_between_sampling_and_the_boundary_defers_the_opening() {
     let (mut set, mut rx, focus) = rig();
     batch(&mut set, 10, &[]);
     set.begin_batch(TimeUs(20));
-    // Away and back after the batch sampled the focus.
     focus.set(false);
     focus.set(true);
     assert!(set.open_candidate(TimeUs(20), TimeUs(2_020), 1).is_none());
@@ -185,7 +170,6 @@ fn a_loss_between_sampling_and_the_boundary_defers_the_opening() {
             .any(|e| matches!(e, TapEvent::Opened { .. })),
         "nothing opened"
     );
-    // The next batch samples the loss; the opening goes ahead.
     set.begin_batch(TimeUs(30));
     assert!(set.open_candidate(TimeUs(30), TimeUs(2_030), 1).is_some());
     set.end_batch(TimeUs(31));
@@ -230,11 +214,7 @@ fn an_unverified_baseline_verifies_no_hold() {
 fn a_second_loss_before_flush_extends_the_region() {
     let (mut set, mut rx, focus) = rig();
     let at = fill(&mut set, 10);
-    // The queue has only its reserved slots: a released SELECT is lost,
-    // and the recovery takes two of them.
     batch(&mut set, at + 1, &[packet(W, 1)]);
-    // Two more losses: the first makes a second recovery in the reserved
-    // slots left, the other extends it while it waits for room.
     batch(&mut set, at + 2, &[packet(W, 0)]);
     focus.set(false);
     focus.set(true);
@@ -245,7 +225,6 @@ fn a_second_loss_before_flush_extends_the_region() {
         "the first region went at once"
     );
     assert!(rx.owed(), "the second waits, extended");
-    // Room again: whatever waited goes, once, with the held set now.
     set.tick_presentation(TimeUs(at + 4));
     let after = drain(&mut rx);
     assert!(!rx.owed());
@@ -264,9 +243,6 @@ fn a_second_loss_before_flush_extends_the_region() {
 fn a_second_loss_after_an_unconsumed_pair_queues_one_owed_recovery() {
     let (mut set, mut rx, _) = rig();
     let at = fill(&mut set, 10);
-    // Loss 1 sends its pair into the reserved slots at once; losses 2 and
-    // 3 after it was sent, the consumer still stalled, make one recovery
-    // that waits for room.
     batch(&mut set, at + 1, &[packet(W, 1)]);
     batch(&mut set, at + 2, &[packet(W, 0)]);
     batch(&mut set, at + 3, &[packet(W, 1)]);
@@ -278,7 +254,6 @@ fn a_second_loss_after_an_unconsumed_pair_queues_one_owed_recovery() {
         .rev()
         .take(4)
         .collect();
-    // The last entries the queue took are recoveries, nothing between.
     assert!(
         tail.iter()
             .all(|e| matches!(e, TapEvent::Lost | TapEvent::Resync { .. })),
@@ -309,8 +284,6 @@ fn markers_never_exceed_five_under_a_stalled_consumer() {
     set.end_batch(TimeUs(21));
     drain(&mut rx);
     let at = fill(&mut set, 30);
-    // With only the reserved slots left: a hold, a fence and repeated
-    // focus losses.
     batch(&mut set, at + 1, &[packet(W, 1)]);
     set.adjustment_mut().unwrap().fence(1, TimeUs(at + 2));
     for k in 0..10 {
@@ -321,7 +294,6 @@ fn markers_never_exceed_five_under_a_stalled_consumer() {
     let taken = drain(&mut rx);
     let reserved_used = taken.len() - (ADJUST_QUEUE - RESERVED);
     assert!(reserved_used <= RESERVED, "{reserved_used}");
-    // The rest flushes in order once there is room, the recovery last.
     set.tick_presentation(TimeUs(at + 100));
     let rest: Vec<_> = drain(&mut rx).into_iter().filter(markers).collect();
     assert!(rest.len() <= 5, "{rest:?}");
@@ -333,14 +305,10 @@ fn an_opening_replies_without_waiting_for_the_consumer() {
     let (mut set, mut rx, _) = rig();
     batch(&mut set, 10, &[]);
     let at = fill(&mut set, 20);
-    // Released while the queue is full, and more losses: the reserved
-    // slots hold two recoveries, and a third waits for room.
     batch(&mut set, at + 1, &[packet(Q, 0)]);
     batch(&mut set, at + 2, &[packet(W, 1)]);
     batch(&mut set, at + 3, &[packet(W, 0)]);
     assert!(rx.owed());
-    // The opening is decided at once and owed behind the recovery, not
-    // waited for.
     set.begin_batch(TimeUs(at + 4));
     assert!(
         set.open_candidate(TimeUs(at + 4), TimeUs(at + 2_000), 1)
@@ -376,8 +344,6 @@ fn a_drain_before_the_owed_flag_is_published_is_seen_by_the_recheck() {
     batch(&mut set, at + 2, &[packet(W, 0)]);
     batch(&mut set, at + 3, &[packet(W, 1)]);
     assert!(rx.owed());
-    // The consumer drains everything: the next wake flushes, and after
-    // any drain that sees `owed`, the consumer wakes the producer.
     drain(&mut rx);
     assert!(rx.owed(), "still published until the producer runs");
     set.tick_presentation(TimeUs(at + 4));
@@ -391,7 +357,6 @@ fn a_held_scratch_is_due_its_repeats_through_silent_idle() {
     batch(&mut set, 0, &[]);
     batch(&mut set, 1_000, &[packet(Q, 1), packet(SHIFT, 1)]);
     drain(&mut rx);
-    // No packets: the tap's deadlines alone wake the thread.
     let mut now = 1_000;
     let mut ticks = Vec::new();
     while now < 601_000 {
@@ -405,8 +370,6 @@ fn a_held_scratch_is_due_its_repeats_through_silent_idle() {
                 .map(|o| o.at.0),
         );
     }
-    // The press's group closes 1 µs later; then a tick at every repeat,
-    // each closed 1 µs later too.
     let expected: Vec<i64> = std::iter::once(1_001)
         .chain((1..=12).flat_map(|k| [1_000 + k * 50_000, 1_001 + k * 50_000]))
         .filter(|&t| t < 601_001)
@@ -424,7 +387,6 @@ fn deadlines_are_suspended_while_a_recovery_waits() {
     }
     assert!(rx.owed());
     assert_eq!(set.next_due(), None, "no deadline while blocked");
-    // Bounded wakes: however often the thread is woken, nothing loops.
     for k in 0..100 {
         set.tick_presentation(TimeUs(at + 10 + k));
         assert_eq!(set.next_due(), None);
@@ -448,8 +410,6 @@ fn window_keys_overflow_at_65_and_recover_with_a_suppressed_baseline() {
         assert!(keys.key(1, WindowKeyEvent::Repeat, false));
     }
     assert!(!keys.key(1, WindowKeyEvent::Repeat, false), "the 65th");
-    // While the input thread has not caught up, events show only in the
-    // held keys.
     assert!(!keys.key(1, WindowKeyEvent::Release, false));
     assert!(!keys.key(0, WindowKeyEvent::Press, false));
     set.tick_presentation(TimeUs(20));
@@ -467,7 +427,6 @@ fn window_keys_overflow_at_65_and_recover_with_a_suppressed_baseline() {
             },
         ]
     );
-    // Acknowledged: the window queues again, and its next events follow.
     assert!(keys.key(0, WindowKeyEvent::Release, false));
     set.tick_presentation(TimeUs(30));
     assert_eq!(
@@ -510,7 +469,6 @@ fn a_recovery_takes_the_window_keys_as_the_window_holds_them() {
     keys.key(1, WindowKeyEvent::Press, false);
     set.tick_presentation(TimeUs(20));
     assert!(drain(&mut rx).contains(&TapEvent::Press(FASTER)));
-    // Focus goes; the window makes up F2's release; F2 is released away.
     focus.set(false);
     keys.key(1, WindowKeyEvent::Release, true);
     set.tick_presentation(TimeUs(30));
@@ -524,39 +482,29 @@ fn a_recovery_takes_the_window_keys_as_the_window_holds_them() {
         }),
         "{back:?}"
     );
-    // The first fresh press acts.
     keys.key(1, WindowKeyEvent::Press, false);
     set.tick_presentation(TimeUs(50));
     assert!(drain(&mut rx).contains(&TapEvent::Press(FASTER)));
 }
 
-/// Owed state × focus: a repeat's closing tick (`unclosed`) is not owed
-/// while focus is away, and nothing is due then; on return the deadlines
-/// lie ahead, so the thread never wakes at once again and again.
 #[test]
 fn a_repeat_due_while_focus_is_away_leaves_no_elapsed_deadline() {
     let (mut set, mut rx, focus) = rig();
     batch(&mut set, 0, &[packet(SHIFT, 1)]);
     set.tick_presentation(TimeUs(1));
     drain(&mut rx);
-    // Focus goes before the next repeat; the repeat's deadline passes.
     focus.set(false);
     set.tick_presentation(TimeUs(10_000));
     set.tick_presentation(TimeUs(50_000));
     assert_eq!(set.next_due(), None, "nothing is due while away");
     set.tick_presentation(TimeUs(50_001));
     assert_eq!(set.next_due(), None);
-    // Back: the next deadline lies ahead of now.
     focus.set(true);
     set.tick_presentation(TimeUs(60_000));
     let due = set.next_due().expect("the held scratch repeats");
     assert!(due > TimeUs(60_000), "{due:?}");
 }
 
-/// Owed state × focus: an overflow's acknowledged baseline owed behind a
-/// recovery that cannot flush yields to a focus change: F2, held at the
-/// acknowledgement, released while focus was away, is not held on return,
-/// and its next press acts.
 #[test]
 fn a_focus_change_replaces_an_owed_overflow_baseline() {
     let (mut set, mut rx, focus) = rig();
@@ -568,8 +516,6 @@ fn a_focus_change_replaces_an_owed_overflow_baseline() {
     keys.key(1, WindowKeyEvent::Press, false);
     set.tick_presentation(TimeUs(20));
     assert!(drain(&mut rx).contains(&TapEvent::Press(FASTER)));
-    // The queue full but for one slot, nothing owed: ticks of the held F2
-    // up to the reserved slots, then four fences in them.
     let mut at = 30;
     for _ in 0..ADJUST_QUEUE - RESERVED {
         at += 1;
@@ -579,15 +525,11 @@ fn a_focus_change_replaces_an_owed_overflow_baseline() {
         set.adjustment_mut().unwrap().fence(k, TimeUs(at + 1));
     }
     assert!(!rx.owed());
-    // The window's queue overflows with F2 held: the acknowledgement's
-    // recovery waits for room.
     for _ in 0..=WINDOW_KEYS {
         keys.key(1, WindowKeyEvent::Repeat, false);
     }
     set.tick_presentation(TimeUs(at + 2));
     assert!(rx.owed());
-    // Away; the window makes up F2's release; back before the recovery
-    // went.
     focus.set(false);
     keys.key(1, WindowKeyEvent::Release, true);
     set.tick_presentation(TimeUs(at + 3));

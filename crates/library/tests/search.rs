@@ -1,6 +1,3 @@
-//! Searching and sorting self-made chart files scanned from a temporary
-//! folder.
-
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
@@ -28,9 +25,7 @@ impl Fixture {
         self.dir.path().join("library.db")
     }
 
-    /// Writes a chart whose header holds `lines`, each `NAME value`.
     fn chart(&self, relative: &str, lines: &[&str]) -> PathBuf {
-        // An invisible key 6 object: listed, with no note to judge.
         let mut text = String::from("#PLAYER 1\n#00138:01\n");
         for line in lines {
             text.push('#');
@@ -80,7 +75,6 @@ fn search(lib: &Library, text: &str, sort: Sort, by_folder: bool) -> Vec<PathBuf
         .collect()
 }
 
-/// The titles `text` finds, sorted.
 fn found(lib: &Library, text: &str) -> Vec<String> {
     let mut titles: Vec<String> = search_limited(lib, text, Sort::Title, false, usize::MAX)
         .into_iter()
@@ -109,20 +103,15 @@ fn search_folds_width_and_kana() {
     for query in ["テスト", "てすと", "ﾃｽﾄ", "テす"] {
         assert_eq!(found(&lib, query), all_test, "query {query}");
     }
-    // No transliteration.
     assert_eq!(found(&lib, "tesuto"), Vec::<String>::new());
     assert_eq!(found(&lib, "beat"), titles(&["ＢＥＡＴ　テスト"]));
     assert_eq!(found(&lib, "Beat テ"), titles(&["ＢＥＡＴ　テスト"]));
-    // Half-width voiced kana composes under NFKC.
     assert_eq!(found(&lib, "がーる"), titles(&["ﾃｽﾄ ｶﾞｰﾙ"]));
     assert_eq!(found(&lib, "ガー"), titles(&["ﾃｽﾄ ｶﾞｰﾙ"]));
-    // The artist is searched as well.
     assert_eq!(found(&lib, "MAKER"), titles(&["てすと"]));
     assert_eq!(found(&lib, "ma"), titles(&["てすと"]));
 }
 
-/// A two-character kanji query (the `LIKE` path) matches only the fields
-/// holding both characters together, not one sharing the second.
 #[test]
 fn a_two_kanji_query_needs_both_characters() {
     let fx = Fixture::new();
@@ -145,7 +134,6 @@ fn search_is_literal_for_punctuation_quotes_and_wildcards() {
         "a_b",
         "ＡＢＣあいう",
         "abcアイウ",
-        // Decoys that an operator, a wildcard or a dropped quote would find.
         "ab",
         "a b",
         "say hi",
@@ -163,7 +151,6 @@ fn search_is_literal_for_punctuation_quotes_and_wildcards() {
         ("100%", &["100%"]),
         ("a_b", &["a_b"]),
         ("ＡＢＣあいう", &["ＡＢＣあいう", "abcアイウ"]),
-        // Shorter queries go through `LIKE`.
         ("%", &["100%"]),
         ("0%", &["100%"]),
         ("_", &["a_b"]),
@@ -182,8 +169,6 @@ fn control_characters_are_dropped_from_headers_and_queries() {
     fx.chart("1.bms", &["TITLE ab"]);
     fx.chart("2.bms", &["TITLE other"]);
     let lib = fx.scanned();
-    // A header's NUL is dropped: text on both sides of it is found, short
-    // or long, and so is text across it.
     for query in ["tail", "ta", "l", "dtai", "head"] {
         assert_eq!(
             found(&lib, query),
@@ -191,8 +176,6 @@ fn control_characters_are_dropped_from_headers_and_queries() {
             "query {query:?}"
         );
     }
-    // A query's control characters are dropped too: one of nothing else
-    // finds every chart, and one with text finds that text.
     for query in ["\0", "\0\u{1F}\n"] {
         assert_eq!(found(&lib, query).len(), 3, "query {query:?}");
     }
@@ -205,16 +188,12 @@ fn control_characters_are_dropped_from_headers_and_queries() {
 #[test]
 fn a_control_between_a_base_and_its_mark_does_not_keep_them_apart() {
     let fx = Fixture::new();
-    // Half-width カ and voiced mark compose under NFKC unless a control
-    // stands between them.
     fx.chart("0.bms", &["TITLE ｶ\0ﾞab"]);
     fx.chart("1.bms", &["TITLE ギャ"]);
     let lib = fx.scanned();
-    // Short (`LIKE`) and long (FTS5) queries without the control.
     for query in ["ガa", "がab", "ｶﾞab"] {
         assert_eq!(found(&lib, query), titles(&["ｶ\0ﾞab"]), "query {query:?}");
     }
-    // A query with a control between base and mark finds composed text.
     for query in ["ｷ\u{1}ﾞ", "ｷ\u{1}ﾞｬ"] {
         assert_eq!(found(&lib, query), titles(&["ギャ"]), "query {query:?}");
     }
@@ -226,14 +205,12 @@ fn a_control_between_a_base_and_its_mark_does_not_keep_them_apart() {
 #[test]
 fn long_query_requires_exact_containment() {
     let fx = Fixture::new();
-    // The trigram tokenizer reads U+FFFE as U+FFFD; these sort first.
     for i in 0..3 {
         fx.chart(&format!("{i}.bms"), &["TITLE a\u{FFFD}b"]);
     }
     fx.chart("9.bms", &["TITLE xa\u{FFFE}by"]);
     let lib = fx.scanned();
     assert_eq!(found(&lib, "a\u{FFFE}b"), titles(&["xa\u{FFFE}by"]));
-    // The limit counts only exact matches.
     let first = search_limited(&lib, "a\u{FFFE}b", Sort::Title, false, 1);
     assert_eq!(first.len(), 1);
     assert_eq!(first[0].header.title.as_deref(), Some("xa\u{FFFE}by"));
@@ -253,7 +230,6 @@ fn short_query_matches_substring() {
     assert_eq!(found(&lib, "ん"), titles(&["ガンマ"]));
     assert_eq!(found(&lib, "T"), titles(&["Beta", "Delta"]));
     assert_eq!(found(&lib, "ey"), titles(&["Delta"]));
-    // No match spans two fields: the title's end and the subtitle.
     assert_eq!(found(&lib, "ax"), Vec::<String>::new());
     assert_eq!(found(&lib, "hax"), Vec::<String>::new());
     assert_eq!(found(&lib, "x"), titles(&["Alpha"]));
@@ -290,9 +266,6 @@ fn sort_by_artist_then_title_with_no_artist_last() {
     );
 }
 
-/// Levels that read as integers (an optional sign and ASCII digits, within
-/// `i32`) by their value, equal values by their text; then other text,
-/// longer digit strings and other scripts' digits included; then none.
 #[test]
 fn sort_by_level_integers_then_text_then_none() {
     let fx = Fixture::new();
@@ -303,7 +276,6 @@ fn sort_by_level_integers_then_text_then_none() {
     let star = fx.chart("4.bms", &["TITLE a", "PLAYLEVEL ★3"]);
     let question = fx.chart("5.bms", &["TITLE a", "PLAYLEVEL ?"]);
     let none = fx.chart("6.bms", &["TITLE a"]);
-    // Past `i32`, so text, as the level they show is 0.
     let over_b = fx.chart("7.bms", &["TITLE a", "PLAYLEVEL 10000000000000000000"]);
     let over_a = fx.chart("8.bms", &["TITLE b", "PLAYLEVEL 9223372036854775808"]);
     let over_a0 = fx.chart("9.bms", &["TITLE c", "PLAYLEVEL 0009223372036854775808"]);
@@ -333,7 +305,6 @@ fn sort_by_level_integers_then_text_then_none() {
             seven_b,
             twelve,
             max,
-            // The text by its bytes.
             signs,
             under,
             over_a0,
@@ -404,7 +375,6 @@ fn limit_bounds_the_results() {
     for text in ["", "s", "song"] {
         assert_eq!(first(text, 2), paths[..2], "query {text}");
         assert_eq!(first(text, 0), Vec::<PathBuf>::new());
-        // The largest limit allocates only for the rows there are.
         assert_eq!(first(text, usize::MAX), paths);
     }
 }
@@ -432,7 +402,6 @@ fn rescan_changes_and_removals_update_the_search() {
     assert_eq!(found(&lib, "other root"), Vec::<String>::new());
     assert_eq!(found(&lib, "ol"), Vec::<String>::new());
 
-    // The index itself holds no entry of a removed or replaced text.
     let raw = rusqlite::Connection::open(fx.db()).unwrap();
     let indexed = |phrase: &str| -> i64 {
         raw.query_row(
@@ -482,7 +451,6 @@ fn a_query_reads_committed_rows_without_waiting_for_the_writer() {
 }
 
 impl Fixture {
-    /// Writes a chart of exactly `text` under the root.
     fn file(&self, relative: &str, text: &str) -> PathBuf {
         let path = self.root.join(relative);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -490,14 +458,11 @@ impl Fixture {
         path
     }
 
-    /// A listed chart of this title.
     fn listed(&self, relative: &str, title: &str) -> PathBuf {
         self.file(relative, &format!("#TITLE {title}\n#00138:01\n"))
     }
 }
 
-/// Only 7-key charts are listed, by every filter and order; the index and the
-/// bests keep every chart.
 #[test]
 fn only_seven_key_charts_are_listed() {
     let fx = Fixture::new();
@@ -510,7 +475,6 @@ fn only_seven_key_charts_are_listed() {
     let path: &Path = &seven;
     for sort in [Sort::Title, Sort::Artist, Sort::Level, Sort::Modified] {
         for by_folder in [false, true] {
-            // Every chart, a phrase and a short query.
             for text in ["", "song here", "so"] {
                 assert_eq!(search(&lib, text, sort, by_folder), [path], "{text:?}");
             }
@@ -525,7 +489,6 @@ fn only_seven_key_charts_are_listed() {
     assert_eq!(listed, [path]);
 }
 
-/// Top's one root's key, and its level.
 fn root_level(lib: &Library) -> (library::FolderKey, library::Level) {
     let top = lib.top().unwrap();
     assert_eq!(top.len(), 1);
@@ -534,7 +497,6 @@ fn root_level(lib: &Library) -> (library::FolderKey, library::Level) {
     (key, level)
 }
 
-/// The names and counts of a level's folder rows.
 fn rows(level: &library::Level) -> Vec<(&str, u64)> {
     level
         .folders
@@ -551,25 +513,18 @@ fn chart_titles(level: &library::Level) -> Vec<&str> {
         .collect()
 }
 
-/// A level by the table of design.md "Play Lifecycle", Selection: a song
-/// folder has no row and its charts are its parent's.
 #[test]
 fn a_song_folder_has_no_level_and_its_charts_are_its_parents() {
     let fx = Fixture::new();
-    // In a shard: two song folders, their charts in one order.
     fx.listed("shard/song1/a.bms", "b");
     fx.listed("shard/song1/b.bms", "d");
     fx.listed("shard/song2/c.bms", "c");
-    // A root's direct chart, and a song folder directly under the root.
     fx.listed("direct.bms", "e");
     fx.listed("song0/x.bms", "a");
-    // Nested: the leaf flattens once, its parent stays a row.
     fx.listed("outer/inner/n.bms", "n");
-    // Mixed: its own charts, its song folder's, and a row for what is deeper.
     fx.listed("mixed/own.bms", "o");
     fx.listed("mixed/sub/s.bms", "s");
     fx.listed("mixed/deep/er/z.bms", "z");
-    // Hidden charts: no row, no level, and they do not make a subfolder.
     fx.file("hidden/five.bms", "#TITLE h\n#00111:01\n");
     fx.listed("song3/y.bms", "y");
     fx.file("song3/below/five.bms", "#TITLE h\n#00111:01\n");
@@ -600,8 +555,6 @@ fn a_song_folder_has_no_level_and_its_charts_are_its_parents() {
     assert_eq!(chart_titles(&child(&mixed, "deep")), ["z"]);
 }
 
-/// A folder's identity is its path: equal titles in two folders stay two
-/// folders' charts, and its charts' titles need not be alike.
 #[test]
 fn a_title_groups_nothing() {
     let fx = Fixture::new();
@@ -617,11 +570,9 @@ fn a_title_groups_nothing() {
         .iter()
         .map(|c| c.path.file_name().unwrap().to_str().unwrap())
         .collect();
-    // Ties by path; another folder's chart between one folder's.
     assert_eq!(names, ["a.bms", "c.bms", "b.bms"]);
 }
 
-/// A sibling sharing a folder's text as a prefix is no child of it.
 #[test]
 fn a_level_leaves_out_a_sibling_sharing_its_prefix() {
     let fx = Fixture::new();
@@ -637,7 +588,6 @@ fn a_level_leaves_out_a_sibling_sharing_its_prefix() {
     assert_eq!(chart_titles(&a), ["x"]);
 }
 
-/// A level past its limit lists the first rows and says so, folders first.
 #[test]
 fn a_level_stops_at_its_limit() {
     let fx = Fixture::new();
@@ -665,8 +615,6 @@ fn a_level_stops_at_its_limit() {
     );
 }
 
-/// A hidden chart sorting first takes no place under a limit: the limit counts
-/// only listed charts, by every filter, and in a level.
 #[test]
 fn a_hidden_chart_takes_no_place_under_a_limit() {
     let fx = Fixture::new();
@@ -689,8 +637,6 @@ fn a_hidden_chart_takes_no_place_under_a_limit() {
     assert!(!level.more);
 }
 
-/// Inserts listed charts (path, folder, title) under `root` directly: more
-/// than a test's scan should write, in folders no temporary folder can spell.
 fn insert_listed(db: &Path, root: &str, charts: &[(String, String, &str)]) {
     let mut conn = rusqlite::Connection::open(db).unwrap();
     let tx = conn.transaction().unwrap();
@@ -714,9 +660,6 @@ fn insert_listed(db: &Path, root: &str, charts: &[(String, String, &str)]) {
     tx.commit().unwrap();
 }
 
-/// A level's order is global over its song folders, however many there are:
-/// here the first chart is in the last folder, past SQLite's limit on
-/// parameters.
 #[test]
 fn a_levels_order_reaches_its_last_song_folder() {
     const FOLDERS: usize = 33_000;
@@ -738,8 +681,6 @@ fn a_levels_order_reaches_its_last_song_folder() {
     assert!(level.more);
 }
 
-/// A root that ends in its separator, a drive's or a share's, may directly
-/// hold charts: each is counted once and listed once.
 #[test]
 fn a_chart_at_a_drive_or_share_root_is_counted_once() {
     let sep = std::path::MAIN_SEPARATOR;
@@ -771,8 +712,6 @@ fn a_chart_at_a_drive_or_share_root_is_counted_once() {
     }
 }
 
-/// Spellings of one root are one stored root; two roots each list theirs; a
-/// replaced root's rows go, and an unreadable one's stay.
 #[test]
 fn roots_are_stored_by_one_spelling() {
     let fx = Fixture::new();
@@ -785,7 +724,6 @@ fn roots_are_stored_by_one_spelling() {
     )
     .unwrap();
     let (lib, _) = Library::open(&fx.db()).unwrap();
-    // A trailing separator.
     scan(&lib, &[fx.root.join("")]);
     let top = lib.top().unwrap();
     assert_eq!(top.len(), 1);
@@ -798,18 +736,15 @@ fn roots_are_stored_by_one_spelling() {
         let slashes = PathBuf::from(fx.root.to_str().unwrap().replace('\\', "/"));
         assert_eq!(scan_read(&lib, &[slashes]), 0, "one spelling of the root");
     }
-    // Two roots.
     scan(&lib, &[fx.root.clone(), other.clone()]);
     let top = lib.top().unwrap();
     let names: Vec<_> = top.iter().map(|f| f.name.as_str()).collect();
     assert_eq!(names, ["other", "songs"]);
     let level = lib.level(&top[0].key, Sort::Title, 10).unwrap();
     assert_eq!(rows(&level), [("deep", 1)]);
-    // Unreadable: its rows and its row stay.
     fs::rename(&other, fx.dir.path().join("moved")).unwrap();
     scan(&lib, &[fx.root.clone(), other.clone()]);
     assert_eq!(lib.top().unwrap().len(), 2);
-    // Replaced: they go.
     scan(&lib, std::slice::from_ref(&fx.root));
     let top = lib.top().unwrap();
     assert_eq!(top.len(), 1);
@@ -824,7 +759,6 @@ fn scan_read(lib: &Library, roots: &[PathBuf]) -> u64 {
         .read
 }
 
-/// Schema 1 as it was created: `charts` without the search columns.
 const SCHEMA_1: &str = "
     CREATE TABLE roots (id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE);
     CREATE TABLE charts (

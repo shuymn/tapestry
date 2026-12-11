@@ -1,15 +1,3 @@
-//! After construction and `open_recording`, batches allocate nothing:
-//! packets, pushes, publications, device changes, arrivals, overflow and
-//! focus rejection, a scripted connect and reconnect, the wake loop with
-//! its cut drains, and the controller's menu (steps, bursts, a full queue
-//! and a removal) with the panels' level published and sent with its
-//! events.
-//!
-//! A counting global allocator counts allocations made on threads that opted
-//! in (a thread-local flag), so the test harness's own threads do not
-//! disturb the count. This file holds a single test for the same reason.
-//! Profiles and the positive control: design.md "Scope of No Allocation".
-
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::sync::Arc;
@@ -61,7 +49,6 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static GLOBAL: Counting = Counting;
 
-/// A virtual clock in µs.
 #[derive(Clone)]
 struct Clock(Arc<AtomicI64>);
 
@@ -71,8 +58,6 @@ impl TimeSource for Clock {
     }
 }
 
-/// Waits that return in turn for input, the event and the timer, each
-/// 50 µs later.
 struct Stub {
     clock: Clock,
     n: u32,
@@ -117,7 +102,6 @@ fn batches_do_not_allocate() {
     };
 
     TRACK.with(|t| t.set(true));
-    // The count works: an allocation that escapes is counted in any profile.
     drop(std::hint::black_box(vec![1u8; 8]));
     assert_eq!(ALLOCS.swap(0, Ordering::Relaxed), 1);
     let mut popped = 0;
@@ -126,7 +110,6 @@ fn batches_do_not_allocate() {
         let c = controls[(t % 3) as usize];
         set.packet(&key(0, c, 1));
         set.packet(&key(0, c, 0));
-        // Holds every control at once on device 1: beyond `max_held`.
         set.packet(&key(1, c, 1));
         if t == 500 {
             set.connect(DeviceId(10), DeviceKind::Controller);
@@ -134,13 +117,10 @@ fn batches_do_not_allocate() {
             set.disconnect(DeviceId(2));
         }
         set.end_batch(TimeUs(t * 10 + 1));
-        // Device 1's queue is never drained, so it overflows.
         while readers[0].pop().is_some() {
             popped += 1;
         }
     }
-    // A scripted connect, disconnect and reconnect while recording is open;
-    // the script is built outside the counted section.
     TRACK.with(|t| t.set(false));
     let item = |at, action| ScriptItem {
         at: TimeUs(at),
@@ -173,8 +153,6 @@ fn batches_do_not_allocate() {
     assert!(set.gate().is_tripped());
     set.gate_mut().reset();
 
-    // The wake loop: every kind of wake, with cut drains, on a virtual
-    // clock; its report and state are made outside the counted section.
     let clock = Clock(Arc::new(AtomicI64::new(30_000)));
     let stop = AtomicBool::new(false);
     let mut waiter = Stub {
@@ -194,7 +172,6 @@ fn batches_do_not_allocate() {
         &mut report,
         |now, may_read| {
             wakes += 1;
-            // Every tenth wake has more queued than one drain reads.
             let mut queued = if wakes.is_multiple_of(10) { 1_500 } else { 3 };
             let (published, n) = cadence::batch(&clock, &mut set, now, may_read, |set, budget| {
                 if queued == 0 {
@@ -232,12 +209,6 @@ fn batches_do_not_allocate() {
     pad_does_not_allocate();
 }
 
-/// The controller's menu on the input thread: buttons, axis steps with
-/// multi-step reports, a relative burst past the queue's room, a full
-/// queue, a background packet, the menu turned off and on, a scratch
-/// direction held and repeating at each wake, and the controller's removal
-/// and reconnection. The set and the tap are made
-/// outside the counted section.
 fn menu_does_not_allocate() {
     let product = HidProduct {
         vendor_id: 1,
@@ -277,7 +248,6 @@ fn menu_does_not_allocate() {
     .unwrap();
     let pad = DeviceId(30);
     set.set_menu(tap);
-    // The confirming button is START too: the panels' level follows it.
     let (mut adjust, _rx) = input::adjustment_queue(input::AdjustmentBindings {
         controls: vec![(
             input::TapControl::Controller {
@@ -291,16 +261,12 @@ fn menu_does_not_allocate() {
     })
     .unwrap();
     adjust.set_panel_roles(1, 0);
-    // START is a tuning control: its presses and releases write the
-    // activity record.
     adjust.set_tuning_controls(1);
     let record = std::sync::Arc::new(input::ActivityRecord::default());
     adjust.set_activity(std::sync::Arc::clone(&record));
     let level = adjust.panel_level();
     set.set_adjustment(adjust);
     let mut opened = 0_u64;
-    // The wheel filtered as absolute, as `device.toml` can set it, through
-    // the report reader.
     set.set_axis_mode(product, vec![wheel], false);
     let layout = HidLayout {
         collection: 0,
@@ -320,7 +286,6 @@ fn menu_does_not_allocate() {
 
     TRACK.with(|t| t.set(true));
     for _ in 0..2 {
-        // Connected (again, in the second round) as the adapter does.
         set.begin_batch(TimeUs(40_000));
         set.connect(pad, DeviceKind::Controller);
         set.set_product(pad, product);
@@ -331,14 +296,12 @@ fn menu_does_not_allocate() {
             set.begin_batch(TimeUs(40_001));
             set.packet(&packet(ControlId(1 + t.unsigned_abs() % 2), 1));
             set.packet(&packet(ControlId(1 + t.unsigned_abs() % 2), 0));
-            // Five forward per report: two steps and a remainder.
             set.packet(&packet(x, (t * 5) % 256));
             set.packet(&Packet {
                 background: true,
                 ..packet(ControlId(1), 1)
             });
             if t % 50 == 0 {
-                // A burst far past the queue's room.
                 set.packet(&packet(wheel, -127));
             }
             let axes = [None, Some(t % 3)];
@@ -353,7 +316,6 @@ fn menu_does_not_allocate() {
             let held = t % 7 != 0;
             set.adjustment_mut().unwrap().publish_panels(held, 0);
             opened += u64::from(level.read().open().is_some());
-            // Read only every fortieth batch, so the queue fills.
             if t % 40 == 0 {
                 while menu.pop_panel().is_some() {
                     popped += 1;
@@ -364,8 +326,6 @@ fn menu_does_not_allocate() {
                 set.menu_mut().unwrap().set_active(true);
             }
         }
-        // A scratch direction held over many repeats, then released, with
-        // the thread's wake every 10 ms.
         for k in 0..200_i64 {
             let at = TimeUs(50_000 + k * 10_000);
             if k % 100 == 0 || k % 100 == 80 {
@@ -394,11 +354,6 @@ fn menu_does_not_allocate() {
     assert_eq!(ALLOCS.load(Ordering::Relaxed), 0);
 }
 
-/// START and SELECT as session commands (design.md "Controller Play
-/// Loop"): holds that reach their deadline, holds released early, single
-/// presses in a meaning that posts them, a change of meaning, a focus loss
-/// and the holding keyboard's removal, each wake taking what was decided.
-/// The set, the tap and the scene are made outside the counted section.
 fn pad_does_not_allocate() {
     let start = ControlId(0x12);
     let select = ControlId(0x11);
@@ -450,7 +405,6 @@ fn pad_does_not_allocate() {
                 2 => input::PadMeaning::Tail,
                 _ => input::PadMeaning::Leave,
             });
-            // Both held; released early every third time.
             set.begin_batch(TimeUs(t));
             set.packet(&key(start, 1));
             set.packet(&key(select, 1));
@@ -462,7 +416,6 @@ fn pad_does_not_allocate() {
             set.packet(&key(start, 0));
             set.packet(&key(select, 0));
             set.end_batch(TimeUs(t + 400_000));
-            // One alone.
             set.begin_batch(TimeUs(t + 500_000));
             set.packet(&key(select, 1));
             set.end_batch(TimeUs(t + 500_000));
@@ -476,7 +429,6 @@ fn pad_does_not_allocate() {
             posts += u64::from(set.take_pad(TimeUs(t + 600_000)).is_some());
             while rx.pop().is_some() {}
         }
-        // Removed while holding START.
         set.begin_batch(TimeUs(base + 900_000_000));
         set.packet(&key(start, 1));
         set.disconnect(keyboard);

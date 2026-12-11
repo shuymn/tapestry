@@ -1,7 +1,3 @@
-//! Personal bests (design.md "Personal Bests"): live plays and the bests
-//! phase of a scan pass count saved records of self-made charts, by one
-//! ingest, under the stored interpretation.
-
 mod common;
 
 use std::fs;
@@ -17,8 +13,6 @@ use library::{
 };
 use replay::{EndStatus, InitialGauge, PlayRecord, PlayType, Practice};
 
-/// A database of the version before: deleted and rebuilt; its loudness goes,
-/// the bests come back from the records, whose bytes do not change.
 #[test]
 fn schema_5_is_rebuilt_with_its_bests_from_the_records() {
     let fx = Fixture::new();
@@ -69,15 +63,12 @@ fn completed_full_play_updates_the_best() {
     fx.chart("a.bms", CHART);
     let lib = fx.open();
     fx.pass(&lib);
-    // 30 ms late: every note GREAT (EX 3), still a
-    // FULL COMBO with both tapestry gauges cleared.
     let first = played(30);
     let (rel, _) = fx.save(&first, "1-1.tprl");
     let Ingested::Counted { previous, current } = fx.live(&lib, &rel, CHART, &first) else {
         panic!("not counted");
     };
     assert_eq!(previous, None);
-    // The play kept: its own breakdown, under its body hash.
     let late_play = current.best.as_ref().unwrap().play;
     assert_eq!(
         late_play.body_sha256,
@@ -104,7 +95,6 @@ fn completed_full_play_updates_the_best() {
     };
     assert_eq!(current, late);
     assert_eq!(score_of(&lib, &first), Some(late.clone()));
-    // On time: every note PERFECT, which raises the EX.
     let better = played(0);
     let (rel, _) = fx.save(&better, "2-1.tprl");
     let Ingested::Counted { previous, current } = fx.live(&lib, &rel, CHART, &better) else {
@@ -127,8 +117,6 @@ fn completed_full_play_updates_the_best() {
         }),
     };
     assert_eq!(current, best);
-    // A worse play, its long note released early and its last tap
-    // missed, changes only the count.
     let mut worse = played(0);
     worse.events.truncate(3);
     worse.events.push(key(2, 3_010 * MS, 0));
@@ -224,7 +212,6 @@ fn options_that_do_not_apply_leave_an_ordinary_play() {
     assert!(c.best.is_some() && c.clear);
 }
 
-/// A round of section repeat of `record`'s chart from 1.5 s to 4.5 s.
 fn section_round(mut record: PlayRecord) -> PlayRecord {
     let preset = rules::tapestry();
     record.play_type = PlayType::SectionRepeat(Practice {
@@ -244,7 +231,6 @@ fn section_round(mut record: PlayRecord) -> PlayRecord {
     record
 }
 
-/// `CHART` played at 1.5×, its input on time in real time.
 fn at_speed() -> PlayRecord {
     let dir = tempfile::tempdir().unwrap();
     let speed = Speed::FASTEST;
@@ -294,11 +280,8 @@ fn only_eligible_plays_set_bests() {
         lib.best_writer().unwrap().ingest(&c).unwrap();
         let after = score_of(&lib, &record).unwrap();
         assert_eq!((after.plays, after.best), (before + 1, None), "{reason:?}");
-        // Played through with every note hit, yet no clear: not eligible.
         assert_eq!((c.clear, after.clears), (false, 0), "{reason:?}");
     }
-    // Unverified: refused, so no row at all, and a catch-up does not
-    // count it either.
     let mut unverified = played(0);
     unverified.versions.evaluator += 1;
     let other = Fixture::new();
@@ -317,14 +300,11 @@ fn played_to_end_claim_without_completion_sets_no_best() {
     fx.chart("a.bms", CHART);
     let lib = fx.open();
     fx.pass(&lib);
-    // It claims to have ended played to the end, yet its watermark stops
-    // before the last note: its evaluation does not complete.
     let mut record = played(0);
     record.status.finalized = bms_model::TimeUs(3_000 * MS);
     let (rel, _) = fx.save(&record, "1-1.tprl");
     let c = contribution(&fx.records, &rel, CHART, &record);
     assert_eq!(c.ineligible, Some(Ineligible::EndMismatch));
-    // The rebuild agrees.
     lib.request_bests_pass().unwrap();
     fx.pass(&lib);
     assert_eq!(
@@ -338,7 +318,6 @@ fn played_to_end_claim_without_completion_sets_no_best() {
     );
 }
 
-/// Seeds whose draws give `RANDOM_CHART` one tap on key 3 and two.
 fn random_seeds() -> (u64, u64) {
     let dir = tempfile::tempdir().unwrap();
     let notes = |seed| {
@@ -356,12 +335,8 @@ fn random_seeds() -> (u64, u64) {
     (one, two)
 }
 
-/// A play of each draw of `RANDOM_CHART`: the 3-note draw with every note
-/// 30 ms late (EX 3, BP 0, FULL COMBO), and the 4-note draw with three on
-/// time and its last note missed (EX 6, BP 1).
 fn random_plays() -> [PlayRecord; 2] {
     let (one, two) = random_seeds();
-    // Keys 1 and 3 at 2 s and key 1 at 4 s, each held 50 ms.
     let hits = |late: i64| {
         let at = |t: i64| t * MS + late;
         vec![
@@ -409,8 +384,6 @@ fn random_chart_draws_share_the_file_best() {
         (bests[1].ex, bests[1].bp, bests[1].combo_lamp),
         (6, 1, ComboLamp::None)
     );
-    // Each value comes from the draw that holds it: EX from the longer one,
-    // BP and FULL COMBO from the shorter one.
     let merged = Score {
         assist: None,
         plays: 2,
@@ -419,7 +392,6 @@ fn random_chart_draws_share_the_file_best() {
             ex: 6,
             bp: 0,
             max_combo: bests[0].max_combo.max(bests[1].max_combo),
-            // The breakdown is the longer draw's, whose EX is the best.
             play: bests[1].play,
             cleared: bests[0]
                 .cleared
@@ -430,7 +402,6 @@ fn random_chart_draws_share_the_file_best() {
             combo_lamp: ComboLamp::Perfect,
         }),
     };
-    // Live plays in the reverse of the order the rebuild lists them.
     for (rel, record) in saved.iter().rev() {
         fx.live(&lib, rel, RANDOM_CHART, record);
     }
@@ -451,7 +422,6 @@ fn live_and_rebuild_values_agree() {
     fx.chart("a.bms", CHART);
     let lib = fx.open();
     fx.pass(&lib);
-    // 30 ms late: GREATs, still a FULL COMBO.
     let record = played(30);
     let (rel, _) = fx.save(&record, "1-1.tprl");
     fx.live(&lib, &rel, CHART, &record);
@@ -472,7 +442,6 @@ fn version_change_invalidates_bests_without_schema_change() {
         fx.chart("a.bms", CHART);
         let record = played(0);
         fx.save(&record, "1-1.tprl");
-        // A record refused for good: stored in `refused`.
         let mut old = played(0);
         old.versions.evaluator += 1;
         fx.save(&old, "2-1.tprl");
@@ -489,7 +458,6 @@ fn version_change_invalidates_bests_without_schema_change() {
             panic!("{field}: {:?}", lib.bests_state());
         };
         assert_ne!(old, Tuple::current(), "{field}");
-        // The tables empty before any scan, and a catch-up pending.
         assert_eq!(tables(&fx.db()), (Vec::new(), Vec::new()), "{field}");
         assert_eq!(refused(&fx.db()), Vec::<String>::new(), "{field}");
         assert!(lib.bests_pending().unwrap());
@@ -503,7 +471,6 @@ fn version_change_invalidates_bests_without_schema_change() {
     }
 }
 
-/// `record` encoded with zstd at `level`.
 fn compressed(record: &PlayRecord, level: i32) -> Vec<u8> {
     let body = replay::body_bytes(record);
     let mut out = replay::MAGIC.to_vec();
@@ -514,9 +481,6 @@ fn compressed(record: &PlayRecord, level: i32) -> Vec<u8> {
     out
 }
 
-/// The totals of `n` plays of `played(0)`: three PERFECTs each (two taps
-/// and the long note), the tap at 4 s the last judged note, every play a
-/// clear.
 fn on_time(n: u64) -> Totals {
     Totals {
         plays: n,
@@ -534,7 +498,6 @@ fn ingest_is_idempotent() {
     fx.pass(&lib);
     let record = played(0);
     let plays = |lib: &library::Library| score_of(lib, &record).unwrap().plays;
-    // Live twice.
     let (rel, path) = fx.save(&record, "1-1.tprl");
     fx.live(&lib, &rel, CHART, &record);
     assert_eq!(
@@ -543,12 +506,10 @@ fn ingest_is_idempotent() {
     );
     assert_eq!(plays(&lib), 1);
     assert_eq!(lib.totals().unwrap(), on_time(1));
-    // Live, then a catch-up.
     lib.request_bests_pass().unwrap();
     let report = fx.pass(&lib);
     assert_eq!(report.bests.counted, 0);
     assert_eq!(plays(&lib), 1);
-    // Rewritten at its path, compressed otherwise: the same play.
     let other = compressed(&record, 1);
     assert_ne!(other, fs::read(&path).unwrap());
     fs::write(&path, other).unwrap();
@@ -557,24 +518,20 @@ fn ingest_is_idempotent() {
     assert_eq!((report.bests.counted, report.bests.already), (0, 1));
     assert_eq!(plays(&lib), 1);
     assert_eq!(lib.totals().unwrap(), on_time(1));
-    // An identical play saved as a second file counts.
     fx.save(&record, "2-2.tprl");
     lib.request_bests_pass().unwrap();
     fx.pass(&lib);
     assert_eq!(plays(&lib), 2);
-    // A byte copy under another name counts again, as documented.
     fs::copy(&path, path.with_file_name("3-3.tprl")).unwrap();
     lib.request_bests_pass().unwrap();
     fx.pass(&lib);
     assert_eq!(plays(&lib), 3);
-    // Another play written at a counted path is another play.
     let late = played(30);
     fx.save(&late, "1-1.tprl");
     lib.request_bests_pass().unwrap();
     let report = fx.pass(&lib);
     assert_eq!(report.bests.counted, 1);
     assert_eq!(plays(&lib), 4);
-    // Three on time, and one with every note 30 ms late: GREATs.
     let mut totals = on_time(4);
     totals.counts = [9, 3, 0, 0, 0];
     assert_eq!(lib.totals().unwrap(), totals);
@@ -584,7 +541,6 @@ fn ingest_is_idempotent() {
 fn rebuild_from_records_skips_refused() {
     let fx = Fixture::new();
     fx.chart("a.bms", CHART);
-    // Resolves to another chart than the record's.
     let edited = "#BPM 120\n#LNTYPE 1\n#00111:01\n#00211:0101\n#00152:0101\n";
     let valid = played(0);
     let (_, truncated) = fx.save(&valid, "1-1.tprl");
@@ -620,7 +576,6 @@ fn rebuild_from_records_skips_refused() {
     assert_eq!(report.counted, 1);
     assert!(report.enumeration_complete);
     assert_eq!(score_of(&lib, &valid).unwrap().plays, 1);
-    // The refused records add nothing.
     assert_eq!(lib.totals().unwrap(), on_time(1));
     let (counted, _) = tables(&fx.db());
     assert_eq!(counted.len(), 1);
@@ -628,8 +583,6 @@ fn rebuild_from_records_skips_refused() {
         counted[0].0,
         format!("{}/4-1.tprl", hex(&valid.chart.identity.sha256))
     );
-    // The next catch-up skips the terminal refusals by their stamps and
-    // retries the record waiting for its chart.
     lib.request_bests_pass().unwrap();
     let again = fx.pass(&lib).bests;
     assert_eq!(again.skipped_refused, 3, "{again:?}");
@@ -655,10 +608,6 @@ fn full_combo_needs_no_combo_break_including_empty_poor() {
             != ComboLamp::None
     };
     assert!(fc(&played(0), "1-1.tprl"));
-    // A press of key 1 300 ms before its note at 4 s: past the BAD window,
-    // within the empty POOR range, so an empty POOR. It sets the FULL
-    // COMBO apart only when the preset says it breaks the combo, whether
-    // or not it is also counted as a POOR.
     let mut n = 1;
     for breaks_combo in [false, true] {
         for counted in [false, true] {
@@ -693,7 +642,6 @@ fn full_combo_needs_no_combo_break_including_empty_poor() {
             );
         }
     }
-    // A missed note breaks it.
     let mut missed = played(0);
     missed.events.retain(|e| e.received.0 < 3_500 * MS);
     assert!(!fc(&missed, "9-1.tprl"));
@@ -707,13 +655,10 @@ fn catch_up_from_current_counts_new_records() {
     fx.pass(&lib);
     assert!(!lib.bests_pending().unwrap());
     drop(lib);
-    // Saved while no library was open (`tapestry play`).
     let record = played(0);
     fx.save(&record, "1-1.tprl");
     let lib = fx.open();
     assert_eq!(lib.bests_state(), BestsState::Current);
-    // The launch's request makes the pass count it; the charts are
-    // unchanged, so nothing else would.
     lib.request_bests_pass().unwrap();
     let report = fx.pass(&lib);
     assert_eq!(report.read, 0);
@@ -731,8 +676,6 @@ fn catch_up_from_pending_resumes() {
     let record = played(0);
     fx.save(&record, "1-1.tprl");
     lib.request_bests_pass().unwrap();
-    // The run ends before any pass: the request stays pending at the next
-    // opening, which keeps it.
     drop(lib);
     let lib = fx.open();
     assert!(lib.bests_pending().unwrap());
@@ -743,9 +686,6 @@ fn catch_up_from_pending_resumes() {
     assert_eq!(lib.totals().unwrap(), on_time(1));
 }
 
-/// From no catch-up pending, a pass indexes the chart a record waits for,
-/// and the retry fails to write: the record is left to a catch-up, which
-/// counts it.
 #[test]
 fn a_failed_retry_leaves_a_catch_up_pending() {
     let fx = Fixture::new();
@@ -769,7 +709,6 @@ fn a_failed_retry_leaves_a_catch_up_pending() {
     );
     assert!(lib.bests_pending().unwrap());
     sql(&fx.db(), "DROP TRIGGER fail;");
-    // The chart is indexed now, so only the catch-up can count it.
     let report = fx.pass(&lib);
     assert_eq!(report.read, 0);
     assert!(report.bests.catch_up);
@@ -787,8 +726,6 @@ fn missing_chart_is_retried_after_it_is_scanned() {
     assert_eq!(report.refused.chart_not_in_library, 1);
     assert!(!lib.bests_pending().unwrap());
     assert_eq!(lib.totals().unwrap(), Totals::default());
-    // The chart is added: the pass that reads it retries the record
-    // waiting for it, with no catch-up pending.
     fx.chart("a.bms", CHART);
     let report = fx.pass(&lib);
     assert_eq!(report.read, 1);
@@ -801,7 +738,6 @@ fn missing_chart_is_retried_after_it_is_scanned() {
         PlayId::of(String::new(), &record, 0, 0).body_sha256
     );
     assert_eq!(lib.totals().unwrap(), on_time(1));
-    // A later pass reading no chart retries nothing.
     let report = fx.pass(&lib).bests;
     assert_eq!((report.retried, report.counted), (0, 0));
     assert_eq!(lib.totals().unwrap(), on_time(1));
@@ -809,13 +745,7 @@ fn missing_chart_is_retried_after_it_is_scanned() {
 
 #[test]
 fn score_upsert_failure_rolls_back_both_tables() {
-    for (trigger, survives) in [
-        // Every upsert fails: the first item's.
-        ("", 0),
-        // The third item's upsert fails, after two were counted in the
-        // same transaction.
-        ("WHEN (SELECT count(*) FROM counted) >= 3", 0),
-    ] {
+    for (trigger, survives) in [("", 0), ("WHEN (SELECT count(*) FROM counted) >= 3", 0)] {
         let fx = Fixture::new();
         fx.chart("a.bms", CHART);
         for n in 0..5 {
@@ -843,7 +773,6 @@ fn score_upsert_failure_rolls_back_both_tables() {
         assert_eq!((counted.len(), scores.len()), (survives, survives));
         assert_eq!(lib.totals().unwrap(), Totals::default(), "rolled back");
         assert!(lib.bests_pending().unwrap());
-        // Without the fault, the next pass counts all of them.
         sql(&fx.db(), "DROP TRIGGER fail;");
         fx.pass(&lib);
         assert_eq!(score_of(&lib, &played(0)).unwrap().plays, 5);
@@ -869,17 +798,14 @@ fn a_changed_stamp_reads_the_record_again() {
     };
     let r = again(&lib);
     assert_eq!((r.skipped_unchanged, r.already), (1, 0));
-    // Another modification time: read again, the same play.
     let file = fs::File::options().write(true).open(&path).unwrap();
     file.set_modified(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000))
         .unwrap();
     drop(file);
     let r = again(&lib);
     assert_eq!((r.skipped_unchanged, r.already), (0, 1));
-    // Its stamp was refreshed: skipped from then on.
     let r = again(&lib);
     assert_eq!((r.skipped_unchanged, r.already), (1, 0));
-    // Another size (recompressed): read again, the same play.
     fs::write(&path, compressed(&record, 3)).unwrap();
     let r = again(&lib);
     assert_eq!((r.skipped_unchanged, r.already), (0, 1));
@@ -941,7 +867,6 @@ fn a_play_counts_under_its_ln_mode() {
     assert_eq!(score.best.unwrap().ex, 8);
 }
 
-/// A trigger refusing every change of `requested`.
 const REFUSE_REQUESTS: &str = "CREATE TRIGGER refuse BEFORE UPDATE ON meta
      WHEN new.requested != old.requested BEGIN SELECT RAISE(ABORT, 'injected'); END;";
 
@@ -956,12 +881,10 @@ fn a_request_failing_while_idle_is_held_until_written() {
     sql(&fx.db(), REFUSE_REQUESTS);
     assert!(lib.request_bests_pass().is_err());
     assert!(lib.bests_pending().unwrap());
-    // Still unwritable: the phase runs on the held request and keeps it.
     let report = fx.pass(&lib).bests;
     assert!(report.catch_up);
     assert_eq!(report.counted, 1);
     assert!(lib.bests_pending().unwrap());
-    // Writable again: the next phase writes it, completes, forgets it.
     sql(&fx.db(), "DROP TRIGGER refuse;");
     assert!(fx.pass(&lib).bests.catch_up);
     assert!(!lib.bests_pending().unwrap());
@@ -991,8 +914,6 @@ fn a_failure_reading_the_requests_ends_the_pass_pending() {
     assert!(!lib.bests_pending().unwrap());
 }
 
-/// From no catch-up pending, a pass indexes the chart a record waits for,
-/// then cannot read the requests: the record is left to a catch-up.
 #[test]
 fn a_failure_reading_the_requests_after_a_chart_keeps_its_records_pending() {
     let fx = Fixture::new();
@@ -1040,7 +961,6 @@ fn a_failure_writing_completion_rolls_back_its_batch() {
         matches!(ended, Err(library::ScanError::Database(_))),
         "{ended:?}"
     );
-    // The last batch went with it.
     assert_eq!(tables(&fx.db()), (Vec::new(), Vec::new()));
     assert_eq!(lib.totals().unwrap(), Totals::default());
     assert!(lib.bests_pending().unwrap());
@@ -1052,8 +972,6 @@ fn a_failure_writing_completion_rolls_back_its_batch() {
 
 #[test]
 fn a_capture_cancelled_before_playback_counts_nothing() {
-    // Its one opening, quit before its transport committed, holds the
-    // input of a full play; there is no played attempt.
     let mut record = played(0);
     record.start_tuning = None;
     record.status.end = EndStatus::CancelledBeforePlayback(replay::CancelReason::Quit);
@@ -1063,7 +981,6 @@ fn a_capture_cancelled_before_playback_counts_nothing() {
         Some(Ineligible::NoPlayedAttempt)
     );
     assert_eq!(Ineligible::NoPlayedAttempt.to_string(), "no played attempt");
-    // The rebuild refuses it: no row, so no play counted.
     let fx = Fixture::new();
     fx.chart("a.bms", CHART);
     fx.save(&record, "1-1.tprl");
@@ -1075,8 +992,6 @@ fn a_capture_cancelled_before_playback_counts_nothing() {
     assert_eq!(lib.totals().unwrap(), Totals::default());
 }
 
-/// 128 taps on key 1, sixteenths from 2 s: enough misses to fail every
-/// gauge of the tapestry preset.
 fn dense_chart() -> String {
     let mut text = "#BPM 120
 "
@@ -1091,7 +1006,6 @@ fn dense_chart() -> String {
     text
 }
 
-/// Every note of [`dense_chart`] hit on time.
 fn dense_hits() -> Vec<eval::PhysicalInputEvent> {
     (1..=8)
         .flat_map(|m| (0..16).map(move |i| (2_000 * m + 125 * i) * MS))
@@ -1099,16 +1013,12 @@ fn dense_hits() -> Vec<eval::PhysicalInputEvent> {
         .collect()
 }
 
-/// The plays kept are the same whether counted live or rebuilt from the
-/// same records listed in another order; a refused record adds nothing to
-/// either.
 #[test]
 fn rebuild_equals_live_in_another_order() {
     let fx = Fixture::new();
     fx.chart("a.bms", CHART);
     let lib = fx.open();
     fx.pass(&lib);
-    // Live in the order 3, 2, 1; a catch-up lists 1, 2, 3.
     let plays = [
         ("3-1.tprl", played(30)),
         ("2-1.tprl", played(10)),
@@ -1129,7 +1039,6 @@ fn rebuild_equals_live_in_another_order() {
     let best = live.best.as_ref().unwrap();
     assert_eq!((live.plays, live.clears), (3, 3));
     assert_eq!((best.ex, best.play.ex, best.max_combo), (6, 6, 3));
-    // Of plays with equal EX, the lowest body hash is kept.
     let lowest = plays[1..]
         .iter()
         .map(|(_, r)| PlayId::of(String::new(), r, 0, 0).body_sha256)
@@ -1143,8 +1052,6 @@ fn rebuild_equals_live_in_another_order() {
     assert_eq!(score_of(&lib, record), Some(live));
 }
 
-/// Two plays of equal EX with different breakdowns keep the same one,
-/// counted live in either order or rebuilt.
 #[test]
 fn equal_ex_plays_keep_one_breakdown() {
     let early = played(-30);
@@ -1174,7 +1081,6 @@ fn equal_ex_plays_keep_one_breakdown() {
     }
     assert_eq!(kept[0], kept[1]);
     assert_eq!(kept[0].body_sha256, lowest);
-    // Equal EX, yet different breakdowns: one early, the other late.
     let [e, l] = [&early, &late].map(|r| {
         let fx = Fixture::new();
         fx.chart("a.bms", CHART);
@@ -1185,8 +1091,6 @@ fn equal_ex_plays_keep_one_breakdown() {
     assert_ne!(e.early, l.early);
 }
 
-/// An eligible play whose own lamp is not FAILED is a clear; an eligible
-/// failure after it is not.
 #[test]
 fn clears_count_cleared_plays() {
     let fx = Fixture::new();
@@ -1208,9 +1112,6 @@ fn clears_count_cleared_plays() {
     assert_eq!((s.plays, s.clears), (2, 1));
 }
 
-/// The ledger counts a play identity once, its recompressed copy at the
-/// same path included; the same body under another name counts again,
-/// with its clear, and keeps the breakdown.
 #[test]
 fn the_ledger_dedupes_by_path_and_body() {
     let fx = Fixture::new();
@@ -1232,13 +1133,9 @@ fn the_ledger_dedupes_by_path_and_body() {
     let twice = score_of(&lib, &record).unwrap();
     assert_eq!((twice.plays, twice.clears), (2, 2));
     assert_eq!(twice.best, once.best);
-    // The recompressed copy added nothing, the byte copy one play.
     assert_eq!(lib.totals().unwrap(), on_time(2));
 }
 
-/// The `scores` table of bests version 5, as that version created it (its
-/// breakdown 88 bytes, practice rounds' sums apart, and no `progress`
-/// table beside it).
 const SCORES_V5: &str = "CREATE TABLE scores (
     preset_sha256 BLOB NOT NULL,
     ln_mode INTEGER NOT NULL,
@@ -1272,8 +1169,6 @@ const SCORES_V5: &str = "CREATE TABLE scores (
     PRIMARY KEY (preset_sha256, ln_mode, chart_sha256)
 ) WITHOUT ROWID;";
 
-/// A row valid in [`SCORES_V5`] for `record`'s key: 7 plays, 1 clear, a
-/// best EX of 9 from its breakdown, and sums of both kinds.
 fn v5_row(record: &PlayRecord) -> String {
     let play = library::Breakdown {
         body_sha256: [5; 32],
@@ -1293,12 +1188,6 @@ fn v5_row(record: &PlayRecord) -> String {
     )
 }
 
-/// A database of bests version 5, its `scores` in that version's layout
-/// with a row and no `progress` table, is opened without reading that row:
-/// `scores` and `progress` are created in this version's layout, `counted`
-/// and `refused` are cleared and
-/// a catch-up is requested, while the charts and the loudness stay and no
-/// chart is read again.
 #[test]
 fn a_bests_5_database_is_recreated_without_reading_it() {
     let fx = Fixture::new();
@@ -1346,7 +1235,6 @@ fn a_bests_5_database_is_recreated_without_reading_it() {
     };
     assert_eq!(old.bests, 5);
     assert_eq!(library::BESTS_VERSION, 8);
-    // This version's layout, empty; the other bests tables cleared.
     sql(
         &fx.db(),
         "SELECT sum_perfect, sum_great, sum_good, sum_bad, sum_poor, sum_play_us,
@@ -1366,10 +1254,6 @@ fn a_bests_5_database_is_recreated_without_reading_it() {
     assert_eq!(lib.totals().unwrap(), on_time(1));
 }
 
-/// A recreation that fails partway, here at the tuple's write after
-/// `scores` was created again, leaves the database as it was: the old
-/// layout with its row, the ledgers and the old tuple; the next open
-/// recreates it whole.
 #[test]
 fn an_interrupted_recreation_leaves_the_old_bests() {
     let fx = Fixture::new();
@@ -1414,25 +1298,6 @@ fn an_interrupted_recreation_leaves_the_old_bests() {
     assert_eq!(tables(&fx.db()), (Vec::new(), Vec::new()));
 }
 
-/// The fixed records of `TOTALS_CHART` the totals are summed over, each
-/// with its file name, in listing order. Expected per play (by hand, from
-/// the chart's note times, the offsets and the tapestry preset's windows
-/// of 20, 45, 100 and 180 ms):
-/// - `1-1`, a completed full play: PERFECT 2 (the 0 ms tap and the long
-///   note), GREAT 1 (+30), GOOD 1 (+70), BAD 1 (+150); 5.75 s.
-/// - `2-1`, under a second preset that counts empty POORs, every note on
-///   time and a stray press 400 ms before the first: PERFECT 5, POOR 1
-///   (the empty POOR); 5.75 s.
-/// - `3-1`, a section round from 1.75 s to 3.75 s: GREAT 3 (+30, -30,
-///   +40), POOR 1 (the 3.5 s tap missed); 3.5 s - 1.75 s = 1.75 s.
-/// - `4-1`, at 1.5x, every note on time in real time: PERFECT 5; the long
-///   note's end at 5.75 s · 2/3, 3 833 333 µs.
-/// - `5-1`, ended midway at 3.8 s: PERFECT 1, GOOD 2 (-70, +70), POOR 1
-///   (the 3.5 s tap missed, judged at 3.68 s); the long note not reached:
-///   3.5 s.
-/// - `6-1`, a full play with no hit: POOR 5 (the long note missed at its
-///   head counts to its end); 5.75 s. Its survival gauge survives five
-///   POORs, so it is a clear, with the first two.
 fn totals_records() -> Vec<(&'static str, PlayRecord)> {
     let full = record_of(
         TOTALS_CHART,
@@ -1472,7 +1337,6 @@ fn totals_records() -> Vec<(&'static str, PlayRecord)> {
     ]
 }
 
-/// `record` as a section-repeat round from `start_ms` to `end_ms`.
 fn with_section(record: PlayRecord, start_ms: i64, end_ms: i64) -> PlayRecord {
     let mut record = section_round(record);
     if let PlayType::SectionRepeat(p) = &mut record.play_type {
@@ -1482,7 +1346,6 @@ fn with_section(record: PlayRecord, start_ms: i64, end_ms: i64) -> PlayRecord {
     record
 }
 
-/// `TOTALS_CHART` at 1.5x, every note on time in real time.
 fn totals_at_speed() -> PlayRecord {
     let speed = Speed::FASTEST;
     let mut played = record_of(TOTALS_CHART, 0, totals_hits([Some(0); 4], Some(0)));
@@ -1507,7 +1370,6 @@ fn totals_at_speed() -> PlayRecord {
     played
 }
 
-/// The totals of the fixed records, by hand (`totals_records`).
 const FIXED_TOTALS: Totals = Totals {
     plays: 6,
     clears: 3,
@@ -1515,7 +1377,6 @@ const FIXED_TOTALS: Totals = Totals {
     play_us: 5_750_000 + 5_750_000 + 1_750_000 + 3_833_333 + 3_500_000 + 5_750_000,
 };
 
-/// The practice part of [`FIXED_TOTALS`]: the section round `3-1` alone.
 const FIXED_PRACTICE: Totals = Totals {
     plays: 1,
     clears: 0,
@@ -1523,7 +1384,6 @@ const FIXED_PRACTICE: Totals = Totals {
     play_us: 1_750_000,
 };
 
-/// The normal part of [`FIXED_TOTALS`]: every other record.
 const FIXED_NORMAL: Totals = Totals {
     plays: 5,
     clears: 3,
@@ -1531,11 +1391,6 @@ const FIXED_NORMAL: Totals = Totals {
     play_us: 5_750_000 + 5_750_000 + 3_833_333 + 3_500_000 + 5_750_000,
 };
 
-/// Every counted play adds its PERFECT to POOR counts and its play time to
-/// the totals, eligible or not (a section round, a play at another speed,
-/// one ended midway, one with no hit), under every preset; the plays and
-/// clears are the per-key counts' sums. The time is summed in µs: whole
-/// seconds per play would give 22 s, not 26.33 s.
 #[test]
 fn totals_sum_a_fixed_set_of_records() {
     let fx = Fixture::new();
@@ -1557,17 +1412,13 @@ fn totals_sum_a_fixed_set_of_records() {
     let totals = lib.totals().unwrap();
     assert_eq!(totals, FIXED_TOTALS);
     assert_eq!(totals.play_us, 26_333_333);
-    // Kept per kind: the section round apart from the other five plays.
     let parts = lib.totals_by_kind().unwrap();
     assert_eq!(
         (parts.normal, parts.practice),
         (FIXED_NORMAL, FIXED_PRACTICE)
     );
     assert_eq!(parts.sum(), FIXED_TOTALS);
-    // The writer's connection reads the same.
     assert_eq!(lib.best_writer().unwrap().totals().unwrap(), FIXED_TOTALS);
-    // Number 30 is the sum of every key's plays, 31 of the clears: the
-    // tapestry preset's key holds five plays, the second preset's one.
     let keys = [&records[0].1, &records[1].1].map(|r| score_of(&lib, r).unwrap());
     assert_eq!(
         keys.each_ref().map(|s| (s.plays, s.clears)),
@@ -1577,16 +1428,12 @@ fn totals_sum_a_fixed_set_of_records() {
     assert_eq!(keys.iter().map(|s| s.clears).sum::<u64>(), totals.clears);
 }
 
-/// Rebuilt from the same records in another order, by a catch-up and by a
-/// recreation of the bests, the totals equal those counted live, each kind
-/// of play's part included (the section round in the practice part).
 #[test]
 fn rebuilt_totals_equal_live_totals() {
     let fx = Fixture::new();
     fx.chart("t.bms", TOTALS_CHART);
     let lib = fx.open();
     fx.pass(&lib);
-    // Live in reverse listing order; a catch-up lists them in order.
     for (name, record) in totals_records().iter().rev() {
         let (rel, _) = fx.save(record, name);
         fx.live(&lib, &rel, TOTALS_CHART, record);

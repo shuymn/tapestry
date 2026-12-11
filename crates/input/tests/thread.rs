@@ -10,7 +10,6 @@ use std::time::Duration;
 
 use input::{Capture, InputThread, Phase, QpcClock, SourceConfig, SourceSet, Waker};
 
-/// Sets its flag when dropped, which happens when the thread's hook is.
 struct DropFlag(Arc<AtomicBool>);
 
 impl Drop for DropFlag {
@@ -43,7 +42,6 @@ fn dropping_the_input_thread_waits_for_it() {
         move |_, _| {
             let _keep = &flag;
             if !blocked {
-                // The first wake holds the hook until the test releases it.
                 blocked = true;
                 entered_tx.send(()).unwrap();
                 release_rx.recv_timeout(Duration::from_secs(10)).unwrap();
@@ -63,8 +61,6 @@ fn dropping_the_input_thread_waits_for_it() {
         })
     };
     drop(thread);
-    // Drop returned only after the held hook was released and the thread
-    // ended, dropping the hook.
     assert!(released.load(Ordering::Acquire));
     assert!(dropped.load(Ordering::Acquire));
     releaser.join().unwrap();

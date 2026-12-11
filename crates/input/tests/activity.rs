@@ -1,9 +1,3 @@
-//! The activity record's input section as the adjustment tap writes it
-//! (design.md "Play Lifecycle", the loading state: the tuning controls;
-//! S10 item 9.4a plan §2.10 R9-R14): each press, key repeat and release of
-//! a tuning control at its batch, a change of what is held at the batch
-//! that made it, and nothing for another control.
-
 use std::sync::Arc;
 
 use bms_model::TimeUs;
@@ -14,15 +8,11 @@ use input::{
     adjustment_queue, window_keys,
 };
 
-/// F2 on the keyboard: a tuning control, number 0.
 const F2: ControlId = ControlId(0x3C);
-/// A lane key: a play adjustment only under START or SELECT, number 1.
 const LANE: ControlId = ControlId(0x2C);
 const KEYBOARD: DeviceId = DeviceId(1);
 const MS: i64 = 1_000;
 
-/// A keyboard reaching a tap whose tuning control is F2 (number 0), the
-/// lane key number 1, and the window's F1 number 2; the record it writes.
 fn rig(max_held: usize) -> (SourceSet, Arc<ActivityRecord>, WindowKeys) {
     let mut set = SourceSet::new(SourceConfig {
         max_devices: 2,
@@ -65,10 +55,6 @@ fn input(record: &ActivityRecord) -> SectionValue {
     record.read().unwrap().input
 }
 
-/// R9-R11: F2's press, key repeat and release each move the revision and
-/// stamp the last activity at their batch; held from the press to the
-/// release. The window's F1 (an autoplay session's) the same, at the
-/// wake that takes it.
 #[test]
 fn a_tuning_press_repeat_and_release_publish_at_the_event() {
     let (mut set, record, mut window) = rig(8);
@@ -96,7 +82,6 @@ fn a_tuning_press_repeat_and_release_publish_at_the_event() {
     assert_eq!(released.revision, repeated.revision + 1);
     assert_eq!(released.last, Some(TimeUs(30 * MS)));
     assert!(!released.held);
-    // The window's F1.
     window.key(0, WindowKeyEvent::Press, false);
     set.tick_presentation(TimeUs(40 * MS));
     let window_pressed = input(&record);
@@ -111,8 +96,6 @@ fn a_tuning_press_repeat_and_release_publish_at_the_event() {
     assert!(!window_released.held);
 }
 
-/// R12: the lane key, a play adjustment only under START or SELECT,
-/// pressed, repeated and released moves nothing in the record.
 #[test]
 fn another_controls_hold_is_not_activity() {
     let (mut set, record, _window) = rig(8);
@@ -123,9 +106,6 @@ fn another_controls_hold_is_not_activity() {
     }
 }
 
-/// R14: a device whose held state no longer fits its table makes the
-/// tap's held state unverified, which holds the record until the device
-/// is removed, each change moving the revision at its batch.
 #[test]
 fn an_unverified_hold_holds_the_record() {
     let (mut set, record, _window) = rig(1);
@@ -146,8 +126,6 @@ fn an_unverified_hold_holds_the_record() {
     assert_eq!(removed.last, Some(TimeUs(30 * MS)));
 }
 
-/// The window's presentation focus lost at `lost` and back at `back`,
-/// each sampled at the input thread's wake then.
 fn lose_focus(set: &mut SourceSet, focus: &PresentationFocus, lost: i64, back: i64) {
     focus.set(false);
     set.tick_presentation(TimeUs(lost));
@@ -155,20 +133,11 @@ fn lose_focus(set: &mut SourceSet, focus: &PresentationFocus, lost: i64, back: i
     set.tick_presentation(TimeUs(back));
 }
 
-/// A tuning control held across a focus loss, or come to be held while
-/// focus was away, is disarmed until its last holder releases it
-/// (design.md "Play Lifecycle", the window has focus): F2 held across a
-/// loss and its return, and the window's F1 the same, leave the record
-/// held at the loss; the window's F1 queued before a loss and taken by
-/// its recovery, the window's made-up release and press around a loss,
-/// and F2 pressed while focus is away never hold it. Their repeats and
-/// release move nothing; a fresh press while focused counts.
 #[test]
 fn a_tuning_control_held_across_a_focus_loss_is_disarmed() {
     let (mut set, record, mut window) = rig(8);
     let focus = PresentationFocus::new();
     set.set_presentation_focus(focus.clone());
-    // F2 from a device.
     key(&mut set, 10 * MS, F2, 1);
     let pressed = input(&record);
     assert!(pressed.held);
@@ -195,7 +164,6 @@ fn a_tuning_control_held_across_a_focus_loss_is_disarmed() {
     let released = input(&record);
     assert!(!released.held);
     assert_eq!(released.revision, fresh.revision + 1);
-    // The window's F1.
     window.key(0, WindowKeyEvent::Press, false);
     set.tick_presentation(TimeUs(80 * MS));
     let window_pressed = input(&record);
@@ -220,8 +188,6 @@ fn a_tuning_control_held_across_a_focus_loss_is_disarmed() {
     set.tick_presentation(TimeUs(140 * MS));
     let idle = input(&record);
     assert!(!idle.held);
-    // F1 queued, not yet taken, when focus goes: the loss's recovery
-    // takes it from the window's held keys, its queued press dropped.
     window.key(0, WindowKeyEvent::Press, false);
     focus.set(false);
     set.tick_presentation(TimeUs(150 * MS));
@@ -244,8 +210,6 @@ fn a_tuning_control_held_across_a_focus_loss_is_disarmed() {
             ..SectionValue::default()
         }
     );
-    // The window's made-up release as focus goes and press as it comes
-    // back: the return's recovery takes F1 held again.
     window.key(0, WindowKeyEvent::Release, true);
     focus.set(false);
     set.tick_presentation(TimeUs(190 * MS));
@@ -278,7 +242,6 @@ fn a_tuning_control_held_across_a_focus_loss_is_disarmed() {
     set.tick_presentation(TimeUs(240 * MS));
     let idle = input(&record);
     assert!(!idle.held);
-    // F2 first pressed while focus is away.
     focus.set(false);
     set.tick_presentation(TimeUs(250 * MS));
     key(&mut set, 260 * MS, F2, 1);

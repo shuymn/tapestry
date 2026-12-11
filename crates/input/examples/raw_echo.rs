@@ -1,15 +1,3 @@
-//! Manual check of the Raw Input path: prints each key edge with its source
-//! id and receive time, disconnects, arrivals and the focus gate tripping,
-//! then what the input thread measured: its wakes per second, by cause,
-//! the heartbeat's lateness and the publication intervals.
-//!
-//! `cargo run -p input --example raw_echo [seconds] [idle]` (30 s by
-//! default). With `idle` the thread is Idle after its first wake: it wakes
-//! for input only, and keys print as they arrive.
-//! A small window takes the foreground; its focus loss sets the gate's
-//! latch, because the message-only receiver window is never in the
-//! foreground. Every key is recorded here; a game records bound keys only.
-
 #[cfg(not(windows))]
 fn main() {
     eprintln!("raw_echo needs Windows");
@@ -47,7 +35,6 @@ mod app {
     static WAKER: OnceLock<Waker> = OnceLock::new();
     static CLOSED: AtomicBool = AtomicBool::new(false);
 
-    /// `e` and each of its sources on one line, `root: source: ...`.
     fn chain(e: &dyn std::error::Error) -> String {
         let mut text = e.to_string();
         let mut cause = e.source();
@@ -70,7 +57,6 @@ mod app {
         unsafe { DefWindowProcW(hwnd, msg, w, l) }
     }
 
-    /// Sets the latch, then wakes the input thread to see it.
     fn latch() {
         if let Some(latch) = LATCH.get() {
             latch.latch();
@@ -80,26 +66,22 @@ mod app {
         }
     }
 
-    /// Every key: make codes 01-FE without a prefix, with E0 and with E1.
     fn every_key() -> Vec<ControlId> {
         (1..=0xFE)
             .flat_map(|m| [0, RI_KEY_E0, RI_KEY_E1].map(|f| key_control(m, f)))
             .collect()
     }
 
-    /// What the hook keeps between wakes.
     struct Echo {
         readers: Option<Vec<SourceReader>>,
         arrivals: usize,
         tripped: bool,
-        /// The phase after every wake.
         phase: Phase,
     }
 
     impl Echo {
         fn wake(&mut self, sources: &mut SourceSet, now: TimeUs) -> Phase {
             let Some(readers) = &mut self.readers else {
-                // The first wake: every keyboard present takes part.
                 let keys = every_key();
                 let devices: Vec<_> = sources.devices().map(|(d, _)| d).collect();
                 for d in devices {
@@ -245,8 +227,6 @@ mod app {
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-        // The input thread stops first, so closing the window does not
-        // print a focus loss.
         let stopped = thread.stop();
         // SAFETY: the window of this thread.
         let _ = unsafe { DestroyWindow(window) };
@@ -283,7 +263,6 @@ mod app {
         ExitCode::SUCCESS
     }
 
-    /// A histogram's count, p99 and maximum.
     fn summary(h: &WakeHistogram) -> String {
         let p99 = match h.p99() {
             Percentile::At(us) => format!("{us} us"),

@@ -1,7 +1,3 @@
-//! The adjustment tap: presses and releases held by any device, key
-//! repeats, signed axis movement, the hold latch, ticks, and a loss or a
-//! focus change answered by a resynchronization.
-
 use bms_model::TimeUs;
 use eval::ControlId;
 use input::hid::{AxisCap, HidProduct, axis_control};
@@ -49,8 +45,6 @@ fn packet(device: u64, control: ControlId, value: i32) -> Packet {
     }
 }
 
-/// Two keyboards and a controller of `PRODUCT` with the turntable axis
-/// (absolute, or relative), and an active tap.
 fn rig(relative: bool) -> (SourceSet, AdjustmentReceiver, HoldLatch) {
     let mut set = SourceSet::new(SourceConfig {
         max_devices: 4,
@@ -92,7 +86,6 @@ fn rig(relative: bool) -> (SourceSet, AdjustmentReceiver, HoldLatch) {
     (set, rx, latch)
 }
 
-/// Runs one batch at `at` with `packets`.
 fn batch(set: &mut SourceSet, at: i64, packets: &[Packet]) {
     set.begin_batch(TimeUs(at));
     for p in packets {
@@ -134,8 +127,6 @@ fn a_control_held_on_two_keyboards_is_pressed_once_and_released_by_the_last() {
         [
             (20, TapEvent::Press(START)),
             (20, TapEvent::Tick),
-            // Keyboard 1's auto-repeat, then its release: keyboard 2 still
-            // holds START.
             (30, TapEvent::Repeat(START)),
             (30, TapEvent::Tick),
             (40, TapEvent::Release(START)),
@@ -169,8 +160,6 @@ fn observations_are_numbered_in_order_while_recording_is_open() {
             (3, TapEvent::Tick),
         ]
     );
-    // The scratch key is recorded as before; the tap takes nothing from
-    // the recording.
     let recorded = readers.iter_mut().find_map(|r| r.pop()).unwrap();
     assert_eq!(recorded.received, TimeUs(10));
 }
@@ -184,7 +173,6 @@ fn an_absolute_axis_moves_the_short_way_round_and_a_relative_one_as_reported() {
     assert_eq!(
         drain(&mut rx),
         [
-            // The first report is only a baseline.
             (
                 10,
                 TapEvent::Resync {
@@ -250,7 +238,6 @@ fn the_latch_reports_a_held_modifier_and_counts_its_presses() {
             unverified: false,
         }
     );
-    // Removing a device releases what it held: keyboard 2 still holds Q.
     set.begin_batch(TimeUs(30));
     set.disconnect(DeviceId(1));
     set.end_batch(TimeUs(31));
@@ -263,8 +250,6 @@ fn the_latch_reports_a_held_modifier_and_counts_its_presses() {
     let events = drain(&mut rx);
     assert!(events.contains(&(30, TapEvent::Release(AUX))));
     assert!(events.contains(&(40, TapEvent::Release(START))));
-    // A press beyond the state table leaves the latch unverified until that
-    // device goes.
     set.connect(DeviceId(5), DeviceKind::Keyboard);
     let keys: Vec<_> = (0x40..0x49).map(|c| packet(5, ControlId(c), 1)).collect();
     batch(&mut set, 60, &keys);
@@ -277,16 +262,12 @@ fn the_latch_reports_a_held_modifier_and_counts_its_presses() {
 fn an_overflow_sends_a_loss_then_the_held_controls_and_nothing_between() {
     let (mut set, mut rx, _) = rig(true);
     batch(&mut set, 10, &[packet(1, Q, 1)]);
-    // Each batch sends an axis movement: more than the queue holds.
     for t in 0..ADJUST_QUEUE as i64 {
         batch(&mut set, 100 + t * 10, &[packet(3, TURN, 1)]);
     }
-    // Released and pressed again while lost: no release is made up.
     batch(&mut set, 20_000, &[packet(1, Q, 0), packet(1, W, 1)]);
     let events = drain(&mut rx);
     assert!(rx.dropped() > 0);
-    // The loss is sent at once in the slots kept for it, its baseline
-    // START as held then; what follows it waits for room.
     let marked: Vec<_> = events
         .iter()
         .map(|&(_, e)| e)
@@ -394,7 +375,6 @@ fn a_loss_counted_between_two_samples_is_a_recovery() {
     set.set_presentation_focus(focus.clone());
     batch(&mut set, 10, &[packet(1, Q, 1)]);
     drain(&mut rx);
-    // Away and back between two batches: both samples see focus.
     focus.set(false);
     focus.set(true);
     batch(&mut set, 20, &[]);
@@ -494,8 +474,6 @@ fn only_devices_whose_input_the_play_may_record_reach_the_tap() {
         "a keyboard connected during the attempt"
     );
     assert!(!latch.read().held);
-    // Once recording closes, the keyboard takes part in the next opening:
-    // what it holds becomes the baseline, with no press.
     set.close_recording();
     assert!(latch.read().held);
     batch(&mut set, 40, &[]);
@@ -540,16 +518,12 @@ fn while_recording_is_closed_only_the_devices_that_would_be_sources_reach_the_ta
     set.set_adjustment(tap);
     batch(&mut set, 10, &[packet(2, Q, 1)]);
     assert!(!latch.read().held, "keyboard 2 would get no source");
-    // A controller that takes part is chosen first: keyboard 1 gives up
-    // the one source while it is connected.
     set.begin_batch(TimeUs(20));
     set.connect(DeviceId(3), DeviceKind::Controller);
     set.end_batch(TimeUs(21));
     set.begin_batch(TimeUs(30));
     set.disconnect(DeviceId(3));
     set.end_batch(TimeUs(31));
-    // Once keyboard 1 goes, keyboard 2 would get the source: what it holds
-    // becomes the baseline, with no press.
     set.begin_batch(TimeUs(40));
     set.disconnect(DeviceId(1));
     set.end_batch(TimeUs(41));
@@ -595,12 +569,9 @@ fn a_change_of_the_devices_reaching_the_tap_is_a_new_baseline_with_the_same_held
     let (mut set, mut rx, _) = rig(false);
     batch(&mut set, 10, &[packet(1, Q, 1)]);
     batch(&mut set, 20, &[packet(3, TURN, 250)]);
-    // The controller's axis leaves and comes back while START stays held:
-    // its ownership ended, so the reducer gets a new baseline.
     set.set_takes_part(DeviceId(3), false);
     set.set_takes_part(DeviceId(3), true);
     batch(&mut set, 30, &[]);
-    // So does a new mode for its axis.
     set.set_axis_mode(PRODUCT, vec![TURN], true);
     batch(&mut set, 40, &[]);
     assert_eq!(
@@ -732,8 +703,6 @@ fn the_last_requests_are_closed_by_one_later_tick_once_nothing_is_held() {
 
 #[test]
 fn an_axis_set_absolute_moves_the_short_way_round_its_configured_revolution() {
-    // Declared relative, set absolute: no declared revolution, so the
-    // configured one applies, as play's conversion takes it.
     let (mut set, _, _) = rig(true);
     set.set_axis_mode(PRODUCT, vec![TURN], false);
     let (mut tap, mut rx) = adjustment_queue(AdjustmentBindings {

@@ -1,9 +1,3 @@
-//! HID game controllers, portable part: a report's buttons and axes to
-//! packets, key config capture of buttons and turned axes, and HID Raw
-//! Input blocks decoded from bytes built with the x64 layout
-//! (`RAWINPUTHEADER` of 24 bytes, then `RAWHID`: `dwSizeHid` at 24,
-//! `dwCount` at 28, the reports from 32).
-
 use bms_model::TimeUs;
 use eval::{ControlId, InputKind, PhysicalInputEvent, SourceId};
 use input::hid::{
@@ -41,7 +35,6 @@ fn caps() -> [AxisCap; 2] {
     ]
 }
 
-/// Collection 0 with `axes` and buttons in every report.
 fn layout(axes: &[AxisCap]) -> HidLayout<'_> {
     HidLayout {
         collection: 0,
@@ -50,8 +43,6 @@ fn layout(axes: &[AxisCap]) -> HidLayout<'_> {
     }
 }
 
-/// A set with the controller and its axes connected, recording buttons
-/// 1-4, X and the dial; recording closed.
 fn connected() -> SourceSet {
     let mut set = SourceSet::new(SourceConfig {
         max_devices: 4,
@@ -71,8 +62,6 @@ fn connected() -> SourceSet {
     set
 }
 
-/// A set with the controller connected and recording open, recording
-/// buttons 1-4, X and the dial.
 fn recording() -> (SourceSet, SourceReader) {
     let mut set = connected();
     set.open_recording(TimeUs(0));
@@ -93,7 +82,6 @@ fn drain(reader: &mut SourceReader) -> Vec<(u32, i32)> {
         .collect()
 }
 
-/// One batch at `at` with `reports`.
 fn batch(
     dev: &mut HidDevice,
     set: &mut SourceSet,
@@ -115,7 +103,6 @@ fn controls_are_named_by_usage() {
     assert_eq!(axis_control(0x01, 0x30), X);
     assert!(!is_axis(button_control(u16::MAX)));
     assert!(is_axis(axis_control(0x01, 0x00)));
-    // Signed axes sign-extend their field; unsigned ones do not.
     assert_eq!(axis_value(0xFF, 8, false), 255);
     assert_eq!(axis_value(0xFFFF_FFFF, 32, true), -1);
     assert_eq!(axis_value(5, 0, true), 5);
@@ -132,20 +119,16 @@ fn reports_become_packets_of_changes() {
         &capture,
         10,
         &[
-            // Buttons 1 and 3 down; X first seen at 200; the dial still.
             HidReport {
                 id: 0,
                 buttons: Some(&[3, 1]),
                 axes: &[Some(200), Some(0)],
             },
-            // The same state: nothing.
             HidReport {
                 id: 0,
                 buttons: Some(&[1, 3]),
                 axes: &[Some(200), Some(0)],
             },
-            // A report without the buttons leaves them as they are; X
-            // moves, the dial turns -2 twice.
             HidReport {
                 id: 0,
                 buttons: None,
@@ -156,7 +139,6 @@ fn reports_become_packets_of_changes() {
                 buttons: None,
                 axes: &[None, Some(-2)],
             },
-            // Button 1 up, 2 down; out-of-range usages are ignored.
             HidReport {
                 id: 0,
                 buttons: Some(&[0, 2, 3, 129, 300]),
@@ -203,8 +185,6 @@ fn capture_takes_buttons_and_turned_axes() {
     let capture = Capture::new();
     let mut dev = HidDevice::new(PAD, &layout(&caps()));
     capture.arm();
-    // X wobbles at rest and then turns 15 positions, one short of a
-    // sixteenth of its 256: nothing is captured.
     let wobble: Vec<_> = [100, 101, 100, 99, 100, 115]
         .iter()
         .map(|&v| [Some(v), None])
@@ -219,7 +199,6 @@ fn capture_takes_buttons_and_turned_axes() {
         .collect();
     batch(&mut dev, &mut set, &capture, 10, &reports);
     assert_eq!(capture.take(), None);
-    // One more position makes 16.
     batch(
         &mut dev,
         &mut set,
@@ -234,8 +213,6 @@ fn capture_takes_buttons_and_turned_axes() {
     assert_eq!(capture.take(), Some((X, DeviceKind::Controller)));
     assert!(!capture.lower(), "turned toward higher values");
 
-    // Arming again starts the count again: 8 before and 8 after is not
-    // enough; the relative dial needs 16 too.
     capture.arm();
     batch(
         &mut dev,
@@ -274,7 +251,6 @@ fn capture_takes_buttons_and_turned_axes() {
     );
     assert_eq!(capture.take(), Some((DIAL, DeviceKind::Controller)));
     assert!(capture.lower(), "turned toward lower values");
-    // A button press is captured at once, its release never.
     capture.arm();
     batch(
         &mut dev,
@@ -299,8 +275,6 @@ fn capture_takes_buttons_and_turned_axes() {
         Some((button_control(4), DeviceKind::Controller))
     );
     assert!(!capture.lower(), "a button has no direction");
-    // Through the wrap: from 250, 4 is +10 the short way round (not -246,
-    // which would capture), and 10 then makes 16.
     let (high, low, past) = ([Some(250), None], [Some(4), None], [Some(10), None]);
     let at = |axes| HidReport {
         id: 0,
@@ -314,18 +288,12 @@ fn capture_takes_buttons_and_turned_axes() {
     batch(&mut dev, &mut set, &capture, 90, &[at(&past)]);
     assert_eq!(capture.take(), Some((X, DeviceKind::Controller)));
     assert!(!capture.lower(), "forward through the wrap");
-    // And back: from 10, 250 is -16 the short way round (not +240).
     capture.arm();
     batch(&mut dev, &mut set, &capture, 100, &[at(&high)]);
     assert_eq!(capture.take(), Some((X, DeviceKind::Controller)));
     assert!(capture.lower(), "backward through the wrap");
 }
 
-/// A turn is counted toward a capture in the revolution key config sets
-/// for the axis, as menus will count it: an axis declared with 128 values
-/// that really has 256 moving +80 turned toward higher values, which its
-/// declared range would take as -48. Other axes, and the axis once it is
-/// cleared, count in their declared range.
 #[test]
 fn capture_counts_turns_in_the_revolution_set() {
     let (mut set, _reader) = recording();
@@ -395,11 +363,9 @@ mod blocks {
     use input::DeviceId;
     use input::raw::decode_hid;
 
-    /// A HID `RAWINPUT` block with `count` reports of `size` bytes and
-    /// `data` after them.
     fn hid(device: u64, wparam: u64, size: u32, count: u32, data: &[u8]) -> Vec<u8> {
         let mut b = Vec::new();
-        b.extend_from_slice(&2u32.to_le_bytes()); // RIM_TYPEHID
+        b.extend_from_slice(&2u32.to_le_bytes());
         b.extend_from_slice(&(32 + u32::try_from(data.len()).unwrap()).to_le_bytes());
         b.extend_from_slice(&device.to_le_bytes());
         b.extend_from_slice(&wparam.to_le_bytes());
@@ -426,8 +392,6 @@ mod blocks {
     #[test]
     fn malformed_hid_blocks_are_refused() {
         let data = [9; 6];
-        // Reports beyond the block, of size 0, of a null device, a count
-        // whose size overflows, a keyboard's block, and a short header.
         assert_eq!(decode_hid(&hid(0x51, 0, 3, 3, &data)), None);
         assert_eq!(decode_hid(&hid(0x51, 0, 0, 2, &data)), None);
         assert_eq!(decode_hid(&hid(0, 0, 3, 2, &data)), None);
@@ -444,7 +408,6 @@ fn absolute_axis_at_zero_is_in_the_snapshot_across_retry() {
     let mut set = connected();
     let capture = Capture::new();
     let mut dev = HidDevice::new(PAD, &layout(&caps()));
-    // The turntable rests at 0; the dial reported a movement once.
     batch(
         &mut dev,
         &mut set,
@@ -458,15 +421,12 @@ fn absolute_axis_at_zero_is_in_the_snapshot_across_retry() {
     );
     let first = set.open_recording(TimeUs(20));
     set.close_recording();
-    // The retry's snapshot still has it, 0 included; a relative axis has
-    // no position.
     let start = set.open_recording(TimeUs(30));
     assert_eq!(first.held, start.held);
     assert_eq!(
         start.held,
         [(SourceId(0), button_control(2), 1), (SourceId(0), X, 0)]
     );
-    // The evaluator's conversion starts from it: the first turn presses.
     let profile = eval::DeviceProfile {
         sources: vec![eval::SourceProfile {
             axes: vec![eval::AxisBinding {
@@ -508,14 +468,11 @@ fn unchanged_background_report_trips_the_gate() {
         axes: &[None, None],
     };
     assert!(set.begin_batch(TimeUs(10)));
-    // Nothing changed in the background report, so it makes no packet.
     dev.report(&still, true, &capture, &mut set);
     dev.report(&press, false, &capture, &mut set);
     set.end_batch(TimeUs(11));
     assert!(set.gate().is_tripped());
     assert_eq!(drain(&mut reader), []);
-    // The physical state followed: button 1 is held, so the same report
-    // again changes nothing.
     set.gate_mut().reset();
     set.open_recording(TimeUs(20));
     let mut reader = set.take_readers().pop().unwrap();
@@ -555,16 +512,7 @@ fn each_report_id_changes_only_its_own_buttons() {
         &mut set,
         &capture,
         10,
-        &[
-            r(1, &[1]),
-            // Report 2 carries buttons 3 and 4 only: button 1 stays down,
-            // and a button it does not carry is ignored.
-            r(2, &[3, 2]),
-            r(1, &[]),
-            r(2, &[3]),
-            // An id with no buttons changes none.
-            r(7, &[4]),
-        ],
+        &[r(1, &[1]), r(2, &[3, 2]), r(1, &[]), r(2, &[3]), r(7, &[4])],
     );
     assert_eq!(drain(&mut reader), [(1, 1), (3, 1), (1, 0)]);
 }
@@ -584,7 +532,6 @@ fn collections_of_one_controller_are_one_source() {
         bits: 16,
         signed: false,
     }];
-    // The adapter declares the second collection's axis as it connects.
     set.add_axes(PAD, &second_axes);
     set.open_recording(TimeUs(5));
     let mut reader = set.take_readers().pop().unwrap();
@@ -636,17 +583,13 @@ fn controls_carry_their_collection() {
     assert_eq!(collection_of(&path("&col")), 0);
 }
 
-/// The ids the tests' device declares.
 const IDS: (u16, u16) = (0x1A2B, 0x3C4D);
-/// Its container.
 const BOX: u128 = 0x0123_4567_89AB_CDEF_FEDC_BA98_7654_3210;
 
 fn utf16(s: &str) -> Vec<u16> {
     s.encode_utf16().collect()
 }
 
-/// Places the collections at `paths` one after another, as the adapter
-/// connects them: each beside the ones placed before it, all in [`BOX`].
 fn place_all(paths: &[&str]) -> Vec<Placement> {
     let mut placed: Vec<Placement> = Vec::new();
     for path in paths {
@@ -658,9 +601,6 @@ fn place_all(paths: &[&str]) -> Vec<Placement> {
     placed
 }
 
-/// Two functions of one device in one container, each with collections
-/// 1 and 2, found interleaved: each function is one source of its own,
-/// with its own identity, whatever the order.
 #[test]
 fn collections_group_by_container_and_function() {
     let a1 = "HID#VID_1A2B&PID_3C4D&MI_00&Col01#x";
@@ -681,16 +621,11 @@ fn collections_group_by_container_and_function() {
             assert_eq!((product.vendor_id, product.product_id), IDS);
         }
     }
-    // Two collections of one function with one number: the second keeps a
-    // source of its own.
     let placed = place_all(&[a1, a1]);
     assert!(placed[0].group.is_some());
     assert_eq!(placed[1].group, None);
 }
 
-/// The collection and interface numbers come from the path of this read
-/// only: a shorter path read into a buffer that held a longer one does not
-/// take its `&MI_` or `&Col` from what is left after the nul.
 #[test]
 fn a_reused_path_buffer_gives_only_the_new_path() {
     let mut buf = utf16("HID#VID_1A2B&PID_3C4D&REV_0100&MI_03&Col05#7&0&0000");
@@ -711,9 +646,6 @@ fn a_reused_path_buffer_gives_only_the_new_path() {
     assert_eq!(until_nul(&[0x41, 0x42]), None);
 }
 
-/// A collection whose path cannot be read has no identity, so key config
-/// cannot bind it to one, and no group; a genuine path without `&MI_` has
-/// an identity without an interface.
 #[test]
 fn an_unread_path_leaves_the_identity_unknown() {
     let unread = place_collection(None, Some(BOX), Some(IDS), []);
@@ -736,7 +668,6 @@ fn an_unread_path_leaves_the_identity_unknown() {
             interface: None,
         })
     );
-    // Ids that cannot be read: no identity either.
     assert_eq!(place_collection(Some(&plain), None, None, []).product, None);
 }
 
@@ -770,23 +701,17 @@ fn axis_cap_takes_the_declared_range_of_any_shape() {
             signed: min < 0,
         })
     };
-    // Signed and unsigned 8 bits.
     assert_eq!(cap(true, -128, 127, 8), absolute(256, -128, 127, 8));
     assert_eq!(cap(true, 0, 255, 8), absolute(256, 0, 255, 8));
-    // A narrower declaration is taken as declared: a genuine 255-position
-    // axis keeps 255.
     assert_eq!(cap(true, -127, 127, 8), absolute(255, -127, 127, 8));
     assert_eq!(cap(true, 0, 254, 8), absolute(255, 0, 254, 8));
-    // Unsigned 10 and 12 bits, as encoders report them.
     assert_eq!(cap(true, 0, 1023, 16), absolute(1024, 0, 1023, 16));
     assert_eq!(cap(true, 0, 4095, 12), absolute(4096, 0, 4095, 12));
-    // Signed 16 bits, and unsigned 16 bits declaring its maximum as -1.
     assert_eq!(
         cap(true, -32_768, 32_767, 16),
         absolute(65_536, -32_768, 32_767, 16)
     );
     assert_eq!(cap(true, 0, -1, 16), absolute(65_536, 0, 65_535, 16));
-    // A relative axis has no range, but keeps its field's signedness.
     assert_eq!(
         cap(false, -127, 127, 8),
         Some(AxisCap {
@@ -799,7 +724,6 @@ fn axis_cap_takes_the_declared_range_of_any_shape() {
             signed: true,
         })
     );
-    // A full 32-bit range does not fit in a u32; an empty one is no range.
     assert_eq!(cap(true, i32::MIN, i32::MAX, 32), None);
     assert_eq!(cap(true, 0, -1, 32), None);
     assert_eq!(cap(true, 5, 4, 0), None);
@@ -808,20 +732,13 @@ fn axis_cap_takes_the_declared_range_of_any_shape() {
 #[test]
 fn widening_takes_the_smallest_field_span_holding_what_was_seen() {
     let declared = |min, max, bits| axis_cap(X, true, min, max, bits).unwrap();
-    // Inside the declared range: nothing to widen, even at its edges.
     assert_eq!(widened_wrap(&declared(-127, 127, 8), -127, 127), None);
-    // Signed: -128 under -127..=127 calls for the full 8-bit range.
     assert_eq!(widened_wrap(&declared(-127, 127, 8), -128, 127), Some(256));
-    // In a 16-bit field the same values still call for 256 only.
     assert_eq!(widened_wrap(&declared(-127, 127, 16), -128, 5), Some(256));
-    // Unsigned: 255 under 0..=254 is 256; 1024 under 0..=1023 is 2048.
     assert_eq!(widened_wrap(&declared(0, 254, 8), 3, 255), Some(256));
     assert_eq!(widened_wrap(&declared(0, 1023, 16), 0, 1024), Some(2048));
-    // The span holds the declared range too, not only what was seen.
     assert_eq!(widened_wrap(&declared(-1000, 100, 16), 0, 200), Some(2048));
-    // Never wider than the field: 300 in an 8-bit field fits no span.
     assert_eq!(widened_wrap(&declared(0, 254, 8), 0, 300), None);
-    // Nor 2^32 values, which a u32 cannot hold.
     let wide = AxisCap {
         control: X,
         relative: false,
@@ -832,7 +749,6 @@ fn widening_takes_the_smallest_field_span_holding_what_was_seen() {
         signed: true,
     };
     assert_eq!(widened_wrap(&wide, i32::MIN, 0), None);
-    // A relative axis has no range to widen.
     let relative = axis_cap(DIAL, false, 0, 0, 8).unwrap();
     assert_eq!(widened_wrap(&relative, -500, 500), None);
 }
@@ -841,20 +757,15 @@ fn widening_takes_the_smallest_field_span_holding_what_was_seen() {
 fn a_set_revolution_spans_the_standard_range() {
     let unsigned = axis_cap(X, true, 0, 127, 8).unwrap();
     let signed = axis_cap(X, true, -127, 127, 8).unwrap();
-    // What key config writes: 0..=255 unsigned, -128..=127 signed.
     assert_eq!(wrap_range(&unsigned, 256), Some((0, 255)));
     assert_eq!(wrap_range(&signed, 256), Some((-128, 127)));
-    // Any other count of values, odd ones centered low.
     assert_eq!(wrap_range(&unsigned, 360), Some((0, 359)));
     assert_eq!(wrap_range(&signed, 255), Some((-127, 127)));
-    // The largest revolution: signed it ends at i32::MAX exactly
-    // (-(2^31 - 1) + 2^32 - 2), unsigned it is cut there.
     assert_eq!(
         wrap_range(&signed, u32::MAX),
         Some((-2_147_483_647, i32::MAX))
     );
     assert_eq!(wrap_range(&unsigned, u32::MAX), Some((0, i32::MAX)));
-    // An axis that does not wrap has no range.
     assert_eq!(wrap_range(&unsigned, 0), None);
 }
 
@@ -862,7 +773,6 @@ fn a_set_revolution_spans_the_standard_range() {
 fn watching_an_axis_learns_its_range_and_its_crossings() {
     let mut set = connected();
     let capture = Capture::new();
-    // Declared -127..=127 in 8 bits; the turntable also reports -128.
     let narrow = [axis_cap(X, true, -127, 127, 8).unwrap()];
     let mut dev = HidDevice::new(PAD, &layout(&narrow));
     let values = |vs: &[i32]| -> Vec<[Option<i32>; 1]> { vs.iter().map(|&v| [Some(v)]).collect() };
@@ -877,12 +787,10 @@ fn watching_an_axis_learns_its_range_and_its_crossings() {
             .collect();
         batch(dev, set, &capture, at, &reports);
     };
-    // Not watched: nothing is learnt.
     feed(&mut dev, &mut set, 1, &values(&[100, 120]));
     assert_eq!(capture.watch_result(), None);
     capture.watch(X);
     assert_eq!(capture.watch_result(), None, "no report since the watch");
-    // Turned forward through the boundary: 127 to -128 to -127.
     feed(
         &mut dev,
         &mut set,
@@ -895,20 +803,16 @@ fn watching_an_axis_learns_its_range_and_its_crossings() {
         (-128, 127, true, false)
     );
     assert_eq!((w.cap.min, w.cap.max, w.cap.bits), (-127, 127, 8));
-    // And back, late: -100 up to -128, then 127.
     feed(&mut dev, &mut set, 3, &values(&[-120, -128, 127, 120]));
     let w = capture.watch_result().unwrap();
     assert!(w.forward && w.backward);
     assert_eq!(widened_wrap(&w.cap, w.lo, w.hi), Some(256));
-    // A genuine 255-position axis: 127 to -127 is a crossing too, and its
-    // range stays as declared.
     capture.watch(X);
     feed(&mut dev, &mut set, 4, &values(&[127, -127, 127]));
     let w = capture.watch_result().unwrap();
     assert!(w.forward && w.backward);
     assert_eq!((w.lo, w.hi), (-127, 127));
     assert_eq!(widened_wrap(&w.cap, w.lo, w.hi), None);
-    // Another axis, or none watched, is not noted.
     capture.watch(DIAL);
     feed(&mut dev, &mut set, 5, &values(&[0, 50]));
     assert_eq!(capture.watch_result(), None);
@@ -918,8 +822,6 @@ fn watching_an_axis_learns_its_range_and_its_crossings() {
 
 #[test]
 fn values_outside_the_declared_range_are_recorded_and_counted() {
-    // A descriptor declaring -126..=127 for an axis that also reports
-    // -128: the value is recorded as reported, and counted.
     let (mut set, mut reader) = recording();
     let capture = Capture::new();
     let narrow = [axis_cap(X, true, -126, 127, 8).unwrap()];
@@ -948,12 +850,10 @@ fn values_outside_the_declared_range_are_recorded_and_counted() {
         ]
     );
     assert_eq!(set.axis_out_of_range().sum::<u64>(), 3);
-    // A relative axis is never out of range.
     let dial = [axis_cap(DIAL, false, 0, 0, 8).unwrap()];
     let mut dev = HidDevice::new(PAD, &layout(&dial));
     batch(&mut dev, &mut set, &capture, 20, &[r(&at(-90))]);
     assert_eq!(set.axis_out_of_range().sum::<u64>(), 3);
-    // A new recording starts the count again.
     set.close_recording();
     set.open_recording(TimeUs(30));
     assert_eq!(set.axis_out_of_range().sum::<u64>(), 0);
@@ -961,7 +861,6 @@ fn values_outside_the_declared_range_are_recorded_and_counted() {
 
 #[test]
 fn signed_8_bit_reports_sign_extend_into_their_range() {
-    // The field's raw values read as the axis reports them.
     let cap = axis_cap(X, true, -128, 127, 8).unwrap();
     for (raw, value) in [(0x7F, 127), (0x80, -128), (0xFF, -1), (0, 0)] {
         let v = axis_value(raw, 8, true);
@@ -987,14 +886,11 @@ fn reports_larger_than_the_buffer_mark_the_recording_incomplete() {
 fn a_controller_without_room_marks_the_next_recordings() {
     let mut set = connected();
     let unread = DeviceId(0xdead);
-    // Found twice, as the device list and its arrival both report it: one
-    // device missing.
     set.connect_unread(unread, DeviceKind::Controller);
     set.connect_unread(unread, DeviceKind::Controller);
     set.open_recording(TimeUs(5));
     assert!(set.source_limited());
     assert_eq!(set.participants().count(), 1);
-    // Its removal clears it; a second removal changes nothing more.
     set.close_recording();
     set.disconnect(unread);
     set.open_recording(TimeUs(6));
@@ -1008,8 +904,6 @@ fn a_controller_without_room_marks_the_next_recordings() {
 
 #[test]
 fn a_collection_unread_then_read_into_a_grouped_source_leaves_nothing_behind() {
-    // Unread under its own handle; read later as part of the physical
-    // device's source, which has another id.
     let mut set = connected();
     let handle = DeviceId(0x51);
     set.connect_unread(handle, DeviceKind::Controller);
@@ -1018,7 +912,6 @@ fn a_collection_unread_then_read_into_a_grouped_source_leaves_nothing_behind() {
     set.open_recording(TimeUs(5));
     assert!(!set.source_limited());
     assert_eq!(set.participants().count(), 2);
-    // Forgetting a device that is not unread changes nothing.
     set.close_recording();
     set.connect_unread(DeviceId(0x52), DeviceKind::Controller);
     set.forget_unread(handle);
@@ -1028,8 +921,6 @@ fn a_collection_unread_then_read_into_a_grouped_source_leaves_nothing_behind() {
 
 #[test]
 fn an_unread_device_read_later_is_connected_once() {
-    // Unread first, then read: it leaves the exclusion table and takes
-    // part; its removal leaves nothing behind.
     let mut set = connected();
     let late = DeviceId(0xcafe);
     set.connect_unread(late, DeviceKind::Controller);
@@ -1043,8 +934,6 @@ fn an_unread_device_read_later_is_connected_once() {
     assert!(!set.source_limited());
     assert_eq!(set.participants().count(), 1);
     set.close_recording();
-    // Read first, then reported unread: it stays connected, not excluded;
-    // its removal clears it.
     set.connect(late, DeviceKind::Controller);
     set.connect_unread(late, DeviceKind::Controller);
     set.open_recording(TimeUs(7));
@@ -1057,7 +946,6 @@ fn an_unread_device_read_later_is_connected_once() {
     assert_eq!(set.participants().count(), 1);
 }
 
-/// A collection slot as an adapter keeps one.
 struct Slot {
     key: Option<u64>,
     state: HidDevice,
@@ -1080,8 +968,6 @@ impl CollectionSlot for Slot {
 
 #[test]
 fn removing_one_collection_removes_its_function() {
-    // Another function of the same device in the same container: a source
-    // of its own, with button 1 recorded.
     const OTHER: DeviceId = DeviceId(0x7b2);
     let mut set = connected();
     set.connect(OTHER, DeviceKind::Controller);
@@ -1110,8 +996,6 @@ fn removing_one_collection_removes_its_function() {
             state: HidDevice::new(OTHER, &layout(&[])),
         },
     ];
-    // X rests at 0 on the first collection; button 1 of the second is
-    // held when the first goes.
     let press = |buttons| HidReport {
         id: 0,
         buttons: Some(buttons),
@@ -1133,11 +1017,9 @@ fn removing_one_collection_removes_its_function() {
     assert!(set.begin_batch(TimeUs(20)));
     assert!(remove_collection(&mut slots, 10, &mut set));
     set.end_batch(TimeUs(21));
-    // The source is disconnected, and every slot of it is free.
     let events: Vec<_> = std::iter::from_fn(|| reader.pop()).collect();
     assert_eq!(events.last().map(|e| e.kind), Some(InputKind::Disconnected));
     assert!(slots[..2].iter().all(|s| s.key.is_none()));
-    // The other function stays connected and still records.
     assert_eq!(slots[2].key, Some(30));
     batch(&mut slots[2].state, &mut set, &capture, 22, &[press(&[1])]);
     let other: Vec<_> = std::iter::from_fn(|| other_reader.pop()).collect();
@@ -1148,7 +1030,6 @@ fn removing_one_collection_removes_its_function() {
             value: 1
         }]
     );
-    // The other collection's removal finds nothing more.
     assert!(!remove_collection(&mut slots, 20, &mut set));
     set.close_recording();
     set.open_recording(TimeUs(25));
@@ -1159,9 +1040,6 @@ fn removing_one_collection_removes_its_function() {
     assert!(remove_collection(&mut slots, 30, &mut set));
     set.end_batch(TimeUs(27));
 
-    // Rediscovered: a new device with empty state, like a first
-    // connection. Only what it reports after that is in the next
-    // snapshot: button 3, and no stale hold or zero position.
     assert!(set.begin_batch(TimeUs(30)));
     set.connect(PAD, DeviceKind::Controller);
     set.add_axes(PAD, &caps());
@@ -1193,8 +1071,6 @@ fn removing_one_collection_removes_its_function() {
 #[test]
 fn axes_past_the_table_are_not_kept() {
     let mut set = connected();
-    // X and the dial are kept; 14 more fill the table of 16, and a 17th
-    // axis, in another collection, does not fit.
     let more: Vec<AxisCap> = (0..15)
         .map(|i| AxisCap {
             control: in_collection(
@@ -1214,8 +1090,6 @@ fn axes_past_the_table_are_not_kept() {
     assert!(!kept[14]);
     assert_eq!(set.axes(PAD).len(), 16);
     assert!(!set.axes(PAD).contains(&more[14]));
-    // An axis already kept is kept again; a device not connected keeps
-    // none.
     assert!(set.add_axes(PAD, &caps())[0]);
     assert_eq!(set.add_axes(DeviceId(1), &caps()), [false; 16]);
 }
