@@ -1,5 +1,3 @@
-//! `#RANDOM` tests over self-made charts and generated text.
-
 use std::fs;
 use std::path::Path;
 
@@ -16,7 +14,6 @@ fn chart(name: &str) -> String {
 
 fn load_seeded(text: &str, seed: u64) -> Result<Loaded, LoadError> {
     let dir = TempDir::new().unwrap();
-    // The loader only resolves the path; the bytes need not be audio.
     fs::write(dir.path().join("click.wav"), b"RIFF").unwrap();
     load_bms(
         text.as_bytes(),
@@ -36,7 +33,6 @@ fn times(notes: &[bms_model::Note]) -> Vec<i64> {
     notes.iter().map(|n| n.time.0).collect()
 }
 
-/// The keys (lane indices) holding a note.
 fn keys(loaded: &Loaded) -> Vec<usize> {
     keys_of(&loaded.chart.lanes)
 }
@@ -64,9 +60,6 @@ fn setrandom_selects_each_branch() {
 
 #[test]
 fn seeded_branches_match_reference_values() {
-    // From an independent SplitMix64 computation at authoring time: the
-    // first output for seed 0 is 16294208416658607535 (% 3 + 1 = 2), for
-    // seed 1 10451216379200822465 (3), for seed 42 13679457532755275413 (2).
     let text = chart("random_branches.bms");
     for (seed, value) in [(0, 2), (1, 3), (42, 2)] {
         let loaded = load_seeded(&text, seed).unwrap();
@@ -89,15 +82,11 @@ fn nested_blocks_read_by_the_top_flag_only() {
         (2, 1, vec![1, 3]),
         (2, 2, vec![2, 4]),
     ] {
-        // The first #RANDOM is the outer block; both inner ones get `inner`.
-        // Each inner #IF is the top flag inside its outer branch, so it is
-        // read by the inner value whatever the outer one, as charts expect.
         let fixed = text
             .replacen("#RANDOM 2", &format!("#SETRANDOM {outer}"), 1)
             .replace("#RANDOM 2", &format!("#SETRANDOM {inner}"));
         let loaded = load(&fixed).unwrap();
         assert_eq!(keys(&loaded), read, "outer {outer}, inner {inner}");
-        // Both inner blocks are drawn.
         assert_eq!(
             loaded.chart.identity.random_results,
             vec![outer, inner, inner]
@@ -108,12 +97,6 @@ fn nested_blocks_read_by_the_top_flag_only() {
 
 #[test]
 fn branch_results_are_recorded_in_order() {
-    // Seed 1 draws 10451216379200822465, 13757245211066428519,
-    // 17911839290282890590 and 8196980753821780235 (an independent
-    // computation): % 5 + 1 gives 1, then 5; the #RANDOM 9 inside the branch
-    // not read is drawn too (% 9 + 1 = 4), so the final #RANDOM 7 takes the
-    // fourth value (% 7 + 1 = 1). The second block has no matching #IF and
-    // is recorded anyway; #SETRANDOM values are recorded too.
     let text = "#BPM 120\n#WAV01 click.wav\n\
                 #RANDOM 5\n#IF 1\n#00111:01\n#ENDIF\n#ENDRANDOM\n\
                 #RANDOM 5\n#IF 1\n#00112:01\n#ENDIF\n\
@@ -127,8 +110,6 @@ fn branch_results_are_recorded_in_order() {
 
 #[test]
 fn only_a_random_draws_from_the_seed() {
-    // #SETRANDOM values are recorded but drawn from nothing, so the seed
-    // changes nothing; a #RANDOM anywhere, in a branch not read too, draws.
     let fixed = "#BPM 120\n#WAV01 click.wav\n#SETRANDOM 2\n#IF 2\n#00111:01\n#ENDIF\n#ENDRANDOM\n";
     for seed in [0, 1, 7] {
         let loaded = load_seeded(fixed, seed).unwrap();
@@ -146,8 +127,6 @@ fn only_a_random_draws_from_the_seed() {
 
 #[test]
 fn deep_blocks_are_bounded_only_by_the_line_limit() {
-    // 100 levels of #RANDOM and #IF, never closed: each line costs the same
-    // whatever the depth, so nothing refuses it; the note after them is read.
     let mut text = String::from("#BPM 120\n#WAV01 click.wav\n");
     for _ in 0..100 {
         text.push_str("#SETRANDOM 1\n#IF 1\n");
@@ -171,7 +150,6 @@ fn headers_apply_only_in_the_branch_taken() {
         let loaded = load(&fixed).unwrap();
         let lane = &loaded.chart.lanes[1];
         if value == 1 {
-            // 240 BPM from measure 1, ZZ ends a long note, sound 02 exists.
             assert_eq!(loaded.chart.sounds.len(), 2);
             assert_eq!(lane.len(), 2);
             assert!(matches!(
@@ -180,7 +158,6 @@ fn headers_apply_only_in_the_branch_taken() {
             ));
             assert_eq!(lane[1].time, TimeUs(3_000_000));
         } else {
-            // 60 BPM, ZZ is a plain note with no sound, 02 is undefined.
             assert_eq!(loaded.chart.sounds.len(), 1);
             assert_eq!(lane.len(), 3);
             assert_eq!(lane[1].time, TimeUs(4_000_000));
@@ -203,8 +180,6 @@ fn stray_directives_warn_and_bad_values_fail() {
                 .collect::<Vec<_>>(),
         )
     };
-    // #IF without #RANDOM pushes no flag, so both branches are read and
-    // #ELSE and #ENDIF find no flag. A second such #IF is not warned again.
     assert_eq!(
         warned(
             "#BPM 120\n#WAV01 click.wav\n#IF 1\n#00111:01\n#ELSE\n#00112:01\n#ENDIF\n#IF 2\n#00113:01\n"
@@ -218,15 +193,12 @@ fn stray_directives_warn_and_bad_values_fail() {
             ]
         )
     );
-    // The #ENDIF after a flagless #IF pops whatever flag is on top: here
-    // the #IF 2 of value 1, so the last note is read.
     assert_eq!(
         warned(
             "#BPM 120\n#WAV01 click.wav\n#SETRANDOM 1\n#IF 2\n#ENDRANDOM\n#IF 1\n#00111:01\n#ENDIF\n#00112:01\n"
         ),
         (vec![2], vec![WarningKind::UnmatchedDirective("#IF")])
     );
-    // #ENDIF, #ELSE and #ENDRANDOM without a block: ignored.
     assert_eq!(
         warned("#BPM 120\n#WAV01 click.wav\n#ENDIF\n#ELSE\n#ENDRANDOM\n#00111:01\n"),
         (
@@ -238,12 +210,10 @@ fn stray_directives_warn_and_bad_values_fail() {
             ]
         )
     );
-    // A missing #ENDIF: the branch ends at the end of the file.
     assert_eq!(
         warned("#BPM 120\n#WAV01 click.wav\n#00111:01\n#SETRANDOM 1\n#IF 1\n#00112:01\n"),
         (vec![1, 2], vec![WarningKind::UnclosedIf])
     );
-    // Consecutive blocks without #ENDRANDOM do not nest.
     let mut sequential = String::from("#BPM 120\n#WAV01 click.wav\n#00111:01\n");
     for _ in 0..40 {
         sequential.push_str("#RANDOM 2\n#IF 1\n#ENDIF\n");
@@ -276,8 +246,6 @@ fn stray_directives_warn_and_bad_values_fail() {
 
 #[test]
 fn a_random_inside_a_branch_not_read_still_draws_and_tests() {
-    // The inner #RANDOM is drawn whatever the outer value, and its #IF tests
-    // it on its own, as charts expect; #ELSE then turns the outer flag.
     for (outer, keys_read, results) in [(1, vec![1], vec![1, 1]), (2, vec![1, 2], vec![2, 1])] {
         let text = format!(
             "#BPM 120\n#WAV01 click.wav\n#SETRANDOM {outer}\n#IF 1\n#RANDOM 1\n#IF 1\n\
@@ -313,7 +281,6 @@ fn elseif_is_rejected_whether_or_not_its_branch_is_reached() {
 
 #[test]
 fn branch_records_do_not_change_the_resolved_hash() {
-    // An unused block: seeds 0 and 1 draw 2 and 3, the objects are the same.
     let text = "#BPM 120\n#WAV01 click.wav\n#00111:01\n#RANDOM 3\n";
     let a = load_seeded(text, 0).unwrap().chart.identity;
     let b = load_seeded(text, 1).unwrap().chart.identity;
@@ -334,32 +301,19 @@ fn if_flags_stack_as_charts_expect() {
             .collect();
         (keys_of(&loaded.chart.lanes), warnings)
     };
-    // Value 2: #IF 2 (line 5) stacks on #IF 1, so its branch (key 2) is
-    // read; its #ENDIF makes #IF 1 count again, so key 3 is skipped; the
-    // last #ENDIF closes #IF 1 and key 1 is read.
     let text = "#BPM 120\n#WAV01 click.wav\n#SETRANDOM 2\n#IF 1\n#IF 2\n#00112:01\n#ENDIF\n#00113:01\n#ENDIF\n#00111:01\n";
     assert_eq!(
         warned(text),
         (vec![1, 2], vec![(Some(5), WarningKind::UnclosedIf)])
     );
-    // The same values in two #RANDOM blocks are still two blocks: an #IF of
-    // the second over one of the first is not warned about.
     let two =
         "#BPM 120\n#WAV01 click.wav\n#RANDOM 1\n#IF 1\n#ENDRANDOM\n#RANDOM 1\n#IF 1\n#00111:01\n";
     assert_eq!(
         warned(two),
         (vec![1], vec![(None, WarningKind::UnclosedIf)])
     );
-    // An #IF inside a new #RANDOM tests that value alone: its branch is
-    // read though the outer #IF 1 is not; after it the outer flag counts
-    // again.
     let nested = "#BPM 120\n#WAV01 click.wav\n#SETRANDOM 2\n#IF 1\n#SETRANDOM 3\n#IF 3\n#00112:01\n#ENDIF\n#ENDRANDOM\n#00113:01\n#ENDIF\n#00111:01\n";
     assert_eq!(warned(nested).0, vec![1, 2]);
-    // Thirty 45-way blocks, each closed by a single #ENDIF and none by
-    // #ENDRANDOM: every block is read by its own value. After the last
-    // #ENDIF the last block's #IF 44 counts again, and its value is 31, so
-    // the note of measure 31 is skipped. The stacked #IFs are warned about
-    // once (line 6, the first #IF 2), and the ones left open at the end.
     let mut blocks = String::from("#BPM 120\n#WAV01 click.wav\n");
     let mut expected = Vec::new();
     for b in 1..=30_usize {
@@ -370,8 +324,6 @@ fn if_flags_stack_as_charts_expect() {
             blocks.push_str(&format!("#IF {k}\n#{b:03}11:{slots}\n"));
         }
         blocks.push_str("#ENDIF\n");
-        // Measure b starts at 2 s × b; slot value - 1 of 45 is that many
-        // 45ths of a 2 s measure later.
         let n = |x: usize| i64::try_from(x).unwrap();
         expected.push(2_000_000 * n(b) + 2_000_000 * n(value - 1) / 45);
     }

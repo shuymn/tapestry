@@ -1,9 +1,3 @@
-//! The chart's timeline (design.md "Chart Model", "Timeline"): one row per
-//! retained position and positive STOP end, every note endpoint and bar
-//! line linked to its row, the exact original tempos, and presentation
-//! validity at the loaded speed computed from the chart, never refused by
-//! the loader.
-
 use bms_model::{
     BEAT, EndpointLocation, EndpointPart, Lane, NoteKind, Position, PresentationError, Speed,
     Tempo, TimeUs, TimelineId,
@@ -36,14 +30,12 @@ fn bpm(milli: i64) -> Tempo {
     Tempo::from_milli(milli).unwrap()
 }
 
-/// `slots` object pairs with `01` at `index` and `00` elsewhere.
 fn line(slots: usize, index: usize) -> String {
     (0..slots)
         .map(|i| if i == index { "01" } else { "00" })
         .collect()
 }
 
-/// The rows as `(µs, position, tempo)`.
 fn rows(loaded: &Loaded) -> Vec<(i64, Position, Tempo)> {
     loaded
         .chart
@@ -60,9 +52,6 @@ fn beats(n: i128) -> Position {
 
 #[test]
 fn every_retained_position_and_stop_end_has_a_row() {
-    // 120 BPM, 500 ms a beat. Measure 0: a BGM object at beat 1, a STOP of
-    // one beat (48 units) with a change to 240 BPM at beat 2, a tap at beat
-    // 3. Measure 1: a tap at its start, with its bar line.
     let text = "#BPM 120\n#WAV01 a.wav\n#STOP01 48\n#BPM01 240\n\
                 #00001:00010000\n#00009:00000100\n#00008:00000100\n#00011:00000001\n#00111:01\n";
     let loaded = load_at(text, Speed::NORMAL);
@@ -72,17 +61,11 @@ fn every_retained_position_and_stop_end_has_a_row() {
     assert_eq!(
         rows(&loaded),
         [
-            // Measure 0's bar line.
             (0, beats(0), b120),
-            // The note-free BGM position.
             (500_000, beats(1), b120),
-            // The change and the STOP's start: the STOP is one beat at the
-            // new 240 BPM, 250 ms, holding beat 2.
             (1_000_000, beats(2), b240),
             (1_250_000, beats(2), b240),
-            // The tap at beat 3.
             (1_500_000, beats(3), b240),
-            // Measure 1's bar line and tap.
             (1_750_000, beats(4), b240),
         ]
     );
@@ -98,13 +81,11 @@ fn every_retained_position_and_stop_end_has_a_row() {
 
 #[test]
 fn notes_at_a_stop_name_its_start_and_the_initial_tempo_survives_time_zero() {
-    // 150 BPM header, 300 BPM and a STOP at time 0 with a tap there.
     let text = "#BPM 150\n#WAV01 a.wav\n#BPM01 300\n#STOP01 48\n\
                 #00008:01\n#00009:01\n#00011:01\n#00111:01\n";
     let loaded = load_at(text, Speed::NORMAL);
     let t = &loaded.chart.timeline;
     let b300 = bpm(300_000);
-    // The STOP is a beat at 300 BPM: 200 ms at position 0.
     assert_eq!(
         rows(&loaded)[..3],
         [
@@ -116,7 +97,6 @@ fn notes_at_a_stop_name_its_start_and_the_initial_tempo_survives_time_zero() {
     assert_eq!(loaded.chart.lanes[1][0].anchors.head, TimelineId(0));
     assert_eq!(t.meta().initial, bpm(150_000));
     assert_eq!(t.tempo_at(TimeUs(-1)), bpm(150_000));
-    // During the STOP the tempo stays positive.
     assert_eq!(t.tempo_at(TimeUs(100_000)), b300);
     let events: Vec<(i64, Tempo)> = t.tempo_events().map(|e| (e.at.0, e.tempo)).collect();
     assert_eq!(events, [(0, b300)]);
@@ -129,7 +109,6 @@ fn tempos_are_exact_original_bpm() {
     for k in [10, 20, 30] {
         let loaded = load_at(text, at(k));
         let meta = loaded.chart.timeline.meta();
-        // The practice speed is carried apart, never applied to tempos.
         assert_eq!((meta.initial, meta.max, meta.speed), (fine, fine, at(k)));
         assert_eq!(fine.ratio(), None);
     }
@@ -143,8 +122,6 @@ fn tempos_are_exact_original_bpm() {
 
 #[test]
 fn a_speed_maps_row_times_once_and_keeps_the_rest() {
-    // 120 BPM with measure 0 0.0010005 long (2 001 µs): its half is
-    // 1 000.5 µs, 2 001 µs at 50 % (mapped before flooring), not 2 × 1 000.
     let text = "#BPM 120\n#WAV01 a.wav\n#00002:0.0010005\n#00011:0001\n#00111:01\n";
     let one = load_at(text, Speed::NORMAL);
     let half = load_at(text, Speed::SLOWEST);
@@ -172,7 +149,6 @@ fn a_speed_maps_row_times_once_and_keeps_the_rest() {
     {
         assert_eq!(a.anchors, b.anchors);
     }
-    // The identity covers the rows at 1×; the played hash the real ones.
     assert_eq!(
         half.chart.identity.resolved_hash,
         one.chart.identity.resolved_hash
@@ -185,8 +161,6 @@ fn a_speed_maps_row_times_once_and_keeps_the_rest() {
 
 #[test]
 fn dropped_notes_keep_their_rows_and_renumber_nothing() {
-    // Two taps at one position (the later in the file wins) and a mine
-    // inside a long note: rows stay, and later notes keep theirs.
     let text = "#BPM 120\n#WAV01 a.wav\n#WAV02 a.wav\n\
                 #00011:01000000\n#00011:02000000\n\
                 #00052:01000100\n#000D2:00010000\n#00012:0000000001\n";
@@ -195,7 +169,6 @@ fn dropped_notes_keep_their_rows_and_renumber_nothing() {
     assert_eq!(lanes[1].len(), 1);
     assert_eq!(lanes[1][0].sound.map(|s| s.0), Some(1));
     assert_eq!(lanes[1][0].anchors.head, TimelineId(0));
-    // Rows: 0 (start), 1/4 (the mine), 1/2 (the end), 4/5 (key 2's tap).
     assert_eq!(rows(&loaded).len(), 4);
     assert!(matches!(lanes[2][0].kind, NoteKind::Long { .. }));
     assert_eq!(
@@ -208,8 +181,6 @@ fn dropped_notes_keep_their_rows_and_renumber_nothing() {
 
 #[test]
 fn the_row_limit_is_charged_before_rows_are_built() {
-    // Rows: measure 0's bar line, the STOP's position and its end, the tap
-    // in measure 1 with its bar line: four.
     let text = "#BPM 120\n#WAV01 a.wav\n#STOP01 48\n#00009:0001\n#00111:01\n";
     let limits = |n| Limits {
         max_timeline_points: n,
@@ -233,8 +204,6 @@ fn the_row_limit_is_charged_before_rows_are_built() {
     );
 }
 
-/// Two taps in one four-beat measure at 150 BPM (1.6 s), each on its own
-/// line of `slots` with its `index`: key 1 the first, key 2 the second.
 fn pair(first: (usize, usize), second: (usize, usize)) -> String {
     format!(
         "#BPM 150\n#WAV01 a.wav\n#00011:{}\n#00012:{}\n",
@@ -252,8 +221,6 @@ fn head(lane: u8, row: u32) -> EndpointLocation {
     }
 }
 
-/// The conflict of [`pair`] at `at` µs: rows 1 and 2 hold the earlier and
-/// the later position.
 fn conflict(
     at: i64,
     keys: (u8, u8),
@@ -271,10 +238,6 @@ fn conflict(
 
 #[test]
 fn speed_mapping_can_make_a_valid_chart_conflict() {
-    // 1003/2003 and 1002/2001 are 801 198 and 801 199 µs at 100 %, both
-    // 534 132 at 150 %; 8/10009 and 8/10007 are 1 278 and 1 279 µs, both
-    // 1 598 at 80 %. The loader keeps each chart; validity is the chart's
-    // at its speed. Key 1 holds the earlier position, row 1.
     for (first, second, speed, at_speed) in [
         ((1003, 2003), (1002, 2001), at(30), 534_132),
         ((8, 10009), (8, 10007), at(16), 1_598),
@@ -295,8 +258,6 @@ fn speed_mapping_can_make_a_valid_chart_conflict() {
 
 #[test]
 fn a_chart_conflicting_at_normal_speed_loads_and_is_valid_at_half() {
-    // 1000/2001 and 1001/2003 both floor to 799 600 µs at 100 %, and to
-    // 1 599 200 and 1 599 201 at 50 %.
     let text = pair((1000, 2001), (1001, 2003));
     let normal = load_at(&text, Speed::NORMAL);
     assert_eq!(normal.chart.validate(), Ok(()));
@@ -312,8 +273,6 @@ fn a_chart_conflicting_at_normal_speed_loads_and_is_valid_at_half() {
 
 #[test]
 fn equal_positions_at_one_us_are_no_conflict() {
-    // The same position on two keys, and BGM at a neighbouring position in
-    // the same µs: neither conflicts.
     let text = format!(
         "#BPM 150\n#WAV01 a.wav\n#00011:{a}\n#00013:{a}\n#00001:{b}\n",
         a = line(2001, 1000),

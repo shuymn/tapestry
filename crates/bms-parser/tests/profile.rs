@@ -1,8 +1,3 @@
-//! The chart profile the loader builds (stage 3, S10-10): the notes of
-//! each 1× second by category, their condensation to at most 512 bins and
-//! the tempo rows, all from the 1× times whatever the speed the chart is
-//! loaded at.
-
 use bms_model::{
     ChartProfile, KEY_LONG_BODY, KEY_LONG_HEAD, KEY_TAP, MINE, NOTE_BINS, NOTE_CATEGORIES,
     SCRATCH_LONG_BODY, SCRATCH_LONG_HEAD, SCRATCH_TAP, Speed, Tempo,
@@ -26,12 +21,10 @@ fn bpm(n: i64) -> Option<Tempo> {
     Tempo::from_milli(n * 1_000)
 }
 
-/// The speed rows as `(ms, tempo)`, `None` for a STOP.
 fn rows(profile: &ChartProfile) -> Vec<(u32, Option<Tempo>)> {
     profile.speeds().iter().map(|r| (r.ms, r.tempo)).collect()
 }
 
-/// One second's counts by category.
 fn second(cells: &[(usize, u32)]) -> [u32; NOTE_CATEGORIES] {
     let mut s = [0; NOTE_CATEGORIES];
     for &(c, n) in cells {
@@ -40,11 +33,6 @@ fn second(cells: &[(usize, u32)]) -> [u32; NOTE_CATEGORIES] {
     s
 }
 
-/// 120 BPM, a measure 2 s, its four slots 0.5 s apart. Key 1 taps at
-/// 1.0 s; a key 2 long note from 1.5 s to 4.2 s; the scratch taps at
-/// 2.0 s and holds from 2.5 s to 3.5 s; a key 3 long note from 2.0 s to
-/// 4.0 s; a key 4 mine at 3.0 s. Every endpoint but 4.2 s and 1.5 s lies on
-/// a whole second.
 const NOTES: &str = "\
 #BPM 120
 #LNTYPE 1
@@ -58,11 +46,6 @@ const NOTES: &str = "\
 #00253:01
 ";
 
-/// Each note counts in its 1× second's category; a long note's body
-/// fills every second from its head's to its end's, the head taking its
-/// own second's place; its end counts nothing. `⌊4.2 s / 1 s⌋ + 2` = 6
-/// seconds. The same at 1×, ×1.5 and ×0.5, though the chart's own times
-/// moved.
 #[test]
 fn notes_count_in_their_1x_seconds_whatever_the_speed() {
     let expected = [
@@ -89,18 +72,11 @@ fn notes_count_in_their_1x_seconds_whatever_the_speed() {
     assert_eq!(normal.profile.bins(), bins);
     for (twentieths, key1) in [(30, 666_666), (10, 2_000_000)] {
         let at = load_at(NOTES, twentieths);
-        // The chart is at its real times, the profile at 1×.
         assert_eq!(at.chart.lanes[1][0].time.0, key1);
         assert_eq!(at.profile, normal.profile, "at {twentieths}/20");
     }
 }
 
-/// `⌊length / 1 s⌋ + 2` seconds: up to 512 a bin is one second; a chart
-/// whose last note is at 510 s has 512, one past it (511 s) 513, in bins
-/// of 2 s, 257 of them, each its fullest second's counts over every
-/// category (the earliest on a tie), not their sum: two mines outweigh a
-/// tap, and two long-note bodies a tap, though the tap's second holds more
-/// taps.
 #[test]
 fn past_512_seconds_a_bin_takes_its_fullest_second() {
     let at_510 = load("#BPM 120\n#25511:01\n");
@@ -109,11 +85,6 @@ fn past_512_seconds_a_bin_takes_its_fullest_second() {
     assert_eq!(at_510.bin_seconds(), 1);
     assert_eq!(at_510.bins()[510], [0, 0, 0, 0, 0, 1, 0]);
 
-    // Second 0: a key tap; second 1: a scratch tap (a tie, the earliest
-    // wins). Second 2: one key tap; second 3: two (the fullest). Second 4:
-    // a key tap; second 5: two mines. Seconds 9 and 10: a scratch and a
-    // key long note from 9.5 s to 10.5 s, their heads in second 9, their
-    // bodies alone in second 10; second 11: a tap.
     let at_511 = load(
         "#BPM 120\n#LNTYPE 1\n#00011:01000000\n#00016:00000100\n\
          #00112:01000000\n#00113:00000100\n#00114:00000001\n\
@@ -135,9 +106,6 @@ fn past_512_seconds_a_bin_takes_its_fullest_second() {
     assert_eq!(drawn, 6);
 }
 
-/// A STOP of 2 ms and a change to 240 BPM at one point give the stopped
-/// row, and the new tempo's at the STOP's end. A STOP's length takes the
-/// tempo after a change at its point (0.384 units at 240 BPM).
 #[test]
 fn a_stop_with_a_tempo_change_stops_until_its_end() {
     let p = load("#BPM 120\n#STOP01 0.384\n#00011:01000001\n#00003:0000F000\n#00009:00000100\n");
@@ -152,12 +120,6 @@ fn a_stop_with_a_tempo_change_stops_until_its_end() {
     );
 }
 
-/// A STOP below 1 ms stops the rows too, where the source's whole-ms STOP
-/// (`(int)(stop / 1000)`) has none: with a change at its point, a stopped
-/// row and the tempo's at its end in the same ms (500 µs);
-/// alone, the same (999 µs); and from a fractional start, from its
-/// floored start's ms to its floored end's (999.5 µs from 666 666⅔ µs at
-/// 180 BPM).
 #[test]
 fn any_positive_stop_stops_the_rows() {
     let with_change =
@@ -204,9 +166,6 @@ fn any_positive_stop_stops_the_rows() {
     );
 }
 
-/// A STOP of 500 ms from 1.5 s ends at its own end (2.0 s), not at the
-/// next point (measure 1's bar line at 2.5 s), before the tap at 3.5 s.
-/// The rows are the same, at 1× ms, loaded at ×1.5 and ×0.5.
 #[test]
 fn a_stop_resumes_at_its_end() {
     let text = "#BPM 120\n#STOP01 48\n#00011:01\n#00009:00000001\n#00111:00000100\n";
@@ -222,9 +181,6 @@ fn a_stop_resumes_at_its_end() {
     }
 }
 
-/// The last row is at the last point, measure 2's bar line at 4.0 s after
-/// the last note (its BGM object names no sound, so the chart drops it),
-/// with the current tempo.
 #[test]
 fn a_trailing_bar_line_is_the_last_point() {
     let loaded = load_at("#BPM 120\n#00011:0001\n#00201:01\n", 20);
@@ -232,13 +188,8 @@ fn a_trailing_bar_line_is_the_last_point() {
     assert_eq!(rows(&loaded.profile), [(0, bpm(120)), (4_000, bpm(120))]);
 }
 
-/// A change at time 0 adds a row there after the initial tempo's, so
-/// three points that each change or end it give four rows; a change to the
-/// current tempo adds none.
 #[test]
 fn a_change_at_zero_adds_a_row_and_an_equal_tempo_none() {
-    // 60 BPM from 0 (a beat 1 s), 90 BPM at beat 2 (2.0 s), a tap a beat
-    // of 90 BPM later (2.666 666 s).
     let changes = load("#BPM 120\n#00003:3C005A00\n#00011:00000001\n");
     assert_eq!(
         rows(&changes),

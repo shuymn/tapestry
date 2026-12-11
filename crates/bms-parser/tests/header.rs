@@ -1,12 +1,7 @@
-//! `read_header` over self-made chart text.
-
 use bms_parser::{Header, Labels, Limits, LoadError, LoadOptions, read_header};
 
 #[test]
 fn read_header_resolves_no_time_and_no_random() {
-    // Every line the loader would refuse: a negative BPM, a measure of no
-    // length, `#RANDOM 0` and `#SWITCH`. The header ignores them all and
-    // keeps only what stands outside the `#IF` and `#SWITCH` blocks.
     let text = "\
 #PLAYER 1
 #TITLE Outer
@@ -73,10 +68,6 @@ fn read_header_takes_the_loaders_file_cap() {
     );
 }
 
-/// The loader's labels come from the resolved chart: a taken `#IF`
-/// branch's declarations count and an untaken one's do not, unlike
-/// `read_header`, which skips every block; the last declaration wins,
-/// its value trimmed of Unicode whitespace.
 #[test]
 fn the_loaders_labels_come_from_the_taken_branches() {
     let text = "\
@@ -131,10 +122,6 @@ fn the_loaders_labels_come_from_the_taken_branches() {
     assert!(!listing.bga);
 }
 
-/// A `#DIFFICULTY` that does not read as an integer token keeps the one
-/// before it, in the loader and the listing alike, fullwidth digits
-/// included; one that reads replaces it, whatever its value, kept as its
-/// trimmed text.
 #[test]
 fn an_unreadable_difficulty_keeps_the_one_before() {
     let chart = |defs: &str| format!("#PLAYER 1\n#TITLE t\n#BPM 120\n{defs}\n#00111:01\n");
@@ -161,10 +148,6 @@ fn an_unreadable_difficulty_keeps_the_one_before() {
     }
 }
 
-/// A header value reads as an integer when it is an integer token: one
-/// optional `+` or `-`, then ASCII digits `0`-`9`, within `i32`. Anything
-/// else, other scripts' digits and surrounding whitespace included, reads
-/// none.
 #[test]
 fn a_header_integer_is_an_ascii_token() {
     use bms_parser::header_integer;
@@ -211,11 +194,6 @@ fn a_header_integer_is_an_ascii_token() {
     }
 }
 
-/// A chart has a BGA when a `#BMPxx` definition naming a file stands in
-/// what is read: the loader's taken branches, the listing's top level. It
-/// is read as every header is: the name `BMP` and a two-character object
-/// id, any case, then whitespace and the file name, trimmed. Whether a
-/// channel shows it does not matter.
 #[test]
 fn a_bmp_definition_naming_a_file_is_a_bga() {
     let chart = |defs: &str| format!("#PLAYER 1\n#TITLE t\n#BPM 120\n{defs}\n#00111:01\n");
@@ -233,10 +211,8 @@ fn a_bmp_definition_naming_a_file_is_a_bga() {
         ("#BmP01 a", (true, true)),
         ("#BMP01", (false, false)),
         ("#BMP01 ", (false, false)),
-        // No file name once the value is trimmed.
         ("#BMP01  ", (false, false)),
         ("#BMP01 \u{3000}", (false, false)),
-        // Names other than `BMP` and a two-character id.
         ("#BmP01xa", (false, false)),
         ("#BMP01\u{1F600}", (false, false)),
         ("#BMP01\u{e9}", (false, false)),
@@ -252,8 +228,6 @@ fn a_bmp_definition_naming_a_file_is_a_bga() {
     }
 }
 
-/// A `#BMPxx` definition is no unknown header, with a file name or
-/// without; a name with a three-character id is one, as `#WAV001` is.
 #[test]
 fn a_bmp_definition_is_no_unknown_header() {
     let unknown = |defs: &str| {
@@ -275,9 +249,6 @@ fn a_bmp_definition_is_no_unknown_header() {
     assert_eq!(unknown("#BMP001 a.bmp"), ["BMP001"]);
 }
 
-/// The stage file and back image are labels: the last declaration in the
-/// branches taken, trimmed, kept as written (separators included) and
-/// never resolved; each draw of a `#RANDOM` chart names its own.
 #[test]
 fn the_stage_file_and_back_image_follow_the_branch_taken() {
     let chart = |set: u32| {
@@ -312,8 +283,6 @@ fn the_stage_file_and_back_image_follow_the_branch_taken() {
     );
 }
 
-/// `#BANNER` is a label like the stage file: the last declaration in the
-/// branches taken, trimmed and kept as written, read without a warning.
 #[test]
 fn the_banner_follows_the_branch_taken() {
     let chart = |set: u32| {
@@ -329,7 +298,6 @@ fn the_banner_follows_the_branch_taken() {
     };
     let one = load(1);
     assert_eq!(one.labels.banner, "top.jpg");
-    // Line 4 is the `#BANNER`; the note's undefined sound warns on its own.
     assert!(
         one.warnings.iter().all(|w| w.line != Some(4)),
         "{:?}",

@@ -1,15 +1,3 @@
-//! BMS chart loader: chart text to a resolved [`Chart`], with judgment times
-//! in integer µs and display positions in fractions of a beat.
-//!
-//! Supports `#PLAYER 1` 7-key + scratch charts. Charts and sounds are
-//! untrusted: every limit in [`Limits`] is checked before the work it bounds,
-//! times use exact rationals whose size is capped, and sound files are
-//! confined to the chart folder. [`read_header`] reads only the descriptive
-//! header commands, for a song list. This crate does not use floating point.
-//! The cast lints at the crate root reject `as` casts that may truncate,
-//! wrap, or lose the sign; they cover the library and its unit tests, not
-//! the integration tests.
-//!
 //! # Loader version 11
 //!
 //! These rules are fixed for [`LOADER_VERSION`] 11; changing any of them

@@ -1,8 +1,3 @@
-//! The chart's BGA structure (`Chart::bga`; design.md "Chart Model", "What
-//! the Loader Reads"): `#BMPxx` and channels 04, 06 and 07 read for
-//! presentation alone, timed apart from the play chart, which keeps its
-//! identity, length and stored values.
-
 use bms_model::{
     BgaEvent, BgaImage, BgaImageId, Chart, ChartBga, ChartIdentity, ChartSummary, PoorSequence,
     Speed, TimeUs,
@@ -46,17 +41,6 @@ fn image(id: u16, name: &str) -> BgaImage {
     }
 }
 
-/// 120 BPM; a STOP of two beats (1 s) at measure 1's start; 7 BPM from
-/// measure 1's half (4 s) on, a beat 60/7 s. A key note at 0 and at two
-/// thirds of measure 2 (with a base event there), a base event at a third
-/// of measure 0, a layer event at three quarters of measure 1 and a poor
-/// line on measure 2.
-///
-/// Exact times: base 0 at 2/3 s = 666 666.6 µs; layer at 4 s + 60/7 s =
-/// 12 571 428.571 µs; measure 2 starts at 4 s + 120/7 s = 148/7 s, the
-/// poor sequence's time, 21 142 857.142 µs, and the base event at two
-/// thirds of it at 4 s + 280/7 s = 44 000 000 µs exactly, where flooring
-/// the measure's start and the offset apart gives 43 999 999.
 const TIMED: &str = "\
 #BPM 120
 #BPM01 7
@@ -102,7 +86,6 @@ fn practice_speed_maps_bga_like_notes() {
         let speed = Speed::from_twentieths(k).unwrap();
         let loaded = load_at(TIMED, speed);
         let bga = loaded.chart.bga.unwrap();
-        // floor(T × 20 / k) from the exact T: 2/3 s, 88/7 s, 44 s, 148/7 s.
         let at = |numer: i128, denom: i128| {
             i64::try_from((numer * 20).div_euclid(denom * i128::from(k))).unwrap()
         };
@@ -115,7 +98,6 @@ fn practice_speed_maps_bga_like_notes() {
         assert_eq!(times(bga.layer()), [at(88_000_000, 7)], "layer at {k}/20");
         let poor: Vec<_> = bga.poor().iter().map(|p| p.time.0).collect();
         assert_eq!(poor, [at(148_000_000, 7)], "poor at {k}/20");
-        // The note at the second base event's position has its time.
         assert_eq!(loaded.chart.lanes[1][1].time, bga.base()[1].time);
     }
 }
@@ -138,8 +120,6 @@ fn undefined_bmp_id_clears_the_layer() {
     assert_eq!(bga.base(), [event(4_000_000, None)].as_slice());
 }
 
-/// Measure 1 is 0.000001 of a measure long, 2 µs at 120 BPM, so its
-/// first quarter (0.5 µs) floors to the µs of its start.
 #[test]
 fn at_one_position_the_later_object_wins_and_close_positions_stay_apart() {
     let bga = bga("#BPM 120
@@ -197,7 +177,6 @@ fn bmp_definitions_follow_the_flag_rule() {
             [event(0, defined.as_ref().map(|_| 0))].as_slice(),
             "{header:?}"
         );
-        // The BGA flag reads the same rule, in the load and the listing.
         assert_eq!(loaded.labels.bga, defined.is_some(), "{header:?}");
         let listing = read_listing(text.as_bytes(), &limits).unwrap();
         assert_eq!(listing.bga, defined.is_some(), "{header:?}");
@@ -224,13 +203,8 @@ fn channel_06_line_becomes_a_poor_sequence_at_the_measure_start() {
     assert_eq!(
         bga.poor(),
         [
-            // Several ids: every pair a frame, at the measure's start.
             poor(4_000_000, &[None, Some(0), None, Some(1)]),
-            // One id, after gaps: one frame; the later line of the
-            // measure replaces the earlier.
             poor(6_000_000, &[Some(0)]),
-            // A line of 00 holds no object. An undefined id shows
-            // nothing.
             poor(10_000_000, &[Some(0), None, None, None]),
         ]
         .as_slice()
@@ -249,8 +223,6 @@ fn a_00_gap_in_a_poor_line_shows_nothing_with_bmp00_defined() {
 #00206:00
 ");
     assert_eq!(bga.images()[0], image(0, "zero.bmp"));
-    // `#BMP00` is index 0; a gap is not looked up as id 00, and a line of
-    // 00 alone is no sequence.
     assert_eq!(
         bga.poor(),
         [PoorSequence {
@@ -272,7 +244,6 @@ fn too_many_raw_objects_refuses_the_chart() {
         ..LoadOptions::default()
     };
     let notes = "#BPM 120\n#BMP01 a.bmp\n#00011:010101\n";
-    // Three notes and two BGA objects: five objects, one past the cap.
     let text = format!("{notes}#00104:0001\n#00206:01\n");
     assert!(load_with(notes, &opts(4)).is_ok());
     assert!(load_with(&text, &opts(5)).is_ok());
@@ -285,7 +256,6 @@ fn too_many_raw_objects_refuses_the_chart() {
 // Covers: T01
 #[test]
 fn a_sidecar_event_past_the_playable_end_leaves_bga_absent() {
-    // At 60 BPM a measure is 4 s, so measure 999 starts past 60 minutes.
     let play = "#BPM 60\n#BMP01 a.bmp\n#00011:01\n#00104:01\n";
     let far = format!("{play}#99904:01\n");
     let within = load(play);
@@ -301,8 +271,6 @@ fn a_sidecar_event_past_the_playable_end_leaves_bga_absent() {
     assert_eq!(loaded.labels, within.labels);
 }
 
-/// A chart with base, layer and poor events and `#BMPxx` definitions, its
-/// last object a channel 06 line, and with `#WAV`, BGM and a BPM change.
 const WITH_BGA: &str = "\
 #TITLE t
 #BPM 150
@@ -321,19 +289,12 @@ const WITH_BGA: &str = "\
 #00406:01020A
 ";
 
-/// [`WITH_BGA`] read without the BGA structure's events: its base and
-/// layer events moved to invisible notes (31, 32), which the preview times
-/// as it times BGA and layer events and the play chart ignores, and its
-/// 06 line to channel 0A, which nothing reads but the written-bar rule, so
-/// every read but the BGA structure's is the same.
 fn without_events(text: &str) -> String {
     text.replace("04:", "31:")
         .replace("07:", "32:")
         .replace("06:", "0A:")
 }
 
-/// The chart's played part: every field but the BGA structure and the
-/// file's own hashes, which differ with the bytes.
 fn played_part(chart: &Chart) -> Chart {
     Chart {
         bga: None,
@@ -354,7 +315,6 @@ fn bga_sidecar_leaves_identity_and_stored_values_unchanged() {
         .replace("04:0102", "04:0A01")
         .replace("06:01020A", "06:0A0201");
     for other in [without_events(WITH_BGA), permuted] {
-        // Stored values, from one scan of each.
         let (a, b) = (
             read_scanned(WITH_BGA.as_bytes(), &limits).unwrap(),
             read_scanned(other.as_bytes(), &limits).unwrap(),
@@ -373,7 +333,6 @@ fn bga_sidecar_leaves_identity_and_stored_values_unchanged() {
         for speed in [Speed::NORMAL, Speed::from_twentieths(15).unwrap()] {
             let (a, b) = (load_at(WITH_BGA, speed), load_at(&other, speed));
             let (bga_a, bga_b) = (a.chart.bga.clone().unwrap(), b.chart.bga.clone().unwrap());
-            // The two reads differ in their BGA structure.
             assert!(!bga_a.base().is_empty() && !bga_a.poor().is_empty());
             assert_ne!(bga_a, bga_b);
             assert_eq!(a.labels.bga, b.labels.bga, "the BGA flag");

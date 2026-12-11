@@ -1,24 +1,18 @@
-//! The preset file against `rules`' canonical encoding.
-
 use rules::RulePreset;
 use rules_toml::{
     MAX_PRESET_FILE_BYTES, NameError, PresetError, check_user_preset_name, load_preset_toml,
     preset_to_toml,
 };
 
-/// The text read as the user preset `mine`.
 fn load(text: &str) -> Result<RulePreset, PresetError> {
     load_preset_toml("mine", text)
 }
 
-/// `p` named `mine`, as a file of it reads back under that name.
 fn mine(mut p: RulePreset) -> RulePreset {
     p.id = "mine".to_owned();
     p
 }
 
-/// The file names nothing: its stem names it, so the same text reads back
-/// under each name with that ID.
 #[test]
 fn the_name_comes_from_outside_the_file() {
     let text = preset_to_toml(&rules::tapestry());
@@ -68,7 +62,6 @@ fn preset_file_round_trips_to_equal_canonical_bytes() {
     let back = load(&text).unwrap();
     assert_eq!(back, tapestry);
     assert_eq!(back.canonical_bytes(), tapestry.canonical_bytes());
-    // Whitespace and comments do not change the bytes.
     let commented = format!("# tuned by playing\n\n{}", text.replace(" = ", "   =   "));
     assert_eq!(
         load(&commented).unwrap().canonical_bytes(),
@@ -86,9 +79,6 @@ fn beatoraja_style_round_trips_to_equal_canonical_bytes() {
     assert!(text.len() < 8 << 10, "{}", text.len());
 }
 
-/// LR2-style's interpolated window policy is a variant of the existing key:
-/// `kind = "interpolated"` with the same fields as `scaled`, and its tied
-/// LN-end edges read back.
 #[test]
 fn lr2_style_round_trips_to_equal_canonical_bytes() {
     let preset = mine(rules::lr2_style());
@@ -105,8 +95,6 @@ fn lr2_style_round_trips_to_equal_canonical_bytes() {
     assert_ne!(scaled.canonical_bytes(), preset.canonical_bytes());
 }
 
-/// A file from before user presets states its name in `id`: it is refused
-/// as a file from an older version, with the command that writes a new one.
 #[test]
 fn older_preset_file_is_refused_with_the_hint() {
     let text = preset_to_toml(&rules::tapestry());
@@ -148,8 +136,6 @@ fn file_without_the_empty_poor_behind_edge_is_refused() {
     assert!(e.to_string().contains("older version"), "{e}");
 }
 
-/// A file from before the lane-class tables: one `windows` table and a
-/// `rank_scale` beside the header policy.
 #[test]
 fn file_without_lane_class_tables_is_refused() {
     let text = preset_to_toml(&rules::tapestry());
@@ -180,7 +166,6 @@ fn edited_scratch_and_policy_values_read_back() {
         panic!("beatoraja-style scales by whole percentages");
     };
     assert_eq!(s.defexrank_percent, 80);
-    // The scratch's table comes after the keys'.
     let behind = "behind_us = 160000";
     assert_eq!(text.matches(behind).count(), 1, "{text}");
     let p = load(&text.replacen(behind, "behind_us = 170000", 1)).unwrap();
@@ -190,7 +175,6 @@ fn edited_scratch_and_policy_values_read_back() {
 
 #[test]
 fn file_without_a_header_policy_is_refused() {
-    // Each standard preset names its own policy.
     let tapestry = preset_to_toml(&rules::tapestry());
     let style = preset_to_toml(&rules::beatoraja_style());
     assert!(tapestry.contains("headers = \"decimals\"\n"), "{tapestry}");
@@ -198,7 +182,6 @@ fn file_without_a_header_policy_is_refused() {
         style.contains("headers = \"def_ex_rank_first\"\n"),
         "{style}"
     );
-    // A file from before the judgment-header model has no `headers` key.
     let old = tapestry.replacen("headers = \"decimals\"\n", "", 1);
     let e = load(&old).unwrap_err();
     assert!(
@@ -208,8 +191,6 @@ fn file_without_a_header_policy_is_refused() {
     assert!(e.to_string().contains("older version"), "{e}");
 }
 
-/// A file from before the gauge policies: a `default_total_milli` number,
-/// no correction, and a survival gauge without its threshold.
 #[test]
 fn file_before_the_gauge_policies_is_refused() {
     let text = preset_to_toml(&rules::beatoraja_style());
@@ -261,8 +242,6 @@ fn every_gauge_policy_round_trips() {
     );
 }
 
-/// A file with an LN head eligibility, which presets no longer have, is a
-/// file from an older version.
 #[test]
 fn head_eligibility_is_refused() {
     let text = preset_to_toml(&rules::tapestry());
@@ -306,9 +285,6 @@ fn an_ln_mode_default_is_refused() {
 #[test]
 fn the_largest_generated_presets_fit_the_file_limit() {
     let mut p = mine(rules::tapestry());
-    // Gauge ids of 136 characters that TOML escapes, the longest the property
-    // tests generate, on their largest gauge count, with five-digit lamp
-    // ranks.
     let long = "\u{1}".repeat(136);
     let gauge = p.gauges[1].clone();
     p.gauges = (0..131)

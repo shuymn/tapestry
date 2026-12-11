@@ -36,21 +36,6 @@
 //! | Mines: 1 % per unit of the chart's value, while the lane is held as it passes, neither corrected nor reduced like a judgment | `play/JudgeManager.java:266-269`, `play/GrooveGauge.java:63-66`; the modifiers and the low-gauge reduction change only the judgment values, `:207-211`, `:229-240` |
 //! | LN mode; a head pressed at or after its end decides the long note with its own judgment | `play/JudgeManager.java:465-486`; no rule of its own there: the end check completes the long note with the head's judgment at the next frame (`:619-620`), and here at the press ([`LateHeadRule::CompletesAtPress`]) |
 //!
-//! At `#RANK` 0-4, no rank and some `#DEFEXRANK` values, the note windows
-//! (PERFECT, GREAT, GOOD; BAD stays 200 ms) and the LN-end edges are:
-//!
-//! | Rank | Percentage | PERFECT | GREAT | GOOD | LN end |
-//! | --- | --- | --- | --- | --- | --- |
-//! | `#RANK 0` | 25 % | 8 ms | 24 ms | 40 ms | 40 ms |
-//! | `#RANK 1`, `#DEFEXRANK 66.667` | 50 % | 15 ms | 30 ms | 60 ms | 60 ms |
-//! | `#RANK 2`, `#RANK 4`, none, `#DEFEXRANK 100` | 75 % | 18 ms | 40 ms | 100 ms | 100 ms |
-//! | `#RANK 3` | 100 % | 21 ms | 60 ms | 120 ms | 120 ms |
-//! | `#DEFEXRANK 1` | 0.75 % | 240 µs | 720 µs | 1.2 ms | 1.2 ms |
-//! | `#DEFEXRANK 50` | 37.5 % | 11.5 ms | 27 ms | 50 ms | 50 ms |
-//! | `#DEFEXRANK 80` | 60 % | 16.2 ms | 34 ms | 76 ms | 76 ms |
-//! | `#DEFEXRANK 133` | 99.75 % | 20.97 ms | 59.8 ms | 119.8 ms | 119.8 ms |
-//! | `#DEFEXRANK 400` | 300 % | 63 ms | 180 ms | 200 ms (360 clamped) | 200 ms |
-//!
 //! # Known differences
 //!
 //! Implementation structure is not reproduced (design.md "What a -style
@@ -159,11 +144,6 @@
 //!   From 20 %, 600 increases of 0.1 % reach about 79.9993 % in `f32`,
 //!   below NORMAL's 80 % clear, and exactly 80 % here; this is an
 //!   arithmetic example, not a run of the source.
-//!
-//! The empty POOR range fits one range for judged and unjudged notes:
-//! the source's unjudged range starts past the early BAD edge, and an
-//! unjudged note inside early BAD is always a candidate here, so no press
-//! that judges no note has one there.
 //!
 //! The examples are in `crates/eval/tests/style_lr2.rs`. The CLASS gauges
 //! (course play only) and the player's own judge-window rates (an option,

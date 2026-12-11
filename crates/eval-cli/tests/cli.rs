@@ -1,5 +1,3 @@
-//! Runs the built `eval-cli` on charts, presets and records made here.
-
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
@@ -17,16 +15,12 @@ use replay::{
 use rules::{RulePreset, Window};
 use tempfile::TempDir;
 
-/// Taps on key 1 at 2 s and 4 s (120 BPM, a measure is 2 s).
 const CHART: &str = "#BPM 120\n#WAV01 a.wav\n#00111:01\n#00211:01\n";
 
-/// The same taps a measure later, so it resolves to another chart.
 const OTHER_CHART: &str = "#BPM 120\n#WAV01 a.wav\n#00211:01\n#00311:01\n";
 
 const MS: i64 = 1_000;
 
-/// The tapestry preset with its BAD window widened to 220 ms, whose final
-/// deadline comes after the recording's end.
 fn wide() -> RulePreset {
     let mut p = rules::tapestry();
     p.id = "wide".to_owned();
@@ -45,14 +39,10 @@ fn press(at: i64, value: i32) -> PhysicalInputEvent {
     }
 }
 
-/// A completed play of `chart` under the tapestry preset, from one keyboard
-/// whose keys 1-7 are bound to lanes 1-7, hitting taps at 2 s and 4 s on
-/// time. It completed at 4.180 s.
 fn played(chart: &str) -> PlayRecord {
     played_with(chart, 0)
 }
 
-/// [`played`], with the chart loaded with `seed`.
 fn played_with(chart: &str, seed: u64) -> PlayRecord {
     let dir = tempfile::tempdir().unwrap();
     let opts = LoadOptions {
@@ -119,8 +109,6 @@ fn played_with(chart: &str, seed: u64) -> PlayRecord {
     }
 }
 
-/// A folder holding `chart.bms`, `own.toml` (the tapestry preset) and
-/// `wide.toml`.
 fn folder() -> TempDir {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("chart.bms"), CHART).unwrap();
@@ -138,7 +126,6 @@ fn save(dir: &Path, name: &str, record: &PlayRecord) {
     fs::write(dir.join(name), replay::encode(record)).unwrap();
 }
 
-/// Runs eval-cli in `dir` with `args`.
 fn run(dir: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_eval-cli"))
         .current_dir(dir)
@@ -151,7 +138,6 @@ fn stdout(o: &Output) -> String {
     String::from_utf8(o.stdout.clone()).unwrap()
 }
 
-/// The totals after two PERFECTs, with the tapestry preset's gauges cleared.
 const TAPESTRY_TOTALS: &str = "perfect 2 great 0 good 0 bad 0 poor 0 | ex 4 | bp 0 | max combo 2 \
                              | normal 100.000% cleared | survival 100.000% cleared";
 
@@ -173,8 +159,6 @@ fn prints_as_played_and_what_if() {
     );
     assert_eq!(o.status.code(), Some(0), "{o:?}");
     assert!(o.stderr.is_empty(), "{o:?}");
-    // Under 220 ms the final deadline is 4.220 s, after the recording's
-    // end: the what-if completes and clears, with no input after 4.180 s.
     assert_eq!(
         stdout(&o),
         format!(
@@ -182,7 +166,6 @@ fn prints_as_played_and_what_if() {
              play.tprl | preset wide.toml | what-if, no input after 4.180 s | {TAPESTRY_TOTALS}\n"
         )
     );
-    // Without a preset, the record's own copy is used.
     let o = run(dir.path(), &["--chart", "chart.bms", "play.tprl"]);
     assert_eq!(o.status.code(), Some(0), "{o:?}");
     assert_eq!(
@@ -191,8 +174,6 @@ fn prints_as_played_and_what_if() {
     );
 }
 
-/// `played(CHART)` under `option` with `seed`, each press moved to the
-/// key the option gave its note, as a session records it.
 fn played_under(option: LaneOption, seed: u64) -> PlayRecord {
     let mut record = played_with(CHART, seed);
     let dir = tempfile::tempdir().unwrap();
@@ -205,7 +186,6 @@ fn played_under(option: LaneOption, seed: u64) -> PlayRecord {
         seed,
     );
     for event in &mut record.events {
-        // Each press and its release, 50 ms later, go to its note's key.
         let at = event.received.0;
         let key = chart
             .lanes
@@ -323,7 +303,6 @@ fn refuses_with_the_reason_and_exits_one() {
         "other.tprl | recorded preset | refused: the chart resolves to another chart than the \
          record's"
     );
-    // A refusal does not stop the records after it.
     assert!(
         lines[1].starts_with("play.tprl | recorded preset | as played | "),
         "{out}"
@@ -346,9 +325,6 @@ fn refuses_with_the_reason_and_exits_one() {
     );
 }
 
-/// A chart with `#RANDOM 2`: branch `bad` holds a measure past the loader's
-/// limit, so the chart loads only when the other branch, `CHART`'s two
-/// taps, is drawn.
 fn random_chart(bad: u32) -> String {
     let good = 3 - bad;
     format!(
@@ -365,8 +341,6 @@ fn loads(text: &str, seed: u64) -> bool {
     load_bms(text.as_bytes(), Path::new("."), &opts).is_ok()
 }
 
-/// The random chart whose bad branch the default seed draws, a seed that
-/// loads it, and one that does not.
 fn random_failing_at_default_seed() -> (String, u64, u64) {
     let text = [random_chart(1), random_chart(2)]
         .into_iter()
@@ -393,8 +367,6 @@ fn a_random_chart_is_checked_under_the_recorded_seeds() {
         args.extend(records);
         run(dir.path(), &args)
     };
-    // The chart fails under the default seed, but loads under the record's:
-    // the record is evaluated.
     let o = with(&["good.tprl"]);
     assert_eq!(o.status.code(), Some(0), "{o:?}");
     assert_eq!(
@@ -404,8 +376,6 @@ fn a_random_chart_is_checked_under_the_recorded_seeds() {
              good.tprl | preset wide.toml | what-if, no input after 4.180 s | {TAPESTRY_TOTALS}\n"
         )
     );
-    // A record whose own seed fails, beside one whose seed loads, is
-    // refused on its own.
     let o = with(&["bad.tprl", "good.tprl"]);
     assert_eq!(o.status.code(), Some(1), "{o:?}");
     assert!(o.stderr.is_empty(), "{o:?}");
@@ -421,8 +391,6 @@ fn a_random_chart_is_checked_under_the_recorded_seeds() {
         "{out}"
     );
     assert_eq!(lines.len(), 4, "{out}");
-    // Under every recorded seed the chart fails: the run ends before any
-    // line, with the first seed's error. An undecodable record adds no seed.
     fs::write(dir.path().join("junk.tprl"), b"not a record").unwrap();
     let o = with(&["junk.tprl", "bad.tprl"]);
     assert_eq!(o.status.code(), Some(1), "{o:?}");
@@ -431,7 +399,6 @@ fn a_random_chart_is_checked_under_the_recorded_seeds() {
         String::from_utf8(o.stderr).unwrap(),
         "eval-cli: random.bms: line 9: measure 1000 is out of range\n"
     );
-    // With no record that decodes, the default seed decides.
     let o = with(&["junk.tprl"]);
     assert_eq!(o.status.code(), Some(1), "{o:?}");
     assert!(o.stdout.is_empty(), "{o:?}");
@@ -466,9 +433,6 @@ fn incomplete_record_is_refused() {
             )
         );
     }
-    // Every reason holds, on a record of another chart: incompleteness is
-    // checked before verification, so it is the refusal, and the chart is
-    // not loaded for a record that would be refused anyway.
     let mut record = played(OTHER_CHART);
     for (set, _) in reasons {
         set(&mut record.status.incomplete);
@@ -511,7 +475,6 @@ fn usage_error_exits_two() {
     }
 }
 
-/// `text` padded with a comment line to exactly `len` bytes.
 fn padded(text: &str, len: usize) -> String {
     let mut s = format!("{text}#");
     s.push_str(&"x".repeat(len - s.len()));
@@ -585,8 +548,6 @@ fn an_unusable_chart_or_preset_exits_one_before_any_line() {
             assert_eq!(err.trim_end(), reason);
         }
     }
-    // A preset file of exactly the limit is read: the tapestry preset
-    // named `big`, another preset than the one played.
     fs::write(dir.path().join("big.toml"), padded(&own, limit)).unwrap();
     let o = run(
         dir.path(),
@@ -624,7 +585,6 @@ fn output_is_deterministic() {
     assert_eq!(first.status.code(), Some(1), "{first:?}");
     assert_eq!(first.stdout, second.stdout);
     assert_eq!(first.status, second.status);
-    // Records, then presets, in the order given, each line labelled.
     let out = stdout(&first);
     let heads: Vec<Vec<&str>> = out
         .lines()
@@ -657,9 +617,6 @@ fn output_is_deterministic() {
     );
 }
 
-/// Each exported gauge states its lamp rank, in the built-in's gauge order
-/// (easiest first, so each at its rank), and the file loads as the
-/// built-in.
 #[test]
 fn export_writes_lamp_ranks() {
     let dir = folder();
@@ -691,9 +648,6 @@ fn export_writes_lamp_ranks() {
     );
 }
 
-/// The export writes the built-in as a user preset named by the file's
-/// stem: the same rules under another ID, which `--preset` then evaluates
-/// as a what-if of a play under the built-in.
 #[test]
 fn export_writes_a_user_preset() {
     let dir = folder();
@@ -712,7 +666,6 @@ fn export_writes_a_user_preset() {
             ..rules::beatoraja_style()
         }
     );
-    // The tapestry preset exported, then evaluated as a file and by name.
     let o = run(dir.path(), &["preset", "export", "tapestry", "mine.toml"]);
     assert_eq!(o.status.code(), Some(0), "{o:?}");
     save(dir.path(), "play.tprl", &played(CHART));
@@ -738,8 +691,6 @@ fn export_writes_a_user_preset() {
     );
 }
 
-/// A built-in's name, a stem that is not a name, an existing file and a
-/// name that is not a built-in's: nothing is written, and the run exits 1.
 #[test]
 fn export_refuses_a_built_in_name_and_an_existing_file() {
     let dir = tempfile::tempdir().unwrap();
@@ -788,8 +739,6 @@ fn export_refuses_a_built_in_name_and_an_existing_file() {
     );
 }
 
-/// A file named like a built-in cannot pass for it: `--preset` refuses it,
-/// naming the file and the built-in, while the name alone is the built-in.
 #[test]
 fn user_preset_named_like_a_built_in_is_refused() {
     let dir = folder();
@@ -817,11 +766,8 @@ fn user_preset_named_like_a_built_in_is_refused() {
     );
 }
 
-/// The memory budget an evaluation is admitted against.
 const BUDGET: usize = 512 << 20;
 
-/// The tapestry preset with `n` gauges, each a copy of its first under its
-/// own id and lamp.
 fn many_gauges(n: u16) -> RulePreset {
     let mut p = rules::tapestry();
     p.id = "many".to_owned();
@@ -837,15 +783,11 @@ fn many_gauges(n: u16) -> RulePreset {
     p
 }
 
-/// A record whose evaluation under its own preset copy, or under a preset
-/// file, would need more than the budget is refused with what it needs,
-/// without being evaluated.
 #[test]
 fn a_record_over_the_memory_budget_is_refused() {
     let dir = folder();
     let preset = many_gauges(2_000);
     let mut record = played(CHART);
-    // Presses and releases of key 1 every 100 µs before the first note.
     record.events = (0..10_000)
         .map(|i| press(100 * (i + 1), i32::from(i % 2 == 0)))
         .collect();
@@ -857,11 +799,9 @@ fn a_record_over_the_memory_budget_is_refused() {
     let refused =
         format!("refused: evaluating the record needs {needed} bytes, over the budget of {BUDGET}");
 
-    // Under its own preset copy.
     let mut own = record.clone();
     own.preset = PresetRecord::of(&preset);
     save(dir.path(), "own.tprl", &own);
-    // Under a preset file; the record's own copy is small.
     save(dir.path(), "file.tprl", &record);
     fs::write(
         dir.path().join("many.toml"),
@@ -897,15 +837,12 @@ fn a_record_over_the_memory_budget_is_refused() {
         lines[0],
         format!("file.tprl | preset many.toml | {refused}")
     );
-    // The same record under a preset within the budget is evaluated.
     assert!(
         lines[1].starts_with("file.tprl | preset tapestry | as played"),
         "{out}"
     );
 }
 
-/// [`played`] of `chart` as a capture cancelled before playback: its one
-/// opening, quit before its transport committed, holds the input.
 fn cancelled(chart: &str) -> PlayRecord {
     let mut record = played(chart);
     record.start_tuning = None;
@@ -917,8 +854,6 @@ fn cancelled(chart: &str) -> PlayRecord {
 #[test]
 fn a_capture_cancelled_before_playback_has_no_played_attempt() {
     let dir = folder();
-    // On a record of another chart, incomplete too: the missing played
-    // attempt is the refusal, and the chart is not loaded for it.
     let mut record = cancelled(OTHER_CHART);
     record.status.incomplete.overflow = true;
     save(dir.path(), "cancelled.tprl", &record);

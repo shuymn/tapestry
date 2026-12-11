@@ -1,6 +1,3 @@
-//! Text encoding detection, through `load_bms` and `read_header`, over
-//! charts built here from text in each encoding.
-
 use bms_parser::{Limits, LoadOptions, Loaded, WarningKind, load_bms, read_header};
 
 fn load(bytes: &[u8]) -> Loaded {
@@ -8,8 +5,6 @@ fn load(bytes: &[u8]) -> Loaded {
     load_bms(bytes, dir.path(), &LoadOptions::default()).unwrap()
 }
 
-/// A short chart whose title, artist and sound name are `title`, `artist`
-/// and `sound`.
 fn chart_text(title: &str, artist: &str, sound: &str) -> String {
     format!(
         "*---------------------- HEADER FIELD\n\
@@ -33,8 +28,6 @@ fn encode(encoding: &'static encoding_rs::Encoding, text: &str) -> Vec<u8> {
     bytes.into_owned()
 }
 
-/// Mostly ASCII with a few Japanese characters: a guess over the whole file
-/// names a Western encoding, so Shift_JIS has to come first.
 #[test]
 fn mostly_ascii_shift_jis_decodes_as_shift_jis() {
     let text = chart_text("迎撃-NIGHT SKY PATROL-", "obj: 雨", "音.wav");
@@ -72,8 +65,6 @@ fn pure_ascii_is_unchanged() {
     assert!(!decode_warned(&loaded));
 }
 
-/// Hangul in EUC-KR can be valid Shift_JIS too, as half-width katakana; a
-/// guess of EUC-KR keeps it.
 #[test]
 fn euc_kr_guess_wins_over_valid_shift_jis() {
     let title = "여름 바다의 하늘 [시간]";
@@ -90,7 +81,6 @@ fn euc_kr_guess_wins_over_valid_shift_jis() {
     assert_eq!(loaded.chart.sounds[0].name, "소리.wav");
 }
 
-/// Kana in EUC-JP can be valid Shift_JIS too; a guess of EUC-JP keeps it.
 #[test]
 fn euc_jp_guess_wins_over_valid_shift_jis() {
     let title = "にほんごのうた";
@@ -109,7 +99,6 @@ fn euc_jp_guess_wins_over_valid_shift_jis() {
     assert_eq!(header.artist.as_deref(), Some("うみ"));
 }
 
-/// Bytes invalid as UTF-8 and as Shift_JIS fall back to the guess.
 #[test]
 fn invalid_in_both_falls_back_to_the_guess() {
     let title = "夜明けの試験曲 ～朝焼け～";
@@ -127,7 +116,6 @@ fn invalid_in_both_falls_back_to_the_guess() {
     assert!(!decode_warned(&loaded));
 }
 
-/// Malformed bytes in the chosen encoding become U+FFFD, with a warning.
 #[test]
 fn malformed_bytes_warn() {
     let text = chart_text("broken \u{fffd} title", "someone", "a.wav");

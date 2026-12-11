@@ -1,7 +1,3 @@
-//! Judgment-header declarations (`#RANK`, `#DEFEXRANK`, `#TOTAL`): the
-//! loader keeps every active one in file order and canonical form
-//! (design.md "Chart Model").
-
 use std::fs;
 
 use bms_model::HeaderValue::{self, Decimal, Integer, NotANumber};
@@ -13,12 +9,10 @@ use tempfile::TempDir;
 
 const ONE: i128 = HeaderValue::ONE;
 
-/// One key-1 note, so the chart has something to play.
 const NOTE: &str = "#BPM 120\n#WAV01 click.wav\n#00111:01\n";
 
 fn load_with(text: &str, limits: Limits) -> Result<Loaded, LoadError> {
     let dir = TempDir::new().unwrap();
-    // The loader only resolves the path; the bytes need not be audio.
     fs::write(dir.path().join("click.wav"), b"RIFF").unwrap();
     load_bms(
         text.as_bytes(),
@@ -48,10 +42,6 @@ fn hash(text: &str) -> [u8; 32] {
 
 #[test]
 fn rank_and_defexrank_are_kept_in_order() {
-    // The loader keeps both, in order, with their classes; which one counts
-    // is the preset's (crates/eval/tests/style_beatoraja.rs,
-    // `a_decimal_defexrank_counts_over_a_rank`, has beatoraja-style's
-    // reading).
     let loaded = load(&format!("#RANK 3\n#DEFEXRANK 120.5\n{NOTE}"));
     assert_eq!(
         loaded.chart.meta.judgment_headers,
@@ -70,10 +60,8 @@ fn integer_and_decimal_tokens_stay_distinct() {
     assert_eq!(headers(&integer), [h(DefExRank, Integer(120 * ONE))]);
     assert_eq!(headers(&decimal), [h(DefExRank, Decimal(120 * ONE))]);
     assert_ne!(hash(&integer), hash(&decimal));
-    // So do a decimal's values, and the header that declares one.
     assert_ne!(hash(&decimal), hash(&format!("#DEFEXRANK 120.5\n{NOTE}")));
     assert_ne!(hash(&decimal), hash(&format!("#TOTAL 120.0\n{NOTE}")));
-    // And the order of two declarations.
     assert_ne!(
         hash(&format!("#RANK 3\n#TOTAL 200\n{NOTE}")),
         hash(&format!("#TOTAL 200\n#RANK 3\n{NOTE}"))
@@ -92,8 +80,6 @@ fn inactive_branch_declarations_are_dropped() {
          #IF 1\n#TOTAL 500\n#ENDIF\n\
          {NOTE}"
     );
-    // The stray #IF after the blocks has no value to test and pushes no
-    // flag, so its #TOTAL is read.
     assert_eq!(
         headers(&text),
         [
@@ -109,13 +95,9 @@ fn inactive_branch_declarations_are_dropped() {
 fn header_canonical_form_ignores_text() {
     let base = hash(&format!("#RANK 3\n#DEFEXRANK 120.5\n#TOTAL 250.5\n{NOTE}"));
     for text in [
-        // Whitespace, around and inside the line.
         format!("  #RANK\t3  \n#DEFEXRANK   120.5\r\n#TOTAL 250.5 \n{NOTE}"),
-        // The header's case.
         format!("#rank 3\n#DefExRank 120.5\n#total 250.5\n{NOTE}"),
-        // Line positions: blank lines, comments and other headers between.
         format!("\n; a comment\n#RANK 3\n\n#TITLE \n#DEFEXRANK 120.5\n\n\n#TOTAL 250.5\n{NOTE}"),
-        // Another spelling of the same value in the same class.
         format!("#RANK +003\n#DEFEXRANK 120.50\n#TOTAL 2.505E2\n{NOTE}"),
     ] {
         assert_eq!(hash(&text), base, "{text:?}");
@@ -145,25 +127,18 @@ fn unreadable_header_is_kept_and_warned() {
             .collect::<Vec<_>>()
     );
     assert_eq!(loaded.chart.lanes[1].len(), 1, "the chart still loads");
-    // Values that are numbers are not warned, whatever a preset makes of
-    // them.
     assert_eq!(
         load(&format!("#RANK 9\n#DEFEXRANK -2\n#TOTAL 0\n{NOTE}")).warnings,
         []
     );
 }
 
-/// What beatoraja-style's header policy reads from `text`.
 fn read_by_beatoraja_style(text: &str) -> rules::ReadHeaders {
     rules::beatoraja_style()
         .headers
         .read(&headers(&format!("{text}\n{NOTE}")))
 }
 
-/// A known difference (crates/rules/src/beatoraja_style.rs): a positive
-/// value below 10^-18 is cut off to 0 here, so it is not above 0 and the
-/// earlier `#TOTAL` stays; `Double.parseDouble` keeps it positive, so
-/// jbms-parser takes it (BMSDecoder.java:730-743).
 #[test]
 fn a_total_below_the_kept_digits_keeps_the_earlier_one() {
     assert_eq!(
@@ -176,10 +151,6 @@ fn a_total_below_the_kept_digits_keeps_the_earlier_one() {
     );
 }
 
-/// A known difference (crates/rules/src/beatoraja_style.rs): non-ASCII
-/// whitespace around a value (U+00A0, U+3000) is trimmed here, so the
-/// value is read; Java's `trim` keeps it and `Integer.parseInt` throws, so
-/// jbms-parser keeps the earlier `#RANK` (BMSDecoder.java:367-368, :702-713).
 #[test]
 fn non_ascii_whitespace_around_a_value_is_trimmed() {
     for space in ['\u{a0}', '\u{3000}'] {
@@ -230,22 +201,16 @@ fn the_fixture_keeps_its_active_declarations() {
     }
 }
 
-/// A small file of nothing but declarations, at the line limit: each is
-/// one fixed-size entry backed by its own line, and one line more is
-/// refused before it is read.
 #[test]
 fn declarations_are_bounded_by_the_line_limit() {
     let limits = Limits::default();
     let lines = limits.max_lines;
     let text = "#RANK 1\n".repeat(lines);
-    // About 4 MB, a quarter of the file limit.
     assert!(text.len() < limits.max_file_bytes / 4);
     let loaded = load_with(&text, limits).unwrap();
     let kept = &loaded.chart.meta.judgment_headers;
     assert_eq!(kept.len(), lines);
     assert!(kept.iter().all(|&d| d == h(Rank, Integer(ONE))));
-    // One 48-byte entry per 8-byte line (24 MB at the line limit), held at
-    // its exact size.
     assert_eq!(size_of::<JudgmentHeader>(), 48);
     assert_eq!(kept.capacity(), lines);
     let more = format!("{text}#RANK 1\n");
@@ -255,7 +220,6 @@ fn declarations_are_bounded_by_the_line_limit() {
     );
 }
 
-/// A declaration's text and the value the loader keeps for it.
 fn declaration() -> impl Strategy<Value = (String, HeaderValue)> {
     let sign = prop_oneof![Just(""), Just("+"), Just("-")];
     let integer =
@@ -264,7 +228,6 @@ fn declaration() -> impl Strategy<Value = (String, HeaderValue)> {
             let v = if sign == "-" { -v } else { v };
             (format!("{sign}{}{n}", "0".repeat(zeros)), Integer(v))
         });
-    // `int.frac` with 1-18 fractional digits, or `int.` and `int.0`.
     let decimal = (sign, 0_i64..1_000_000_000_000, 0_usize..=18, any::<u64>()).prop_map(
         |(sign, int, digits, frac)| {
             let digits_u32 = u32::try_from(digits).unwrap();
@@ -295,8 +258,6 @@ fn declaration() -> impl Strategy<Value = (String, HeaderValue)> {
     prop_oneof![integer, decimal, garbage]
 }
 
-/// A declaration: its header and name as written, its value's text and
-/// canonical form, and its layout `(filler lines, lowercase, padding)`.
 type Decl = (
     (JudgmentHeaderName, &'static str),
     (String, HeaderValue),
@@ -311,8 +272,6 @@ fn header_name() -> impl Strategy<Value = (JudgmentHeaderName, &'static str)> {
     ]
 }
 
-/// The declarations, each with filler lines before it, a case for its
-/// header, and padding around its value.
 fn declarations() -> impl Strategy<Value = Vec<Decl>> {
     prop::collection::vec(
         (
@@ -324,8 +283,6 @@ fn declarations() -> impl Strategy<Value = Vec<Decl>> {
     )
 }
 
-/// The chart text, each declaration laid out by its `(filler lines,
-/// lowercase, padding)`, or plainly when `plain`.
 fn chart_text(decls: &[Decl], plain: bool) -> String {
     let mut text = String::new();
     for ((_, name), (value, _), (filler, lower, pad)) in decls {
@@ -352,8 +309,6 @@ fn chart_text(decls: &[Decl], plain: bool) -> String {
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
 
-    /// Every declaration is kept in order with its class and exact value;
-    /// only the not-a-number ones warn; and the hash ignores the layout.
     #[test]
     fn judgment_headers_keep_order_and_class(decls in declarations()) {
         let loaded = load(&chart_text(&decls, false));

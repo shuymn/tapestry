@@ -14,7 +14,6 @@ fn the_stream_is_splitmix64_from_the_seed_xor_the_domain() {
 
 #[test]
 fn the_transform_stream_is_not_the_seed_s_own() {
-    // `#RANDOM` draws SplitMix64 from the seed itself: state 0 for seed 0.
     let mut transform = Stream::new(0);
     let mut random = Stream::new(STREAM_DOMAIN);
     assert_ne!(transform.next(), random.next());
@@ -27,7 +26,6 @@ fn a_draw_below_n_is_the_output_modulo_n() {
     for n in 1..=7 {
         assert_eq!(u64::from(a.below(n)), b.next() % u64::from(n));
     }
-    // Below 0 draws nothing.
     let mut c = a;
     assert_eq!(a.below(0), 0);
     assert_eq!(a.next(), c.next());
