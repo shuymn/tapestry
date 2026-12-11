@@ -1408,8 +1408,15 @@ pub(crate) mod tests {
             let mut r = completion_only;
             set(&mut r, 1);
             assert_ne!(writes(&r, true), 0, "{what}");
+            let whole_only = matches!(what, "read" | "removed");
+            assert_eq!(writes(&r, false), u64::from(!whole_only), "{what}");
+            set(&mut r, batch - 1);
+            let below_a_batch = if whole_only { 0 } else { batch - 1 };
+            assert_eq!(writes(&r, false), below_a_batch, "{what}");
             set(&mut r, batch);
-            assert_ne!(writes(&r, false), 0, "{what}");
+            let a_batch = if whole_only { 1 } else { batch };
+            assert_eq!(writes(&r, false), a_batch, "{what}");
+            assert_eq!(writes(&r, true), batch, "{what}");
         }
     }
 
