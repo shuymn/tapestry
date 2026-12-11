@@ -905,8 +905,13 @@ impl LuaHeader {
         replay::Recorded,
         Option<replay::ReferenceVm>,
     ) {
-        let ((out, rec), kept) =
-            replay::keeping(|| replay::recording(|| self.import(config, facts, cancel)));
+        let budget = runtime::FrameBudget::Wall(limits::RUNTIME_FRAME_TIME);
+        let ((out, rec), kept) = replay::keeping(|| {
+            replay::recording(|| {
+                self.import_keeping(config, facts, cancel, Some(budget))
+                    .map_err(|refused| refused.0)
+            })
+        });
         (out, rec, kept.map(replay::ReferenceVm::new))
     }
 

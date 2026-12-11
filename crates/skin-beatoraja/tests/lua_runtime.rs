@@ -391,6 +391,15 @@ fn each_frame_cap_stops_a_call_alone() {
     assert!(ins < RUNTIME_INSTRUCTIONS / 2, "{ins}");
 }
 
+#[cfg(feature = "dev-tools")]
+#[test]
+fn an_overflowing_wall_budget_fails_closed() {
+    use skin_beatoraja::lua::limits::RUNTIME_INSTRUCTIONS;
+    let (st, ins, _) = over("function() while true do end end", std::time::Duration::MAX);
+    assert_eq!(st, [CallStatus::Budget, CallStatus::Budget]);
+    assert!(ins < RUNTIME_INSTRUCTIONS / 2, "{ins}");
+}
+
 /// C8: a panic while a host read holds the context's lock poisons it; the
 /// runtime stops through the panic, and the context is read through the
 /// poisoned lock from then on, with no second panic: frames, counters,
@@ -1410,7 +1419,6 @@ fn a_host_panic_stops_the_runtime() {
 #[cfg(feature = "dev-tools")]
 #[test]
 fn a_budget_spent_part_way_gives_the_rest_their_constant() {
-    use skin_beatoraja::lua::vm_hooks;
     let mut i = import(
         &entry(
             "",
@@ -1425,9 +1433,9 @@ fn a_budget_spent_part_way_gives_the_rest_their_constant() {
     );
     let n = runtime(&mut i).outputs();
     let mut f = fields(n, &[("cursor.chart", 1)]);
-    vm_hooks::expire_frame_at(Some(1));
+    runtime(&mut i).expire_frame_at(Some(1));
     runtime(&mut i).frame(&mut f, &[]);
-    vm_hooks::expire_frame_at(None);
+    runtime(&mut i).expire_frame_at(None);
     assert_eq!(
         runtime(&mut i).status(),
         [CallStatus::Ok, CallStatus::Budget, CallStatus::Budget]

@@ -510,6 +510,8 @@ pub struct ScreenRuntime {
     #[cfg(feature = "dev-tools")]
     _open: Option<super::vm_hooks::Open>,
     budget: FrameBudget,
+    #[cfg(feature = "dev-tools")]
+    expire_at: Option<usize>,
     permit: Option<Permit>,
 }
 
@@ -611,6 +613,8 @@ impl ScreenRuntime {
             #[cfg(feature = "dev-tools")]
             _open: open,
             budget,
+            #[cfg(feature = "dev-tools")]
+            expire_at: None,
             permit: None,
         }))
     }
@@ -629,8 +633,19 @@ impl ScreenRuntime {
     }
 
     #[cfg(feature = "dev-tools")]
+    #[must_use]
+    pub fn frame_budget(&self) -> FrameBudget {
+        self.budget
+    }
+
+    #[cfg(feature = "dev-tools")]
     pub fn replace_frame_budget(&mut self, budget: FrameBudget) -> FrameBudget {
         std::mem::replace(&mut self.budget, budget)
+    }
+
+    #[cfg(feature = "dev-tools")]
+    pub fn expire_frame_at(&mut self, site: Option<usize>) {
+        self.expire_at = site;
     }
 
     #[cfg(feature = "dev-tools")]
@@ -761,7 +776,7 @@ impl ScreenRuntime {
                 break;
             };
             #[cfg(feature = "dev-tools")]
-            if super::vm_hooks::expires_at(k) {
+            if self.expire_at == Some(k) {
                 self.pass.ledger.expire_frame();
             }
             let status = if out_of_budget {

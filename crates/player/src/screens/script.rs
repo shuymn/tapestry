@@ -48,6 +48,10 @@ use skin_beatoraja::lua::runtime::{FrameBudget, NoteBook, Permit, Pool, ScreenRu
 use skin_model::ScreenKind;
 
 pub(crate) const FRAME_BUDGET: FrameBudget = FrameBudget::Wall(RUNTIME_FRAME_TIME);
+const _: () = assert!(matches!(
+    FRAME_BUDGET,
+    FrameBudget::Wall(t) if t.as_nanos() == RUNTIME_FRAME_TIME.as_nanos()
+));
 
 /// The kinds that keep a runtime, by their index in [`ScriptHost`].
 pub(in crate::screens) const fn index(kind: ScreenKind) -> Option<usize> {

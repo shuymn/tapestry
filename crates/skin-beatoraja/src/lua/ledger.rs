@@ -176,17 +176,18 @@ impl Ledger {
     /// [`super::limits::RUNTIME_HOST_CALLS`], and `budget` of time).
     pub(crate) fn begin_frame(&self, budget: FrameBudget) {
         self.clear_fault();
+        let now = Instant::now();
         self.frame.set(Some(Frame {
             start: self.counts(),
             deadline: match budget {
-                FrameBudget::Wall(t) => Instant::now().checked_add(t),
+                FrameBudget::Wall(t) => Some(now.checked_add(t).unwrap_or(now)),
                 FrameBudget::Unlimited => None,
             },
         }));
     }
 
     /// Spends the frame's time budget now: its deadline is in the past
-    /// ([`super::vm_hooks::expire_frame_at`]).
+    /// ([`super::runtime::ScreenRuntime::expire_frame_at`]).
     #[cfg(feature = "dev-tools")]
     pub(crate) fn expire_frame(&self) {
         if let Some(f) = self.frame.get() {

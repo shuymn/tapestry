@@ -142,9 +142,6 @@ thread_local! {
     /// Whether this thread's next runtime read panics holding the host
     /// context's lock ([`panic_holding_context`]).
     static PANIC_HOLDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// The callback before which this thread's runtime frames spend their
-    /// time budget ([`expire_frame_at`]).
-    static EXPIRE_AT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
 
 /// Makes this thread's next runtime `number` read panic while it holds
@@ -160,18 +157,6 @@ pub(super) fn holding_context() {
         !PANIC_HOLDING.with(|p| p.replace(false)),
         "an injected panic holding the context"
     );
-}
-
-/// Makes this thread's runtime frames spend their whole time budget just
-/// before callback `site` (`None`: never), as a loaded machine's clock
-/// may: a test reproduces a frame whose time ran out part way.
-pub fn expire_frame_at(site: Option<usize>) {
-    EXPIRE_AT.with(|e| e.set(site));
-}
-
-/// Whether this thread's frames spend their time just before `site`.
-pub(super) fn expires_at(site: usize) -> bool {
-    EXPIRE_AT.with(std::cell::Cell::get) == Some(site)
 }
 
 /// One instruction hook step.
