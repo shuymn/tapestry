@@ -105,8 +105,8 @@ pub fn read_preset_file(path: &Path) -> Result<(RulePreset, Option<SystemTime>),
     let name =
         user_preset_name(path).map_err(|e| error(PresetFileCause::Preset(PresetError::Name(e))))?;
     let io = |e: io::Error| error(PresetFileCause::Io(e.kind()));
-    // A link can replace the file around the open: the path itself must be a
-    // file before the open and still after it.
+    // A link can replace the file around the open: the path is looked at before
+    // the open and again after it, and a symbolic link seen either time is refused.
     let not_link = || match fs::symlink_metadata(path) {
         Ok(m) if m.file_type().is_symlink() => Err(error(PresetFileCause::Link)),
         Ok(_) => Ok(()),
