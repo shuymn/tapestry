@@ -69,6 +69,7 @@
 mod catalogue;
 mod compare;
 mod label;
+mod panics;
 mod record;
 mod walk;
 #[cfg(test)]
@@ -89,6 +90,8 @@ use skin_model::{
     GaugeLook, LampKey, ResultChart, ResultFields, ResultNumber, ResultScore, ResultStatus,
     ResultView, ScreenKind, Timelines, TimingStats,
 };
+
+use crate::panics::quiet_panics;
 
 const USAGE: &str = "usage: lua_report [--autoplay on|off] [--bga on|autoplay|off] \
                      [--class veryhard|hard|normal|easy|veryeasy|none] \
@@ -563,17 +566,6 @@ fn catalogue(args: &[String]) -> String {
         }
     }
     s
-}
-
-/// The panic hook of `--walk` and `--compare`: `panic` alone to `out`,
-/// neither the message nor the location (a skin's text may be in either).
-fn quiet_panics(out: impl std::io::Write + Send + Sync + 'static) {
-    let out = std::sync::Mutex::new(out);
-    std::panic::set_hook(Box::new(move |_| {
-        if let Ok(mut o) = out.lock() {
-            let _ = writeln!(o, "panic");
-        }
-    }));
 }
 
 /// What a mode printed and its exit code.

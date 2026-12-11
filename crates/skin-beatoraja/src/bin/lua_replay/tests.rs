@@ -67,6 +67,7 @@ pub(crate) fn options(script: Script) -> Options {
         walk: false,
         page_point: None,
         deny: Vec::new(),
+        panic_at: None,
     }
 }
 

@@ -30,6 +30,10 @@
 //! ([`catalogue`]), each printed under its index, then lists per skin the
 //! indices that disagreed, were unselectable or did not compare;
 //! `lua_report --catalogue` names a row. It takes no `--option` or `--file`.
+//! A header not read is configuration 0, not compared, and a panic is
+//! printed as `panic` alone, its configuration not compared. Its exit
+//! status is 2 when any configuration was unselectable or not compared,
+//! whether or not another disagrees, else 1 when one disagrees.
 
 #[path = "../lua_report/catalogue.rs"]
 mod catalogue;
@@ -41,6 +45,8 @@ mod lowered_tests;
 mod observed;
 #[cfg(test)]
 mod observer_tests;
+#[path = "../lua_report/panics.rs"]
+mod panics;
 mod production;
 mod reference;
 mod report;
@@ -57,6 +63,7 @@ mod walk;
 #[cfg(test)]
 mod walk_tests;
 
+use std::io::Write as _;
 use std::path::Path;
 
 use skin_beatoraja::lua::facts::{Fact, ImportFacts, JudgeClass};
@@ -97,6 +104,9 @@ pub struct Options {
     /// `number` ids a test makes unanswered on every frame.
     #[cfg(test)]
     pub deny: Vec<i32>,
+    /// The `--walk` configuration a test makes panic.
+    #[cfg(test)]
+    pub panic_at: Option<usize>,
 }
 
 /// The options the flags at the front of `args` give, and the arguments
@@ -118,6 +128,8 @@ fn parse(mut args: &[String]) -> Option<(Options, &[String])> {
         page_point: None,
         #[cfg(test)]
         deny: Vec::new(),
+        #[cfg(test)]
+        panic_at: None,
     };
     loop {
         match args {
@@ -342,12 +354,19 @@ fn main() {
         eprintln!("{USAGE}");
         std::process::exit(2);
     }
+    if o.walk {
+        panics::quiet_panics(std::io::stderr());
+    }
     let mut status = 0;
     for (i, pair) in rest.chunks(2).enumerate() {
         let [root, entry] = pair else { continue };
         if o.walk {
-            let (text, s) = walk::text(i, &walk::walk(Path::new(root), entry, &o), &o);
-            print!("{text}");
+            let walked = walk::walk(Path::new(root), entry, &o, &mut |k, c| {
+                print!("{}", walk::block(i, k, c, &o));
+                let _ = std::io::stdout().flush();
+            });
+            let (line, s) = walk::summary(i, &walked);
+            print!("{line}");
             status = status.max(s);
             continue;
         }
