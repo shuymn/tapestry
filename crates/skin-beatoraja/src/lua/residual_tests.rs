@@ -10,7 +10,8 @@ use std::collections::HashMap;
 use skin_model::{ErrorKind, PLAY, Scope, State, Ty, compile};
 
 use super::callback_tests::{folder, image, skin};
-use super::residual::LIMITS;
+use super::number_text::number_text;
+use super::residual::{LIMITS, Paid, charge};
 use super::root_tests::{analysis, configured};
 use super::tests::{fail_next, site};
 use super::{Cancel, Disposition, LuaLimit, LuaWhy, Unsupported, read_lua_header};
@@ -1296,4 +1297,119 @@ fn the_caps_are_fatal_at_the_callable() {
             ..
         })
     ));
+}
+
+trait Lacks<A> {
+    fn check() {}
+}
+
+impl<T: ?Sized> Lacks<()> for T {}
+
+struct ByClone;
+impl<T: Clone> Lacks<ByClone> for T {}
+
+struct ByDefault;
+impl<T: Default> Lacks<ByDefault> for T {}
+
+const _: fn() = || {
+    <Paid as Lacks<_>>::check();
+};
+
+fn paid(n: u64) -> Paid {
+    let an = super::callback::Analysis::default();
+    match charge(&an, "test", n) {
+        Ok(p) => p,
+        Err(_) => panic!("a charge of {n} refused"),
+    }
+}
+
+#[test]
+fn a_charge_pays_for_up_to_its_units() {
+    assert_eq!(&*paid(3).join(b"ab", b"c"), b"abc");
+    assert_eq!(paid(2).copy(&[1, 2]), [1, 2]);
+    assert_eq!(paid(2).owned("ab"), "ab");
+    assert!(paid(4).buffer::<u8>(4).into_vec().capacity() >= 4);
+    let (a, b) = paid(5).split(2);
+    assert!(a.buffer::<u8>(2).into_vec().capacity() >= 2);
+    assert!(b.buffer::<u8>(3).into_vec().capacity() >= 3);
+    let text = number_text(paid(24), skin_model::present::Val::Float(50.5));
+    assert_eq!(text.as_deref(), Some("50.5"));
+}
+
+#[test]
+#[should_panic(expected = "test: 4 units past a charge of 3")]
+fn a_join_past_its_charge_panics() {
+    let _ = paid(3).join(b"ab", b"cd");
+}
+
+#[test]
+#[should_panic(expected = "test: 3 units past a charge of 2")]
+fn a_copy_past_its_charge_panics() {
+    let _ = paid(2).copy(&[1, 2, 3]);
+}
+
+#[test]
+#[should_panic(expected = "test: 3 units past a charge of 2")]
+fn an_owned_string_past_its_charge_panics() {
+    let _ = paid(2).owned("abc");
+}
+
+#[test]
+#[should_panic(expected = "test: 5 units past a charge of 4")]
+fn a_buffer_past_its_charge_panics() {
+    let _ = paid(4).buffer::<u8>(5);
+}
+
+#[test]
+#[should_panic(expected = "test: 6 units past a charge of 5")]
+fn a_split_past_its_charge_panics() {
+    let _ = paid(5).split(6);
+}
+
+#[test]
+#[should_panic(expected = "test: 3 units past a charge of 2")]
+fn a_split_s_rest_holds_only_what_is_left() {
+    let (_, rest) = paid(5).split(3);
+    let _ = rest.buffer::<u8>(3);
+}
+
+#[test]
+#[should_panic(expected = "test: 24 units past a charge of 23")]
+fn a_number_text_past_its_charge_panics() {
+    let _ = number_text(paid(23), skin_model::present::Val::Int(0));
+}
+
+#[test]
+#[should_panic(expected = "test: wrote 5 bytes past its 4")]
+fn a_text_written_past_its_length_panics() {
+    let _ = paid(4).text(4, |out| {
+        out.push_str("12345");
+        Ok::<(), ()>(())
+    });
+}
+
+#[test]
+#[should_panic(expected = "test: wrote 2 bytes past its 1")]
+fn a_text_written_past_its_charge_then_refused_panics() {
+    let _ = paid(1).text(1, |out| {
+        out.push_str("ab");
+        Err(())
+    });
+}
+
+#[test]
+#[should_panic(expected = "test: wrote 2 bytes past its 1")]
+fn a_text_formatted_past_its_charge_panics_before_it_returns() {
+    let _ = paid(1).text(1, |out| {
+        std::fmt::Write::write_fmt(out, format_args!("{}", 10)).map_err(|_| ())
+    });
+}
+
+#[test]
+#[should_panic(expected = "test: held 3 items past its 2")]
+fn a_buffer_pushed_past_its_charge_panics() {
+    let mut b = paid(2).buffer(2);
+    for k in 0..3 {
+        b.push(k);
+    }
 }
