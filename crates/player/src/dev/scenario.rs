@@ -244,8 +244,6 @@ pub struct PlayStep {
     pub input: InputRef,
     /// When, in chart time, and which command ends the play early.
     pub until: Option<(TimeUs, UntilCommand)>,
-    /// `after = "fault"`: the `until` waits for the development fault's
-    /// fire.
     pub after_fault: bool,
     /// `until = { by = "pad", lands = … }`: the play's end is checked
     /// against it.
@@ -2116,12 +2114,7 @@ pub enum Axis {
     /// The first presented selection frame at or after this time since
     /// the first that applied the update its step was armed with.
     Select(TimeUs),
-    /// The first presented selection frame at or after this time since
-    /// the first of the selection lifetime it was armed in that drew a
-    /// frame of a skin movie: one origin for every such capture.
     SelectMovie(TimeUs),
-    /// The first presented frame of its play at or after this chart time
-    /// since the frame the capture before it took, never that frame.
     SincePrevious(TimeUs),
     /// The first presented frame of its result at or after this time
     /// since that result's first presented frame.
@@ -2177,7 +2170,6 @@ impl Axis {
         }
     }
 
-    /// Whether a play's frame takes it.
     const fn of_play(self) -> bool {
         matches!(
             self,
@@ -2255,7 +2247,6 @@ pub struct Capture {
     pub state: CaptureState,
     /// Whether the game thread has reported how it ended.
     reported: bool,
-    /// The play generation and chart time of the frame it took.
     taken: Option<(u64, TimeUs)>,
 }
 
@@ -2703,11 +2694,7 @@ pub struct ScenarioFrames {
     /// The newest result seen, by its number, and when its first frame
     /// was presented: its captures' origin.
     result_origin: Option<(u64, TimeUs)>,
-    /// The skin movies' frames taken by the last presented frame.
     movie_takes: u64,
-    /// The newest selection lifetime seen, the skin movies' frames taken
-    /// before its first presented frame, and its first presented frame
-    /// that drew one since: its `movie_at` captures' origin.
     movie_origin: Option<(u64, u64, Option<TimeUs>)>,
     /// The run's transition record.
     recorder: Recorder,
@@ -3274,7 +3261,6 @@ impl FrameSink for ScenarioFrames {
     }
 }
 
-/// The frames taken into the skin movies' slots so far.
 fn skin_movie_takes() -> u64 {
     let (takes, _, _) = crate::movie_frame::counts::now();
     takes
@@ -3285,10 +3271,6 @@ fn skin_movie_takes() -> u64 {
         .sum()
 }
 
-/// What a capture's time is counted from, besides its own frame: the
-/// newest result's number and first presented frame, the selection
-/// lifetime's first frame that drew a skin movie, and the play generation
-/// and chart time of the frame the capture before it took.
 #[derive(Clone, Copy, Default)]
 struct Origins {
     result: Option<(u64, TimeUs)>,
@@ -3921,7 +3903,6 @@ pub struct State {
     pub pending: Option<Origin>,
     /// The current play's `until`, until it is sent.
     pub until: Option<(TimeUs, UntilCommand)>,
-    /// Whether it waits for the development fault's fire.
     pub after_fault: bool,
     /// The current play's `until` command once sent, with the play time
     /// it was sent at, until its end is checked against it.
@@ -3947,8 +3928,6 @@ pub struct State {
     pub pad: Arc<Pad>,
 }
 
-/// The media worker's development fault has fired: set by the media
-/// session's observer, read by a play whose `until` waits for it.
 pub static FAULT_FIRED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Runs the scenario of `args`: song selection, headless, on its steps.
@@ -4384,8 +4363,6 @@ pub(crate) mod tests {
         assert!(dir.path().join("out").is_dir());
     }
 
-    /// `after = "fault"` holds a play's `until` past its time until the
-    /// development fault has fired; any other word is refused.
     #[test]
     fn an_until_after_the_fault_waits_for_its_fire() {
         use crate::play::until_released;
@@ -5545,9 +5522,6 @@ pub(crate) mod tests {
         (dir, c, sink, screen)
     }
 
-    /// A `since_previous` capture takes a frame of its play later than the
-    /// one the capture before it took, by its chart time; never that frame,
-    /// nor one of another play.
     #[test]
     fn a_since_previous_capture_never_takes_the_previous_frame() {
         use super::FrameSink as _;
@@ -6701,10 +6675,6 @@ pub(crate) mod tests {
         ));
     }
 
-    /// A `movie_at` capture is timed from its selection lifetime's first
-    /// frame that drew a skin movie, whenever it was armed, and takes only
-    /// a selection frame of that lifetime; a result step refuses it, and it
-    /// stands alone.
     #[test]
     fn a_movie_capture_is_timed_from_the_movie_s_first_frame() {
         use crate::measure::ScreenKind;

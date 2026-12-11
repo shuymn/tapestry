@@ -1521,9 +1521,7 @@ fn decoder_hang_with_healthy_heartbeat_then_departure_and_return() {
     ];
     // The result holds the retry for 2 s: the return comes after the
     // departure's close deadline, so the session has given up on the
-    // worker before the next attempt's opens. The retry's second capture
-    // is 948 ms of chart time after the frame its first took, never that
-    // frame, however late the first was.
+    // worker before the next attempt's opens.
     let mut retry = retried(237, true, "r", &[1_185]);
     retry.insert(
         1,
@@ -1592,9 +1590,6 @@ fn decoder_hang_with_healthy_heartbeat_then_departure_and_return() {
     );
 }
 
-/// A play whose quit key waits for the development fault's fire
-/// (`after = "fault"`), with no fault to fire, fails the run at that play,
-/// saying the fault never fired.
 #[test]
 fn a_quit_after_a_fault_that_never_fires_fails_naming_the_fault() {
     let fx = Fixture::new();
@@ -1713,10 +1708,7 @@ fn suspend_when_waiting(ask: &Path, pid: u32) -> i64 {
 /// for the heartbeat alone, with no frame freed since the check, within the
 /// deadline, its tick and an allowance, and the worker ends; the play's
 /// panel and the skin movie read back black after it; leaving the play and
-/// playing again launches a new worker whose video shows its frame. The
-/// selection's captures are timed from its first frame that drew the movie
-/// (`movie_at`), so how long the launch and the library's scan take moves
-/// none of them off the clip's gap.
+/// playing again launches a new worker whose video shows its frame.
 // Covers: T02
 #[test]
 fn starved_worker_after_a_frame_blacks_its_panels() {
@@ -1837,9 +1829,6 @@ fn starved_worker_after_a_frame_blacks_its_panels() {
     )
     .unwrap();
     let ask = fx.base.join("wait.ask");
-    // Timed from the first selection frame that drew the movie, s0 that
-    // frame itself: the scan's passes and the captures' read-backs move no
-    // capture off the movie's own start.
     let shots: Vec<String> = (0..=48)
         .map(|k| {
             format!(
