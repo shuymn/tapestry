@@ -371,116 +371,117 @@ pub static PLAY: Schema = Schema {
     }],
 };
 
-pub mod field {
-    pub const COMBO: u16 = 0;
-    pub const MAX_COMBO: u16 = 1;
-    pub const EX_SCORE: u16 = 2;
-    pub const BP: u16 = 3;
-    pub const COUNT_PERFECT: u16 = 4;
-    pub const COUNT_GREAT: u16 = 5;
-    pub const COUNT_GOOD: u16 = 6;
-    pub const COUNT_BAD: u16 = 7;
-    pub const COUNT_POOR: u16 = 8;
-    pub const COUNT_EMPTY_POOR: u16 = 9;
-    pub const NOTES: u16 = 10;
-    pub const GAUGE: u16 = 11;
-    pub const LOAD_PERCENT: u16 = 12;
-    pub const RATE_CURRENT_BP: u16 = 13;
-    pub const RATE_WHOLE_BP: u16 = 14;
-    pub const GAUGE_KIND: u16 = 15;
-    pub const GAUGE_VALID: u16 = 16;
-    pub const BPM_CURRENT_X100: u16 = 17;
-    pub const BPM_MIN_X100: u16 = 18;
-    pub const BPM_MAX_X100: u16 = 19;
-    pub const BPM_CURRENT_VALID: u16 = 20;
-    pub const BPM_RANGE_VALID: u16 = 21;
-    pub const TIME_REMAINING_S: u16 = 22;
-    pub const TIME_ELAPSED_S: u16 = 23;
-    pub const COVER_PERMILLE: u16 = 24;
-    pub const LIFT_PERMILLE: u16 = 25;
-    pub const HIDDEN_PERMILLE: u16 = 26;
-    pub const COVER_ABSOLUTE_PERMILLE: u16 = 27;
-    pub const COVER_ENABLED: u16 = 28;
-    pub const LIFT_ENABLED: u16 = 29;
-    pub const HIDDEN_ENABLED: u16 = 30;
-    pub const COVER_ADJUSTING: u16 = 31;
-    pub const HISPEED_X100: u16 = 32;
-    pub const HISPEED_VALID: u16 = 33;
-    pub const DURATION_MS: u16 = 34;
-    pub const DURATION_GREEN: u16 = 35;
-    pub const DURATION_VALID: u16 = 36;
-    pub const COUNT_FAST: u16 = 37;
-    pub const COUNT_SLOW: u16 = 38;
-    pub const COUNT_EARLY_PERFECT: u16 = 39;
-    pub const COUNT_LATE_PERFECT: u16 = 40;
-    pub const COUNT_EARLY_GREAT: u16 = 41;
-    pub const COUNT_LATE_GREAT: u16 = 42;
-    pub const COUNT_EARLY_GOOD: u16 = 43;
-    pub const COUNT_LATE_GOOD: u16 = 44;
-    pub const COUNT_EARLY_BAD: u16 = 45;
-    pub const COUNT_LATE_BAD: u16 = 46;
-    pub const COUNT_EARLY_POOR: u16 = 47;
-    pub const COUNT_LATE_POOR: u16 = 48;
-    pub const COUNT_EARLY_EMPTY_POOR: u16 = 49;
-    pub const COUNT_LATE_EMPTY_POOR: u16 = 50;
-    pub const DURATION_VARIANTS: u16 = 51;
-    pub const NATIVE_HISPEED_X100: u16 = 75;
-    pub const NATIVE_HISPEED_VALID: u16 = 76;
-    pub const NATIVE_DURATION_MS: u16 = 77;
-    pub const NATIVE_DURATION_GREEN: u16 = 78;
-    pub const NATIVE_DURATION_VALID: u16 = 79;
-    pub const NATIVE_TARGET_GREEN: u16 = 80;
-    pub const NATIVE_TARGET_VALID: u16 = 81;
-    pub const NATIVE_SUDDEN_WHITE: u16 = 82;
-    pub const NATIVE_LIFT_WHITE: u16 = 83;
-    pub const NATIVE_HIDDEN_WHITE: u16 = 84;
-    pub const NATIVE_FLOATING: u16 = 85;
-    pub const BPM_CHANGE: u16 = 86;
-    pub const BPM_CHANGE_VALID: u16 = 87;
-    pub const CHART_LEVEL: u16 = 88;
-    pub const CHART_LEVEL_VALID: u16 = 89;
-    pub const AUTOPLAY: u16 = 90;
-    pub const JUDGE_RECENT_MS: u16 = 91;
-    pub const JUDGE_RECENT_IMPERFECT: u16 = 92;
-    pub const JUDGE_LANES: u16 = 93;
-    pub const TIME_PROGRESS_PPM: u16 = 101;
-    pub const CHART_DIFFICULTY: u16 = 102;
-    pub const CHART_DIFFICULTY_VALID: u16 = 103;
-    pub const CHART_TOTAL: u16 = 104;
-    pub const CHART_TOTAL_VALID: u16 = 105;
-    pub const CHART_BGA: u16 = 106;
-    pub const CHART_BGA_VALID: u16 = 107;
-    pub const CHART_JUDGE_CLASS: u16 = 108;
-    pub const CHART_JUDGE_CLASS_VALID: u16 = 109;
-    pub const POINT: u16 = 110;
-    pub const CHART_STAGEFILE: u16 = 111;
-    pub const CHART_BACKBMP: u16 = 112;
-    pub const BEST_EX: u16 = 113;
-    pub const TARGET_EX: u16 = 114;
-    pub const BEST_DIFF: u16 = 115;
-    pub const TARGET_DIFF: u16 = 116;
-    pub const BEST_RATE_BP: u16 = 117;
-    pub const TARGET_RATE_BP: u16 = 118;
-    pub const BEST_VALID: u16 = 119;
-    pub const BEST_RATE_PPM: u16 = 120;
-    pub const BEST_REACHED: u16 = 121;
-    pub const TARGET_REACHED: u16 = 122;
-    pub const RANK_CURRENT: u16 = 123;
-    pub const RANK_WHOLE: u16 = 131;
-    pub const DISPLAY_OFFSET_MS: u16 = 139;
-    pub const SETTINGS_FIX_HISPEED: u16 = 140;
-    pub const APP_FPS: u16 = 141;
-    pub const CLOCK_YEAR: u16 = 142;
-    pub const APP_UPTIME_H: u16 = 148;
-    pub const APP_UPTIME_M: u16 = 149;
-    pub const APP_UPTIME_S: u16 = 150;
-    pub const CHART_MAIN_BPM: u16 = 151;
-    pub const CHART_MAIN_BPM_VALID: u16 = 152;
-    pub const CHART_LENGTH_MS: u16 = 153;
-    pub const CHART_NOTES: u16 = 154;
-    pub const LANE_OPTION: u16 = 155;
-    pub const REPLAY: u16 = 156;
-    pub const COUNT: usize = 157;
+crate::slot::slots! {
+    pub mod field(super::PLAY.fields) {
+        COMBO = "combo",
+        MAX_COMBO = "max_combo",
+        EX_SCORE = "ex_score",
+        BP = "bp",
+        COUNT_PERFECT = "count.perfect",
+        COUNT_GREAT = "count.great",
+        COUNT_GOOD = "count.good",
+        COUNT_BAD = "count.bad",
+        COUNT_POOR = "count.poor",
+        COUNT_EMPTY_POOR = "count.empty_poor",
+        NOTES = "notes",
+        GAUGE = "gauge",
+        LOAD_PERCENT = "load.percent",
+        RATE_CURRENT_BP = "rate.current_bp",
+        RATE_WHOLE_BP = "rate.whole_bp",
+        GAUGE_KIND = "gauge.kind",
+        GAUGE_VALID = "gauge.valid",
+        BPM_CURRENT_X100 = "bpm.current_x100",
+        BPM_MIN_X100 = "bpm.min_x100",
+        BPM_MAX_X100 = "bpm.max_x100",
+        BPM_CURRENT_VALID = "bpm.current_valid",
+        BPM_RANGE_VALID = "bpm.range_valid",
+        TIME_REMAINING_S = "time.remaining_s",
+        TIME_ELAPSED_S = "time.elapsed_s",
+        COVER_PERMILLE = "cover.permille",
+        LIFT_PERMILLE = "lift.permille",
+        HIDDEN_PERMILLE = "hidden.permille",
+        COVER_ABSOLUTE_PERMILLE = "cover.absolute_permille",
+        COVER_ENABLED = "cover.enabled",
+        LIFT_ENABLED = "lift.enabled",
+        HIDDEN_ENABLED = "hidden.enabled",
+        COVER_ADJUSTING = "cover.adjusting",
+        HISPEED_X100 = "hispeed.x100",
+        HISPEED_VALID = "hispeed.valid",
+        DURATION_MS = "duration.ms",
+        DURATION_GREEN = "duration.green",
+        DURATION_VALID = "duration.valid",
+        DURATION_VARIANTS = "duration.current.covered.ms",
+        COUNT_FAST = "count.fast",
+        COUNT_SLOW = "count.slow",
+        COUNT_EARLY_PERFECT = "count.early.perfect",
+        COUNT_LATE_PERFECT = "count.late.perfect",
+        COUNT_EARLY_GREAT = "count.early.great",
+        COUNT_LATE_GREAT = "count.late.great",
+        COUNT_EARLY_GOOD = "count.early.good",
+        COUNT_LATE_GOOD = "count.late.good",
+        COUNT_EARLY_BAD = "count.early.bad",
+        COUNT_LATE_BAD = "count.late.bad",
+        COUNT_EARLY_POOR = "count.early.poor",
+        COUNT_LATE_POOR = "count.late.poor",
+        COUNT_EARLY_EMPTY_POOR = "count.early.empty_poor",
+        COUNT_LATE_EMPTY_POOR = "count.late.empty_poor",
+        NATIVE_HISPEED_X100 = "native.hispeed.x100",
+        NATIVE_HISPEED_VALID = "native.hispeed.valid",
+        NATIVE_DURATION_MS = "native.duration.ms",
+        NATIVE_DURATION_GREEN = "native.duration.green",
+        NATIVE_DURATION_VALID = "native.duration.valid",
+        NATIVE_TARGET_GREEN = "native.target.green",
+        NATIVE_TARGET_VALID = "native.target.valid",
+        NATIVE_SUDDEN_WHITE = "native.sudden.white",
+        NATIVE_LIFT_WHITE = "native.lift.white",
+        NATIVE_HIDDEN_WHITE = "native.hidden.white",
+        NATIVE_FLOATING = "native.floating",
+        BPM_CHANGE = "bpm.change",
+        BPM_CHANGE_VALID = "bpm.change_valid",
+        CHART_LEVEL = "chart.level",
+        CHART_LEVEL_VALID = "chart.level_valid",
+        AUTOPLAY = "autoplay",
+        JUDGE_RECENT_MS = "judge.recent_ms",
+        JUDGE_RECENT_IMPERFECT = "judge.recent_imperfect",
+        JUDGE_LANES = "judge.lane.0",
+        TIME_PROGRESS_PPM = "time.progress_ppm",
+        CHART_DIFFICULTY = "chart.difficulty",
+        CHART_DIFFICULTY_VALID = "chart.difficulty_valid",
+        CHART_TOTAL = "chart.total",
+        CHART_TOTAL_VALID = "chart.total_valid",
+        CHART_BGA = "chart.bga",
+        CHART_BGA_VALID = "chart.bga_valid",
+        CHART_JUDGE_CLASS = "chart.judge_class",
+        CHART_JUDGE_CLASS_VALID = "chart.judge_class_valid",
+        POINT = "point",
+        CHART_STAGEFILE = "chart.stagefile",
+        CHART_BACKBMP = "chart.backbmp",
+        BEST_EX = "best.ex",
+        TARGET_EX = "target.ex",
+        BEST_DIFF = "best.diff",
+        TARGET_DIFF = "target.diff",
+        BEST_RATE_BP = "best.rate_bp",
+        TARGET_RATE_BP = "target.rate_bp",
+        BEST_VALID = "best.valid",
+        BEST_RATE_PPM = "best.rate_ppm",
+        BEST_REACHED = "best.reached",
+        TARGET_REACHED = "target.reached",
+        RANK_CURRENT = "rank.current.0",
+        RANK_WHOLE = "rank.whole.0",
+        DISPLAY_OFFSET_MS = "display_offset.ms",
+        SETTINGS_FIX_HISPEED = "settings.fix_hispeed",
+        APP_FPS = "app.fps",
+        CLOCK_YEAR = "clock.year",
+        APP_UPTIME_H = "app.uptime_h",
+        APP_UPTIME_M = "app.uptime_m",
+        APP_UPTIME_S = "app.uptime_s",
+        CHART_MAIN_BPM = "chart.main_bpm",
+        CHART_MAIN_BPM_VALID = "chart.main_bpm_valid",
+        CHART_LENGTH_MS = "chart.length_ms",
+        CHART_NOTES = "chart.notes",
+        LANE_OPTION = "lane_option",
+        REPLAY = "replay",
+    }
 
     #[must_use]
     pub const fn rank_current(k: u16) -> u16 {
@@ -507,25 +508,91 @@ pub mod field {
     }
 }
 
-pub mod timer {
-    pub const READY: u16 = 0;
-    pub const PLAY: u16 = 1;
-    pub const FAILED: u16 = 2;
-    pub const LAST_NOTE: u16 = 3;
-    pub const FULL_COMBO: u16 = 4;
-    pub const GAUGE_MAX: u16 = 5;
-    pub const BEAT: u16 = 6;
-    pub const JUDGE: u16 = 7;
-    pub const JUDGE_PERFECT: u16 = 8;
-    pub const JUDGE_EMPTY_POOR: u16 = 13;
-    pub const COMBO_UP: u16 = 14;
-    pub const LANES: u16 = 15;
-    pub const LOADING: u16 = LANES + 8 * 7;
-    pub const SCREEN: u16 = LOADING + 1;
-    pub const RHYTHM: u16 = LOADING + 2;
-    pub const FADEOUT: u16 = LOADING + 3;
-    pub const BUILTIN: u16 = LOADING + 4;
+crate::slot::slots! {
+    pub mod timer(super::PLAY.timers) {
+        READY = "ready",
+        PLAY = "play",
+        FAILED = "failed",
+        LAST_NOTE = "last_note",
+        FULL_COMBO = "full_combo",
+        GAUGE_MAX = "gauge_max",
+        BEAT = "beat",
+        JUDGE = "judge",
+        JUDGE_PERFECT = "judge.perfect",
+        JUDGE_EMPTY_POOR = "judge.empty_poor",
+        COMBO_UP = "combo.up",
+        LANES = "press.0",
+        LOADING = "loading",
+        SCREEN = "screen",
+        RHYTHM = "rhythm",
+        FADEOUT = "fadeout",
+    }
 }
+
+const _: () = {
+    use crate::slot::{Run, field_numbered_run, field_run, timer, timer_numbered_run};
+
+    let mut durations = [
+        "duration.current.",
+        "duration.main.",
+        "duration.min.",
+        "duration.max.",
+    ]
+    .as_slice();
+    let mut start = field::DURATION_VARIANTS;
+    while let Some((prefix, rest)) = durations.split_first() {
+        let r = field_run(PLAY.fields, prefix);
+        assert!(r.start == start && r.len == 6);
+        (durations, start) = (rest, start + r.len);
+    }
+
+    let mut ranks = [
+        ("rank.current.", field::RANK_CURRENT),
+        ("rank.whole.", field::RANK_WHOLE),
+    ]
+    .as_slice();
+    while let Some(((prefix, start), rest)) = ranks.split_first() {
+        let r: Run = field_numbered_run(PLAY.fields, prefix);
+        assert!(r.start == *start && r.len as usize == RANK_TWENTY_SEVENTHS.len());
+        ranks = rest;
+    }
+    let lanes = field_numbered_run(PLAY.fields, "judge.lane.");
+    assert!(lanes.start == field::JUDGE_LANES && lanes.len as usize == bms_model::LANE_COUNT);
+
+    let mut kinds = [
+        (LaneTimer::Press, "press."),
+        (LaneTimer::Release, "release."),
+        (LaneTimer::Bomb, "bomb."),
+        (LaneTimer::Hold, "hold."),
+        (LaneTimer::Mine, "mine."),
+        (LaneTimer::HcnActive, "hcn_active."),
+        (LaneTimer::HcnDamage, "hcn_damage."),
+    ]
+    .as_slice();
+    while let Some(((kind, prefix), rest)) = kinds.split_first() {
+        let r = timer_numbered_run(PLAY.timers, prefix);
+        assert!(r.len as usize == bms_model::LANE_COUNT);
+        assert!(r.start == timer::LANES + 8 * (*kind as u16));
+        kinds = rest;
+    }
+
+    let mut grades = Grade::ALL.as_slice();
+    while let Some((grade, rest)) = grades.split_first() {
+        let name = match grade {
+            Grade::Perfect => "judge.perfect",
+            Grade::Great => "judge.great",
+            Grade::Good => "judge.good",
+            Grade::Bad => "judge.bad",
+            Grade::Poor => "judge.poor",
+            Grade::EmptyPoor => "judge.empty_poor",
+        };
+        assert!(timer(PLAY.timers, name) == grade.timer());
+        grades = rest;
+    }
+    let judged = crate::slot::timer_run(PLAY.timers, "judge.");
+    assert!(judged.start == timer::JUDGE_PERFECT && judged.len as usize == Grade::ALL.len());
+    assert!(timer::JUDGE_EMPTY_POOR + 1 == judged.start + judged.len);
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Grade {
@@ -939,109 +1006,5 @@ mod tests {
         );
         assert_eq!(slot("replay"), Some(field::REPLAY));
         assert_eq!(field::COUNT, 157);
-    }
-
-    #[test]
-    fn slot_constants_match_names() {
-        let fields = [
-            ("combo", field::COMBO),
-            ("max_combo", field::MAX_COMBO),
-            ("ex_score", field::EX_SCORE),
-            ("bp", field::BP),
-            ("count.perfect", field::COUNT_PERFECT),
-            ("count.great", field::COUNT_GREAT),
-            ("count.good", field::COUNT_GOOD),
-            ("count.bad", field::COUNT_BAD),
-            ("count.poor", field::COUNT_POOR),
-            ("count.empty_poor", field::COUNT_EMPTY_POOR),
-            ("notes", field::NOTES),
-            ("gauge", field::GAUGE),
-            ("load.percent", field::LOAD_PERCENT),
-            ("rate.current_bp", field::RATE_CURRENT_BP),
-            ("rate.whole_bp", field::RATE_WHOLE_BP),
-            ("gauge.kind", field::GAUGE_KIND),
-            ("gauge.valid", field::GAUGE_VALID),
-            ("bpm.current_x100", field::BPM_CURRENT_X100),
-            ("bpm.min_x100", field::BPM_MIN_X100),
-            ("bpm.max_x100", field::BPM_MAX_X100),
-            ("bpm.current_valid", field::BPM_CURRENT_VALID),
-            ("bpm.range_valid", field::BPM_RANGE_VALID),
-            ("time.remaining_s", field::TIME_REMAINING_S),
-            ("time.elapsed_s", field::TIME_ELAPSED_S),
-            ("cover.permille", field::COVER_PERMILLE),
-            ("lift.permille", field::LIFT_PERMILLE),
-            ("hidden.permille", field::HIDDEN_PERMILLE),
-            ("cover.absolute_permille", field::COVER_ABSOLUTE_PERMILLE),
-            ("cover.enabled", field::COVER_ENABLED),
-            ("lift.enabled", field::LIFT_ENABLED),
-            ("hidden.enabled", field::HIDDEN_ENABLED),
-            ("cover.adjusting", field::COVER_ADJUSTING),
-            ("hispeed.x100", field::HISPEED_X100),
-            ("hispeed.valid", field::HISPEED_VALID),
-            ("duration.ms", field::DURATION_MS),
-            ("duration.green", field::DURATION_GREEN),
-            ("duration.valid", field::DURATION_VALID),
-            ("count.fast", field::COUNT_FAST),
-            ("count.slow", field::COUNT_SLOW),
-            ("count.early.perfect", field::COUNT_EARLY_PERFECT),
-            ("count.late.perfect", field::COUNT_LATE_PERFECT),
-            ("count.early.great", field::COUNT_EARLY_GREAT),
-            ("count.late.great", field::COUNT_LATE_GREAT),
-            ("count.early.good", field::COUNT_EARLY_GOOD),
-            ("count.late.good", field::COUNT_LATE_GOOD),
-            ("count.early.bad", field::COUNT_EARLY_BAD),
-            ("count.late.bad", field::COUNT_LATE_BAD),
-            ("count.early.poor", field::COUNT_EARLY_POOR),
-            ("count.late.poor", field::COUNT_LATE_POOR),
-            ("count.early.empty_poor", field::COUNT_EARLY_EMPTY_POOR),
-            ("count.late.empty_poor", field::COUNT_LATE_EMPTY_POOR),
-        ];
-        for (name, slot) in fields {
-            assert_eq!(PLAY.field(name).map(|(s, _)| s), Some(slot), "{name}");
-        }
-        let timers = [
-            ("ready", timer::READY),
-            ("play", timer::PLAY),
-            ("failed", timer::FAILED),
-            ("last_note", timer::LAST_NOTE),
-            ("full_combo", timer::FULL_COMBO),
-            ("gauge_max", timer::GAUGE_MAX),
-            ("beat", timer::BEAT),
-            ("judge", timer::JUDGE),
-            ("judge.perfect", Grade::Perfect.timer()),
-            ("judge.great", Grade::Great.timer()),
-            ("judge.good", Grade::Good.timer()),
-            ("judge.bad", Grade::Bad.timer()),
-            ("judge.poor", Grade::Poor.timer()),
-            ("judge.empty_poor", Grade::EmptyPoor.timer()),
-            ("judge.empty_poor", timer::JUDGE_EMPTY_POOR),
-            ("combo.up", timer::COMBO_UP),
-            ("loading", timer::LOADING),
-            ("screen", timer::SCREEN),
-            ("rhythm", timer::RHYTHM),
-            ("fadeout", timer::FADEOUT),
-        ];
-        for (name, slot) in timers {
-            assert_eq!(PLAY.timer(name).map(|(s, _)| s), Some(slot), "{name}");
-        }
-        let kinds = [
-            (LaneTimer::Press, "press"),
-            (LaneTimer::Release, "release"),
-            (LaneTimer::Bomb, "bomb"),
-            (LaneTimer::Hold, "hold"),
-            (LaneTimer::Mine, "mine"),
-            (LaneTimer::HcnActive, "hcn_active"),
-            (LaneTimer::HcnDamage, "hcn_damage"),
-        ];
-        for (kind, prefix) in kinds {
-            for lane in Lane::all() {
-                let name = format!("{prefix}.{}", lane.index());
-                assert_eq!(
-                    PLAY.timer(&name).map(|(s, _)| s),
-                    Some(lane_timer(kind, lane)),
-                    "{name}"
-                );
-            }
-        }
     }
 }
