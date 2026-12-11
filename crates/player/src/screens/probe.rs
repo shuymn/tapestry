@@ -87,7 +87,8 @@ pub(in crate::screens) fn off() -> bool {
 }
 
 /// Runs `frame` on `rt`, `kind`'s runtime of `generation`, under the
-/// switches: with no time budget when that kind's budget switch is on,
+/// switches: with no time budget when that kind's budget switch is on and
+/// the runtime's own budget is not unlimited,
 /// then one full collection when `collect` is; and notes the sample.
 /// Takes no script cell or barrier lock, and allocates nothing.
 pub(in crate::screens) fn run(
