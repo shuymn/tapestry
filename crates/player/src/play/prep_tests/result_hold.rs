@@ -1568,9 +1568,10 @@ fn next_screen_ends_the_interim_page(rig: &mut PlayerRig<'_>, frames: &Frames) {
 
 /// The frames from now until `count` more, read with none read back (a
 /// read back of the whole target is the test's own cost), asserted the
-/// pending presentation at the frames' pace: each pending, one frame for
-/// each pass, no held pass, no blocking GPU wait in a pass that presents
-/// or holds, and each wait between frames at most `HELD_PACE`.
+/// pending presentation at the frames' pace: each pending, one drawn frame
+/// for each pass but those paced between frames, no held pass, no blocking
+/// GPU wait in a pass that presents or holds, and each wait between frames
+/// at most `HELD_PACE`.
 fn paced_pending(rig: &mut PlayerRig<'_>, frames: &Frames, count: usize, what: &str) {
     frames.blind(true);
     frames.meet();
@@ -1597,7 +1598,7 @@ fn paced_pending(rig: &mut PlayerRig<'_>, frames: &Frames, count: usize, what: &
     assert_eq!(
         passed,
         seen.len() as u64 + between,
-        "a pass that presented no frame {what}"
+        "a pass that drew no frame {what}"
     );
     assert_eq!(held_after, held, "a held pass {what}");
     assert_eq!(waits.held, Vec::new(), "a held pass's wait {what}");
