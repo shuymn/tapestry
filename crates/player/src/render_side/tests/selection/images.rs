@@ -192,13 +192,17 @@ fn chart_skin() -> (
 ) {
     let dir = crate::selection_skin::chart_fixture();
     let limits = crate::render_common::offscreen(1_920, 1_080).atlas_limits();
-    let (skin, script) =
-        crate::selection_skin::fixture_scripted(limits, dir.path(), "chart.luaskin");
+    let (skin, script) = crate::selection_skin::fixture_scripted(
+        limits,
+        dir.path(),
+        "chart.luaskin",
+        crate::screens::ScriptBudget::Unlimited,
+    );
     assert!(
         skin.chart_layer().is_none(),
         "the selection keeps a chart layer"
     );
-    (dir, skin, script.untimed())
+    (dir, skin, script)
 }
 
 /// A render thread on WARP with the chart fixture's selection skin
@@ -689,12 +693,16 @@ fn the_probe_marks_the_first_use_at_the_first_frame_that_draws() {
     )
     .unwrap();
     let limits = crate::render_common::offscreen(1_920, 1_080).atlas_limits();
-    let (skin, script) =
-        crate::selection_skin::fixture_scripted(limits, dir.path(), "late.luaskin");
+    let (skin, script) = crate::selection_skin::fixture_scripted(
+        limits,
+        dir.path(),
+        "late.luaskin",
+        crate::screens::ScriptBudget::Unlimited,
+    );
     let frames = Frames::default();
     let (link, _, _) = lossy_spawn(None, &Arc::default(), Box::new(frames.clone()));
     assert_eq!(
-        link.select_with(ScreenKind::Selection, Some(skin), script.untimed())
+        link.select_with(ScreenKind::Selection, Some(skin), script)
             .wait()
             .unwrap(),
         Preparation::Ready

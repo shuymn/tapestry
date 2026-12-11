@@ -33,7 +33,12 @@ fn staged_bundle() -> (
     Arc<AtomicBool>,
 ) {
     let dir = crate::selection_skin::runtime_fixture();
-    let (bundle, slot) = crate::selection_skin::fixture_scripted(LIMITS, dir.path(), "rt.luaskin");
+    let (bundle, slot) = crate::selection_skin::fixture_scripted(
+        LIMITS,
+        dir.path(),
+        "rt.luaskin",
+        crate::screens::ScriptBudget::Unlimited,
+    );
     assert!(slot.holds(), "the fixture's callback runs in the runtime");
     let gone = Arc::new(AtomicBool::new(false));
     slot.on_vm_drop(&gone);
@@ -316,8 +321,12 @@ fn no_interval_opens_while_a_retirement_destroys() {
 fn a_stop_is_reported_once_per_screen() {
     let _serial = crate::imports::tests::serial();
     let dir = crate::selection_skin::runtime_fixture();
-    let (bundle, slot) =
-        crate::selection_skin::fixture_scripted(LIMITS, dir.path(), "stop.luaskin");
+    let (bundle, slot) = crate::selection_skin::fixture_scripted(
+        LIMITS,
+        dir.path(),
+        "stop.luaskin",
+        crate::screens::ScriptBudget::Unlimited,
+    );
     let scripts = Scripts::new();
     scripts.commit(ScreenKind::Selection, 1, slot);
     let skin = bundle.skin();
@@ -561,8 +570,12 @@ fn a_result_runtime_waits_out_the_interval() {
 fn a_taken_runtime_writes_to_the_lifetimes_notes() {
     let _serial = crate::imports::tests::serial();
     let dir = crate::selection_skin::runtime_fixture();
-    let (bundle, slot) =
-        crate::selection_skin::fixture_scripted(LIMITS, dir.path(), "stop.luaskin");
+    let (bundle, slot) = crate::selection_skin::fixture_scripted(
+        LIMITS,
+        dir.path(),
+        "stop.luaskin",
+        crate::screens::ScriptBudget::Unlimited,
+    );
     let scripts = Scripts::new();
     let g = scripts.offer_result(slot, false).unwrap();
     let notes = super::ScriptNotes::default();
@@ -598,8 +611,12 @@ fn draw_at(dir: &tempfile::TempDir, entry: &str) -> String {
 fn a_replaced_selection_generations_notes_are_queued_once() {
     let _serial = crate::imports::tests::serial();
     let dir = crate::selection_skin::runtime_fixture();
-    let (bundle, slot) =
-        crate::selection_skin::fixture_scripted(LIMITS, dir.path(), "notes.luaskin");
+    let (bundle, slot) = crate::selection_skin::fixture_scripted(
+        LIMITS,
+        dir.path(),
+        "notes.luaskin",
+        crate::screens::ScriptBudget::Unlimited,
+    );
     assert!(slot.holds(), "the fixture's callback runs in the runtime");
     let scripts = Scripts::new();
     scripts.commit(ScreenKind::Selection, 1, slot);
@@ -607,13 +624,17 @@ fn a_replaced_selection_generations_notes_are_queued_once() {
     let mut visit = scripts.slot(ScreenKind::Selection, 1);
     for _ in 0..2 {
         let rt = visit.running().expect("the generation's runtime");
-        rt.replace_frame_budget(skin_beatoraja::lua::runtime::FrameBudget::Unlimited);
         let (fields, timers) = sel.runtime_parts();
         rt.frame(fields, timers);
     }
     visit.park();
     drop(visit);
-    let (_, next) = crate::selection_skin::fixture_scripted(LIMITS, dir.path(), "rt.luaskin");
+    let (_, next) = crate::selection_skin::fixture_scripted(
+        LIMITS,
+        dir.path(),
+        "rt.luaskin",
+        crate::screens::ScriptBudget::Unlimited,
+    );
     scripts.commit(ScreenKind::Selection, 2, next);
     let ended = scripts.take_ended_notes();
     let lines: Vec<Vec<String>> = ended
@@ -639,7 +660,12 @@ fn a_replaced_selection_generations_notes_are_queued_once() {
     assert!(scripts.take_live_notes().is_none(), "taken once");
     // A retired generation is queued too; generation 2's book, taken
     // live, is not queued again when generation 3 replaces it.
-    let (_, third) = crate::selection_skin::fixture_scripted(LIMITS, dir.path(), "rt.luaskin");
+    let (_, third) = crate::selection_skin::fixture_scripted(
+        LIMITS,
+        dir.path(),
+        "rt.luaskin",
+        crate::screens::ScriptBudget::Unlimited,
+    );
     scripts.commit(ScreenKind::Selection, 3, third);
     scripts.retire_kind(ScreenKind::Selection);
     let owners: Vec<String> = scripts
@@ -659,7 +685,12 @@ fn a_result_lifetimes_listing_stops_at_the_cap_and_keeps_its_stop() {
     let _serial = crate::imports::tests::serial();
     let dir = crate::selection_skin::runtime_fixture();
     let lifetime = |entry: &str| {
-        let (bundle, slot) = crate::selection_skin::fixture_scripted(LIMITS, dir.path(), entry);
+        let (bundle, slot) = crate::selection_skin::fixture_scripted(
+            LIMITS,
+            dir.path(),
+            entry,
+            crate::screens::ScriptBudget::Unlimited,
+        );
         let scripts = Scripts::new();
         let g = scripts.offer_result(slot, false).unwrap();
         let notes = super::ScriptNotes::default();
@@ -670,7 +701,6 @@ fn a_result_lifetimes_listing_stops_at_the_cap_and_keeps_its_stop() {
             if rt.stopped().is_some() {
                 break;
             }
-            rt.replace_frame_budget(skin_beatoraja::lua::runtime::FrameBudget::Unlimited);
             let (fields, timers) = sel.runtime_parts();
             rt.frame(fields, timers);
         }
@@ -734,18 +764,12 @@ impl Drop for Switches {
 
 /// `entry`'s selection runtime committed in a fresh cell, with its
 /// bundle.
-fn selection_of(entry: &str) -> (tempfile::TempDir, Arc<render::SkinBundle>, Scripts) {
-    selection_slot_of(entry, |slot| slot)
-}
-
-/// [`selection_of`] with its slot made of the import's by `slot`.
-fn selection_slot_of(
+fn selection_of(
     entry: &str,
-    slot: impl FnOnce(ScriptSlot) -> ScriptSlot,
+    budget: crate::screens::ScriptBudget,
 ) -> (tempfile::TempDir, Arc<render::SkinBundle>, Scripts) {
     let dir = crate::selection_skin::runtime_fixture();
-    let (bundle, imported) = crate::selection_skin::fixture_scripted(LIMITS, dir.path(), entry);
-    let slot = slot(imported);
+    let (bundle, slot) = crate::selection_skin::fixture_scripted(LIMITS, dir.path(), entry, budget);
     assert!(slot.holds(), "{entry}'s callback runs in the runtime");
     let scripts = Scripts::new();
     scripts.commit(ScreenKind::Selection, 1, slot);
@@ -783,7 +807,10 @@ fn visits(
 #[test]
 fn a_budget_switch_stops_its_kinds_runtime_alone() {
     let _serial = crate::imports::tests::serial();
-    let (_dir, bundle, scripts) = selection_of("host.luaskin");
+    let (_dir, bundle, scripts) = selection_of(
+        "host.luaskin",
+        crate::screens::ScriptBudget::Wall(std::time::Duration::from_secs(10)),
+    );
     let mut visit = scripts.slot(ScreenKind::Selection, 1);
     {
         let _s = Switches::set(crate::dev::ScriptSwitches {
@@ -802,12 +829,27 @@ fn a_budget_switch_stops_its_kinds_runtime_alone() {
     assert_eq!(reported, [&super::ScriptStop::Budget], "{stops:?}");
 }
 
+#[test]
+fn a_budget_switch_leaves_an_unlimited_runtime_running() {
+    let _serial = crate::imports::tests::serial();
+    let (_dir, bundle, scripts) =
+        selection_of("host.luaskin", crate::screens::ScriptBudget::Unlimited);
+    let mut visit = scripts.slot(ScreenKind::Selection, 1);
+    let _s = Switches::set(crate::dev::ScriptSwitches {
+        budget_select: true,
+        ..Default::default()
+    });
+    let stops = visits(&mut visit, &bundle, 6);
+    assert!(stops.iter().all(Option::is_none), "{stops:?}");
+}
+
 /// D2's `off` takes no runtime: it stays parked with no call, and the
 /// outputs are their constants (P5's baseline).
 #[test]
 fn the_off_switch_takes_no_runtime() {
     let _serial = crate::imports::tests::serial();
-    let (_dir, bundle, scripts) = selection_of("rt.luaskin");
+    let (_dir, bundle, scripts) =
+        selection_of("rt.luaskin", crate::screens::ScriptBudget::Unlimited);
     let _s = Switches::set(crate::dev::ScriptSwitches {
         off: true,
         ..Default::default()
@@ -843,7 +885,8 @@ fn the_off_switch_takes_no_runtime() {
 #[test]
 fn the_collect_switch_collects_once_after_each_frame() {
     let _serial = crate::imports::tests::serial();
-    let (_dir, bundle, scripts) = selection_slot_of("rt.luaskin", ScriptSlot::untimed);
+    let (_dir, bundle, scripts) =
+        selection_of("rt.luaskin", crate::screens::ScriptBudget::Unlimited);
     let _s = Switches::set(crate::dev::ScriptSwitches {
         collect: true,
         ..Default::default()
@@ -892,7 +935,8 @@ fn the_collect_switch_collects_once_after_each_frame() {
 #[test]
 fn the_probe_runs_while_another_thread_holds_the_cell() {
     let _serial = crate::imports::tests::serial();
-    let (_dir, bundle, scripts) = selection_of("rt.luaskin");
+    let (_dir, bundle, scripts) =
+        selection_of("rt.luaskin", crate::screens::ScriptBudget::Unlimited);
     let mut visit = scripts.slot(ScreenKind::Selection, 1);
     assert!(visit.running().is_some(), "taken before the lock is held");
     let (held_tx, held_rx) = std::sync::mpsc::channel();

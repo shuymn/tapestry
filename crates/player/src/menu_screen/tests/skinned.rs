@@ -834,13 +834,17 @@ fn selection_runtime_frame_alloc() {
     let _serial = crate::imports::tests::serial();
     let mut r = warp();
     let dir = crate::selection_skin::chart_fixture();
-    let (b, script) =
-        crate::selection_skin::fixture_scripted(r.atlas_limits(), dir.path(), "chart.luaskin");
+    let (b, script) = crate::selection_skin::fixture_scripted(
+        r.atlas_limits(),
+        dir.path(),
+        "chart.luaskin",
+        crate::screens::ScriptBudget::Unlimited,
+    );
     let token = r.install(ScreenKind::Selection, &b, 1).unwrap();
     r.commit(token).unwrap();
     let key = std::sync::Arc::as_ptr(&b).addr();
     let scripts = crate::screens::Scripts::new();
-    scripts.commit(ScreenKind::Selection, key, script.untimed());
+    scripts.commit(ScreenKind::Selection, key, script);
     let mut screen = MenuScreen::new(r, Some(Fonts::runtime().unwrap()));
     let mut logic =
         SelectionLogic::new(&b, 1).with_script(scripts.slot(ScreenKind::Selection, key));
@@ -900,8 +904,12 @@ fn the_build_mark_precedes_the_selection_build() {
     let _serial = crate::imports::tests::serial();
     let mut r = warp();
     let dir = crate::selection_skin::runtime_fixture();
-    let (b, script) =
-        crate::selection_skin::fixture_scripted(r.atlas_limits(), dir.path(), "rt.luaskin");
+    let (b, script) = crate::selection_skin::fixture_scripted(
+        r.atlas_limits(),
+        dir.path(),
+        "rt.luaskin",
+        crate::screens::ScriptBudget::Unlimited,
+    );
     let token = r.install(ScreenKind::Selection, &b, 1).unwrap();
     r.commit(token).unwrap();
     let key = std::sync::Arc::as_ptr(&b).addr();
@@ -979,10 +987,13 @@ fn chart_skinned(
 ) -> (tempfile::TempDir, MenuScreen, SelectionLogic) {
     let mut r = warp();
     let dir = crate::selection_skin::chart_fixture();
-    let (b, script) =
-        crate::selection_skin::fixture_scripted(r.atlas_limits(), dir.path(), "chart.luaskin");
+    let (b, script) = crate::selection_skin::fixture_scripted(
+        r.atlas_limits(),
+        dir.path(),
+        "chart.luaskin",
+        crate::screens::ScriptBudget::Unlimited,
+    );
     assert!(script.holds(), "the callbacks are the runtime's");
-    let script = script.untimed();
     assert!(
         b.chart_layer().is_none(),
         "the selection keeps a chart layer"

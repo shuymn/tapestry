@@ -52,6 +52,7 @@ fn chart_skin(
              {{ id = \"dot\", op = {{ 191 }}, dst = {{ {{ x = 1700, y = 900, w = 8, h = 8 }} }} }},\n\
              {more}"
         ),
+        crate::screens::ScriptBudget::Unlimited,
     );
     assert!(b.chart_layer().is_some(), "the skin keeps a chart layer");
     (d, b, s)

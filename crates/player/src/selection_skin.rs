@@ -1091,6 +1091,7 @@ pub(crate) fn fixture_scripted(
     limits: skin_model::AtlasLimits,
     dir: &std::path::Path,
     entry: &str,
+    budget: crate::screens::ScriptBudget,
 ) -> (Arc<SkinBundle>, ScriptSlot) {
     let choice = game::SkinChoice {
         root: dir.to_owned(),
@@ -1111,7 +1112,7 @@ pub(crate) fn fixture_scripted(
         &target,
         &cancel,
     ) {
-        crate::imports::KindOutcome::Bundle(b, _, script) => (b, script),
+        crate::imports::KindOutcome::Bundle(b, _, script) => (b, script.with_budget(budget)),
         other => panic!("{other:?}"),
     }
 }

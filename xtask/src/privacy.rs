@@ -38,6 +38,10 @@
 //! with no widened variant: a slot named by its schema table compiles; a
 //! name missing from the table, a hand-written number, or a constant
 //! declared among or beside the derived slots fails.
+//!
+//! It also holds `skin-beatoraja`'s runtime import, with no widened
+//! variant: importing a runtime with a frame budget compiles; leaving the
+//! budget out fails with E0061.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -193,6 +197,7 @@ pub fn run(root: &Path) -> anyhow::Result<Vec<String>> {
     d.extend(run_tree(root, &replay_tree(root))?);
     d.extend(run_tree(root, &paid_tree(root))?);
     d.extend(run_tree(root, &slot_tree(root))?);
+    d.extend(run_tree(root, &budget_tree(root))?);
     Ok(d)
 }
 
@@ -368,6 +373,66 @@ fn slot_tree(_root: &Path) -> Tree {
         },
         deps: &[("skin-model", "")],
         cases: SLOT_CASES,
+    }
+}
+
+const RUNTIME: &str = "crates/skin-beatoraja/src/lua";
+
+const BUDGET_CASES: &[Case] = &[
+    (
+        "imports_with_a_budget",
+        "use skin_beatoraja::lua::runtime::FrameBudget;
+        pub(crate) fn caller(
+            h: &skin_beatoraja::LuaHeader,
+            c: &skin_beatoraja::Config,
+            f: &skin_beatoraja::ImportFacts,
+            x: &skin_beatoraja::Cancel,
+        ) {
+            let _ = h.import_runtime(c, f, x, FrameBudget::Unlimited);
+            let _ = h.import_runtime_reading(
+                c,
+                f,
+                x,
+                FrameBudget::Wall(skin_beatoraja::lua::limits::RUNTIME_FRAME_TIME),
+            );
+        }",
+        None,
+    ),
+    (
+        "imports_without_a_budget",
+        "pub(crate) fn caller(
+            h: &skin_beatoraja::LuaHeader,
+            c: &skin_beatoraja::Config,
+            f: &skin_beatoraja::ImportFacts,
+            x: &skin_beatoraja::Cancel,
+        ) {
+            let _ = h.import_runtime(c, f, x);
+        }",
+        Some("E0061"),
+    ),
+    (
+        "imports_reading_without_a_budget",
+        "pub(crate) fn caller(
+            h: &skin_beatoraja::LuaHeader,
+            c: &skin_beatoraja::Config,
+            f: &skin_beatoraja::ImportFacts,
+            x: &skin_beatoraja::Cancel,
+        ) {
+            let _ = h.import_runtime_reading(c, f, x);
+        }",
+        Some("E0061"),
+    ),
+];
+
+fn budget_tree(_root: &Path) -> Tree {
+    Tree {
+        scratch: "privacy-harness-budget",
+        dir: RUNTIME,
+        entry: "runtime.rs",
+        restricted: None,
+        lib: |_, _| "#![allow(warnings)]\nmod sibling;\n".to_owned(),
+        deps: &[("skin-beatoraja", "")],
+        cases: BUDGET_CASES,
     }
 }
 

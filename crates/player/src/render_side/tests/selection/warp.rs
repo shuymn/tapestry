@@ -884,7 +884,12 @@ fn scripted(
 ) {
     let dir = crate::selection_skin::runtime_fixture();
     let limits = crate::render_common::offscreen(1_920, 1_080).atlas_limits();
-    let (skin, script) = crate::selection_skin::fixture_scripted(limits, dir.path(), entry);
+    let (skin, script) = crate::selection_skin::fixture_scripted(
+        limits,
+        dir.path(),
+        entry,
+        crate::screens::ScriptBudget::Unlimited,
+    );
     (dir, skin, script)
 }
 
@@ -923,7 +928,6 @@ fn the_runtime_draws_each_frame_and_rests_through_a_play() {
     link.exit();
 
     let (_dir, skin, script) = scripted("rt.luaskin");
-    let script = script.untimed();
     let gone = Arc::new(AtomicBool::new(false));
     script.on_vm_drop(&gone);
     let (link, frames) = warp_link(None);

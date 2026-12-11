@@ -104,7 +104,7 @@ pub(in crate::screens) fn run(
     };
     let before = rt.counters();
     let started = Instant::now();
-    let kept = (budget && rt.frame_budget() == super::FRAME_BUDGET)
+    let kept = (budget && rt.frame_budget() != FrameBudget::Unlimited)
         .then(|| rt.replace_frame_budget(FrameBudget::Wall(Duration::ZERO)));
     frame(rt);
     if let Some(kept) = kept {

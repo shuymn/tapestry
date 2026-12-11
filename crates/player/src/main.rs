@@ -3509,8 +3509,12 @@ mod tests {
                 max_layers: 16,
                 reserved_layers: render::RESERVED_LAYERS,
             };
-            let (_, slot) =
-                crate::selection_skin::fixture_scripted(limits, fixture.path(), "rt.luaskin");
+            let (_, slot) = crate::selection_skin::fixture_scripted(
+                limits,
+                fixture.path(),
+                "rt.luaskin",
+                crate::screens::ScriptBudget::Unlimited,
+            );
             let gone = Arc::new(std::sync::atomic::AtomicBool::new(false));
             slot.on_vm_drop(&gone);
             let scripts = Arc::new(std::sync::OnceLock::new());

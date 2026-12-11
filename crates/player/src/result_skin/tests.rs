@@ -2207,7 +2207,12 @@ fn a_layout_is_reused_only_while_its_runtime_lives() {
 fn the_fixed_generation_serves_every_attempt() {
     let _s = serial();
     let dir = crate::selection_skin::runtime_fixture();
-    let (bundle, slot) = crate::selection_skin::fixture_scripted(LIMITS, dir.path(), "rt.luaskin");
+    let (bundle, slot) = crate::selection_skin::fixture_scripted(
+        LIMITS,
+        dir.path(),
+        "rt.luaskin",
+        crate::screens::ScriptBudget::Unlimited,
+    );
     let scripts = crate::screens::Scripts::new();
     let g = scripts.offer_result(slot, true);
     assert!(g.is_some());

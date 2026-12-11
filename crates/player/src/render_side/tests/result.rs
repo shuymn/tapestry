@@ -919,7 +919,7 @@ pub(crate) fn fixed_skin() -> (tempfile::TempDir, Arc<render::SkinBundle>) {
 /// [`fixed_skin`] with `texts` texts of the chart's title (text 10) in a
 /// bitmap font of one glyph, `A`: a view's title is drawn as its glyphs.
 pub(crate) fn text_skin(texts: usize) -> (tempfile::TempDir, Arc<render::SkinBundle>) {
-    let (d, b, _) = text_skin_scripted(texts, "");
+    let (d, b, _) = text_skin_scripted(texts, "", crate::screens::ScriptBudget::Unlimited);
     (d, b)
 }
 
@@ -928,6 +928,7 @@ pub(crate) fn text_skin(texts: usize) -> (tempfile::TempDir, Arc<render::SkinBun
 fn text_skin_scripted(
     texts: usize,
     more: &str,
+    budget: crate::screens::ScriptBudget,
 ) -> (
     tempfile::TempDir,
     Arc<render::SkinBundle>,
@@ -952,6 +953,7 @@ fn text_skin_scripted(
              skin.text = {{ {elements} }}\n"
         ),
         &format!("{places}{more}"),
+        budget,
     )
 }
 
@@ -959,7 +961,7 @@ fn text_skin_scripted(
 /// destinations and `places` among them; the bitmap font `f.fnt` beside
 /// it.
 fn lua_skin(head: &str, places: &str) -> (tempfile::TempDir, Arc<render::SkinBundle>) {
-    let (d, b, _) = lua_skin_scripted(head, places);
+    let (d, b, _) = lua_skin_scripted(head, places, crate::screens::ScriptBudget::Unlimited);
     (d, b)
 }
 
@@ -967,6 +969,7 @@ fn lua_skin(head: &str, places: &str) -> (tempfile::TempDir, Arc<render::SkinBun
 pub(super) fn lua_skin_scripted(
     head: &str,
     places: &str,
+    budget: crate::screens::ScriptBudget,
 ) -> (
     tempfile::TempDir,
     Arc<render::SkinBundle>,
@@ -1038,7 +1041,7 @@ pub(super) fn lua_skin_scripted(
     );
     drop(serial);
     match built {
-        crate::imports::KindOutcome::Bundle(b, _, script) => (d, b, script),
+        crate::imports::KindOutcome::Bundle(b, _, script) => (d, b, script.with_budget(budget)),
         other => panic!("{other:?}"),
     }
 }
@@ -1047,6 +1050,7 @@ pub(super) fn lua_skin_scripted(
 /// runtime: drawn only while the runtime runs and answers true.
 fn scripted_skin(
     body: &str,
+    budget: crate::screens::ScriptBudget,
 ) -> (
     tempfile::TempDir,
     Arc<render::SkinBundle>,
@@ -1058,6 +1062,7 @@ fn scripted_skin(
             "{{ id = \"dot\", draw = function() {body} end, \
              dst = {{ {{ x = 0, y = 700, w = 8, h = 8 }} }} }},"
         ),
+        budget,
     )
 }
 
@@ -2428,6 +2433,7 @@ fn result_frame_alloc() {
         texts,
         "{ id = \"dot\", draw = function() calls = calls + 1 return calls > 0 end, \
          dst = { { x = 0, y = 700, w = 8, h = 8 } } },",
+        crate::screens::ScriptBudget::Unlimited,
     );
     let r = render::Renderer::new(
         render::Target::Offscreen {
@@ -2450,7 +2456,7 @@ fn result_frame_alloc() {
     screen.commit(token(1, &screen)).unwrap();
     let shared = Shared::new();
     let scripts = crate::screens::Scripts::new();
-    let g = scripts.offer_result(script.untimed(), true);
+    let g = scripts.offer_result(script, true);
     assert!(g.is_some(), "the dot's draw runs in the runtime");
     let mut side = ResultSide::new(1);
     let lines: Vec<String> = (0..13).map(|i| format!("FACT {i}")).collect();
@@ -3438,9 +3444,12 @@ fn scripted(
 /// generation draws the callback's constant.
 #[test]
 fn a_result_runtime_runs_from_the_first_frame_across_a_switch() {
-    let (_dir, skin, script) = scripted_skin("calls = calls + 1 return calls > 0");
+    let (_dir, skin, script) = scripted_skin(
+        "calls = calls + 1 return calls > 0",
+        crate::screens::ScriptBudget::Unlimited,
+    );
     let rig = Rig::new();
-    let (g, gone) = offer(&rig, script.untimed());
+    let (g, gone) = offer(&rig, script);
     let lifetime = installed(&rig, &skin);
     show(
         &rig.link,
@@ -3499,7 +3508,8 @@ fn a_result_runtime_runs_from_the_first_frame_across_a_switch() {
 /// overlay update and a device loss's rebuild, the VM kept.
 #[test]
 fn a_stopped_runtime_leads_a_full_strip() {
-    let (_dir, skin, script) = scripted_skin("while true do end");
+    let (_dir, skin, script) =
+        scripted_skin("while true do end", crate::screens::ScriptBudget::Unlimited);
     let rig = Rig::new();
     let (g, gone) = offer(&rig, script);
     let lifetime = installed(&rig, &skin);
@@ -3542,7 +3552,10 @@ fn a_stopped_runtime_leads_a_full_strip() {
 /// the parking before a play parks it: nothing runs in the interval.
 #[test]
 fn a_disabled_result_retires_its_runtime() {
-    let (_dir, skin, script) = scripted_skin("calls = calls + 1 return calls > 0");
+    let (_dir, skin, script) = scripted_skin(
+        "calls = calls + 1 return calls > 0",
+        crate::screens::ScriptBudget::Unlimited,
+    );
     let rig = Rig::new();
     let (g, gone) = offer(&rig, script);
     let lifetime = installed(&rig, &skin);
@@ -3592,9 +3605,12 @@ fn frames(rig: &Rig, n: usize) -> Vec<Vec<Quad>> {
 /// destroys it.
 #[test]
 fn a_result_runtime_rests_through_a_play_and_resumes() {
-    let (_dir, skin, script) = scripted_skin("calls = calls + 1 return calls > 0");
+    let (_dir, skin, script) = scripted_skin(
+        "calls = calls + 1 return calls > 0",
+        crate::screens::ScriptBudget::Unlimited,
+    );
     let rig = Rig::new();
-    let (g, gone) = offer(&rig, script.untimed());
+    let (g, gone) = offer(&rig, script);
     let lifetime = installed(&rig, &skin);
     for key in 1..=4 {
         show(
@@ -3659,7 +3675,10 @@ fn a_result_runtime_rests_through_a_play_and_resumes() {
 /// retirement with the close's token does.
 #[test]
 fn a_render_panic_in_a_play_leaves_the_result_runtime_to_the_game_thread() {
-    let (_dir, skin, script) = scripted_skin("calls = calls + 1 return calls > 0");
+    let (_dir, skin, script) = scripted_skin(
+        "calls = calls + 1 return calls > 0",
+        crate::screens::ScriptBudget::Unlimited,
+    );
     let rig = Rig::new();
     let (g, gone) = offer(&rig, script);
     let lifetime = installed(&rig, &skin);
@@ -3693,9 +3712,12 @@ fn a_render_panic_in_a_play_leaves_the_result_runtime_to_the_game_thread() {
 /// neither resumes it.
 #[test]
 fn a_retired_result_runtime_is_not_resumed() {
-    let (_dir, skin, script) = scripted_skin("calls = calls + 1 return calls > 0");
+    let (_dir, skin, script) = scripted_skin(
+        "calls = calls + 1 return calls > 0",
+        crate::screens::ScriptBudget::Unlimited,
+    );
     let rig = Rig::new();
-    let (g, gone) = offer(&rig, script.untimed());
+    let (g, gone) = offer(&rig, script);
     let lifetime = installed(&rig, &skin);
     show(
         &rig.link,
@@ -3748,7 +3770,10 @@ fn a_retired_result_runtime_is_not_resumed() {
 /// the next lifetime starts with nothing presented.
 #[test]
 fn the_links_lifetimes_scope_the_presented_protection() {
-    let (_dir, skin, script) = scripted_skin("calls = calls + 1 return calls > 0");
+    let (_dir, skin, script) = scripted_skin(
+        "calls = calls + 1 return calls > 0",
+        crate::screens::ScriptBudget::Unlimited,
+    );
     let rig = Rig::new();
     let gone = Arc::new(AtomicBool::new(false));
     script.on_vm_drop(&gone);
@@ -3785,6 +3810,7 @@ fn the_build_mark_precedes_the_result_build() {
         1,
         "{ id = \"dot\", draw = function() calls = calls + 1 return calls > 0 end, \
          dst = { { x = 0, y = 700, w = 8, h = 8 } } },",
+        crate::screens::ScriptBudget::Unlimited,
     );
     let r = render::Renderer::new(
         render::Target::Offscreen {
@@ -4121,10 +4147,13 @@ fn a_skin_after_a_built_in_view_inherits_its_origin() {
 /// build's `screen` start, as frames advance.
 #[test]
 fn the_runtime_and_the_build_read_one_origin() {
-    let (_dir, skin, script) = scripted_skin("calls = calls + 1 return calls > 0");
+    let (_dir, skin, script) = scripted_skin(
+        "calls = calls + 1 return calls > 0",
+        crate::screens::ScriptBudget::Unlimited,
+    );
     assert!(script.holds(), "the callback runs on a kept runtime");
     let rig = Rig::new();
-    let (g, _gone) = offer(&rig, script.untimed());
+    let (g, _gone) = offer(&rig, script);
     let lifetime = installed(&rig, &skin);
     show(
         &rig.link,
@@ -5377,8 +5406,12 @@ fn switch_reducing_the_pool(a: &Arc<render::SkinBundle>, b: &Arc<render::SkinBun
     let (_x0d, x0) = fixed_skin();
     let sel_dir = crate::selection_skin::chart_fixture();
     let limits = crate::render_common::offscreen(1_920, 1_080).atlas_limits();
-    let (sel, _script) =
-        crate::selection_skin::fixture_scripted(limits, sel_dir.path(), "chart.luaskin");
+    let (sel, _script) = crate::selection_skin::fixture_scripted(
+        limits,
+        sel_dir.path(),
+        "chart.luaskin",
+        crate::screens::ScriptBudget::Unlimited,
+    );
     let paths = Paths::default();
     let rig = Rig::with_sink(Box::new(paths.clone()));
     rig.faults.step_creations.store(true, Ordering::Release);
