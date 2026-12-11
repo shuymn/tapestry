@@ -726,12 +726,11 @@ fn a_quit_at_the_last_look_reopens_tuning_on_the_page() {
             .rposition(|l| l.contains(" commit "))
             .expect("the installation stays");
         let request = log[commit].rsplit(' ').next().unwrap().to_owned();
-        assert!(
-            log[commit..]
+        until("the committed request abandoned", || {
+            side.screens.log()[commit..]
                 .iter()
-                .any(|l| l.ends_with(&format!(" abandon {request}"))),
-            "the committed request abandoned: {log:?}"
-        );
+                .any(|l| l.ends_with(&format!(" abandon {request}")))
+        });
         let c = bms_model::ChartBuilder::new(120_000).build().unwrap();
         rig.entered_practice(&game::PracticeScreen::new(&c, &rules::tapestry(), 0));
         settings_key_steps(rig, side);
