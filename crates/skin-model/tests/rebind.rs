@@ -1,11 +1,3 @@
-//! An atlas rebound to another sheet of the same skin folder: each frame
-//! of the new sheet is found by its cell's identity among the cells the
-//! build placed, whatever the new sheet's frame or file order, on any
-//! page, with no file read; a cell not held, another folder, variant or
-//! text layer is refused. The oracle is the content: each frame's texels,
-//! read from the shared pages at its rebound uv, equal its file's
-//! rectangle, premultiplied.
-
 mod image_support;
 
 use std::path::Path;
@@ -17,7 +9,6 @@ use skin_model::{
     Atlas, AtlasError, AtlasLimits, ImageDef, Root, Sheet, SheetBuilder, SolidImageDef, Variant,
 };
 
-/// A pattern that differs per texel and per `seed`, with partial alpha.
 fn pattern(w: u32, h: u32, seed: u8) -> RgbaImage {
     RgbaImage::from_fn(w, h, |x, y| {
         let (x, y) = (x as u8, y as u8);
@@ -35,15 +26,12 @@ fn premultiply([r, g, b, a]: [u8; 4]) -> [u8; 4] {
     [p(r), p(g), p(b), a]
 }
 
-/// What a sheet asks for, in its own order.
 enum Want {
-    /// A file's rectangle cut into a grid.
     Cut {
         name: &'static str,
         rect: Option<[u32; 4]>,
         grid: [u16; 2],
     },
-    /// A generated colour.
     Solid([u32; 2], [u8; 4]),
 }
 
@@ -55,8 +43,6 @@ fn whole_of(name: &'static str) -> Want {
     }
 }
 
-/// A sheet of `wants` under `root`, its files admitted in the order they
-/// are first named.
 fn sheet(root: &Path, wants: &[Want]) -> Sheet {
     let mut b = SheetBuilder::new(&Root::new(root).unwrap());
     let mut admitted: Vec<(&str, u32)> = Vec::new();
@@ -92,9 +78,6 @@ fn sheet(root: &Path, wants: &[Want]) -> Sheet {
     b.finish()
 }
 
-/// Each frame's expected texels, straight, in `wants`' frame order: a
-/// file's rectangle read from `root` (its version at `scale`), cut row by
-/// row, or the colour.
 fn expected(root: &Path, wants: &[Want], scale: u32, hi: &[&str]) -> Vec<RgbaImage> {
     let mut out = Vec::new();
     for want in wants {
@@ -124,8 +107,6 @@ fn expected(root: &Path, wants: &[Want], scale: u32, hi: &[&str]) -> Vec<RgbaIma
     out
 }
 
-/// Every frame of `atlas`, sampled from its pages at its uv, equals the
-/// expected texels premultiplied.
 fn assert_content(atlas: &Atlas, want: &[RgbaImage], reserved: u16) {
     assert_eq!(atlas.uvs().frames().len(), want.len());
     for (frame, img) in (0_u32..).zip(want) {
@@ -147,10 +128,6 @@ fn build(sheet: &Sheet, variant: Variant, limits: AtlasLimits, text: bool) -> At
         .unwrap()
 }
 
-/// Two files of equal dimensions, a grid of a third and a colour; the new
-/// sheet admits the files in another order, names the images in another
-/// order and repeats one. Each frame is drawn from its own file's cell,
-/// on the same pages, under the new sheet's id.
 #[test]
 fn a_rebind_draws_each_frame_from_its_own_cell_in_the_new_order() {
     let d = dir();
@@ -190,17 +167,13 @@ fn a_rebind_draws_each_frame_from_its_own_cell_in_the_new_order() {
     assert_ne!(next.id(), built.uvs().sheet_id());
     assert!(Arc::ptr_eq(rebound.shared_pages(), built.shared_pages()));
     assert_content(&rebound, &expected(d.path(), &again, 1, &[]), 1);
-    // The base's own table draws its own frames too.
     assert_content(&built, &expected(d.path(), &base, 1, &[]), 1);
 }
 
-/// A subset whose cells all lie past the first page is rebound to that
-/// page: no frame of it lies on the first skin layer.
 #[test]
 fn a_subset_on_a_later_page_is_rebound() {
     let d = dir();
     let names = ["p0.png", "p1.png", "p2.png"];
-    // 200 texels with their gutters fill a page of 256: one file a page.
     for (seed, name) in (10_u8..).zip(names) {
         save(d.path(), name, &pattern(200, 200, seed));
     }
@@ -217,7 +190,6 @@ fn a_subset_on_a_later_page_is_rebound() {
     assert_content(&rebound, &expected(d.path(), &subset, 1, &[]), 1);
 }
 
-/// A @2x atlas rebinds a 1x rectangle to the @2x file's doubled one.
 #[test]
 fn a_hi_rebind_reads_the_hi_cells() {
     let d = dir();
@@ -264,16 +236,12 @@ fn a_hi_rebind_reads_the_hi_cells() {
     let next = hi_sheet(&again);
     let rebound = built.rebind(&next, Variant::Hi, false).unwrap();
     assert_content(&rebound, &expected(d.path(), &again, 2, &["a.png"]), 1);
-    // The 1x variant of the same sheet is not this atlas's.
     assert!(matches!(
         built.rebind(&next, Variant::Lo, false),
         Err(AtlasError::NotHeld)
     ));
 }
 
-/// A rebind is refused for a rectangle or a file the atlas did not pack,
-/// another variant, another text reservation, another skin folder holding
-/// the same files, and a file whose header changed since the build.
 #[test]
 fn a_rebind_refuses_what_the_atlas_does_not_hold() {
     let d = dir();
@@ -295,7 +263,6 @@ fn a_rebind_refuses_what_the_atlas_does_not_hold() {
             Err(AtlasError::NotHeld)
         )
     };
-    // The same cells are held, in either reservation.
     assert!(
         built
             .rebind(&sheet(d.path(), &base), Variant::Lo, false)
@@ -322,29 +289,21 @@ fn a_rebind_refuses_what_the_atlas_does_not_hold() {
     assert!(refused(&built, &base, Variant::Hi, false));
     assert!(refused(&built, &base, Variant::Lo, true));
     assert!(refused(&texted, &base, Variant::Lo, false));
-    // The same file under another folder.
     let e = dir();
     save(e.path(), "a.png", &pattern(12, 10, 7));
     assert!(matches!(
         built.rebind(&sheet(e.path(), &base), Variant::Lo, false),
         Err(AtlasError::NotHeld)
     ));
-    // The file rewritten at other dimensions: another identity.
     save(d.path(), "a.png", &pattern(14, 10, 7));
     assert!(refused(&built, &base, Variant::Lo, false));
 }
 
-/// Room for a text layer: its pages at least 2 048.
 const LIMITS_TEXT: AtlasLimits = AtlasLimits {
     max_side: 2_048,
     ..LIMITS
 };
 
-/// A file's identity holds the header admission recorded, a PNG's fields
-/// included (design D13): rewritten at the same dimensions with other
-/// texels and the same header it is still held, the packed texels kept;
-/// rewritten with only its colour type changed, RGBA to RGB, it is
-/// another file and refused.
 #[test]
 fn a_file_rewritten_with_another_decode_mode_is_not_held() {
     let d = dir();
@@ -352,13 +311,11 @@ fn a_file_rewritten_with_another_decode_mode_is_not_held() {
     let base = [whole_of("a.png")];
     let built = build(&sheet(d.path(), &base), Variant::Lo, LIMITS, false);
     let packed = expected(d.path(), &base, 1, &[]);
-    // Same dimensions and header, other texels: held, drawn as packed.
     save(d.path(), "a.png", &pattern(12, 10, 10));
     let same = built
         .rebind(&sheet(d.path(), &base), Variant::Lo, false)
         .unwrap();
     assert_content(&same, &packed, 1);
-    // Same dimensions, RGB instead of RGBA: another decode mode.
     image::DynamicImage::ImageRgba8(pattern(12, 10, 9))
         .to_rgb8()
         .save_with_format(d.path().join("a.png"), image::ImageFormat::Png)

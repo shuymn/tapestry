@@ -1,14 +1,9 @@
-//! Tracks: the R2 endpoint table for hold, hide and loop, single-key
-//! tracks, eases, carried-forward props, exact wide interpolation, and
-//! every load error.
-
 use bms_model::TimeUs;
 use proptest::prelude::*;
 use skin_model::{
     Ease, End, KeyDef, MAX_GEOMETRY, MAX_KEY_US, MAX_TRACK_KEYS, Prop, Track, TrackError,
 };
 
-/// A key at `at` µs setting only x.
 fn kx(at: i64, x: i32) -> KeyDef {
     let mut props = [None; 9];
     props[0] = Some(x);
@@ -18,7 +13,6 @@ fn kx(at: i64, x: i32) -> KeyDef {
     }
 }
 
-/// The R2 table's track: x = 0, 200, 400 at 100, 300, 500 ms.
 fn table_track(end: End) -> Track {
     Track::new(
         &[kx(100_000, 0), kx(300_000, 200), kx(500_000, 400)],
@@ -42,7 +36,6 @@ fn assert_near(got: Option<f32>, want: Option<f32>) {
 
 const L: i64 = 200_000;
 
-/// A time and x under hold, hide and loop.
 type Row = (i64, Option<f32>, Option<f32>, Option<f32>);
 
 #[test]
@@ -50,7 +43,6 @@ fn endpoint_table_matches_r2() {
     let hold = table_track(End::Hold);
     let hide = table_track(End::Hide);
     let looped = table_track(End::Loop { from: TimeUs(L) });
-    // (t, hold, hide, loop); exact rows (at keys and at L) compare with ==.
     let exact: &[Row] = &[
         (99_999, None, None, None),
         (100_000, Some(0.0), Some(0.0), Some(0.0)),
@@ -137,10 +129,6 @@ fn a_loop_before_the_first_key_leaves_a_gap_each_period() {
     }
 }
 
-/// A single key after its loop point never draws, as in the source: every
-/// time past the loop point wraps before the key. Key at 100 ms, loop at
-/// 40 ms (period 60 ms): the key's own time and each following period
-/// boundary wrap to 40 ms, and the times just past them to just after it.
 #[test]
 fn a_single_key_after_its_loop_point_never_draws() {
     let key = [kx(100_000, 7)];
@@ -181,7 +169,6 @@ fn keys_at_one_time_show_the_last_and_approach_the_first() {
     assert_near(x_at(&lin, 101_000), Some(201.0));
     let step = Track::new(&keys, Ease::Step, End::Hold).unwrap();
     assert_eq!(x_at(&step, 99_999), Some(0.0));
-    // At 0, the second of two keys shows.
     let zero = Track::new(
         &[kx(0, 0), kx(0, 40), kx(100_000, 140)],
         Ease::Linear,
@@ -190,7 +177,6 @@ fn keys_at_one_time_show_the_last_and_approach_the_first() {
     .unwrap();
     assert_eq!(x_at(&zero, 0), Some(40.0));
     assert_near(x_at(&zero, 50_000), Some(90.0));
-    // An end pair under hide: the last at its time, nothing after.
     let end = Track::new(
         &[kx(0, 0), kx(200_000, 100), kx(200_000, 30)],
         Ease::Linear,
@@ -201,8 +187,6 @@ fn keys_at_one_time_show_the_last_and_approach_the_first() {
     assert_eq!(x_at(&end, 200_001), None);
 }
 
-/// A negative loop point wraps in `i128`, so no time overflows: keys at
-/// 100 and 300 ms with the loop 2 s before 0 (period 2.3 s).
 #[test]
 fn a_negative_loop_point_wraps_any_time() {
     let from = -2_000_000_i64;
@@ -212,14 +196,11 @@ fn a_negative_loop_point_wraps_any_time() {
         let (u, f) = (i128::from(us), i128::from(from));
         i64::try_from(f + (u - f).rem_euclid(300_000 - f)).unwrap()
     };
-    // `i64::MAX` wraps to −1 724 193 µs: in the gap, so nothing draws.
     assert_eq!(wrapped(i64::MAX), -1_724_193);
     assert_eq!(x_at(&t, i64::MAX), None);
-    // A period before, less the 1 924 193 µs from there to 200 ms.
     assert_eq!(wrapped(i64::MAX - 375_807), 200_000);
     assert_eq!(x_at(&t, i64::MAX - 375_807), Some(100.0));
     assert_eq!(x_at(&t, i64::MIN), None);
-    // A period later the track shows what it showed.
     for us in [100_000, 150_000, 299_999] {
         assert_eq!(x_at(&t, us + 2_300_000), x_at(&t, us), "{us}");
         assert_eq!(wrapped(us + 2_300_000), us);
@@ -227,7 +208,6 @@ fn a_negative_loop_point_wraps_any_time() {
     assert_eq!(x_at(&t, 300_000), None);
     assert_eq!(x_at(&t, 2_399_999), None);
     assert_eq!(x_at(&t, 2_400_000), Some(0.0));
-    // The earliest loop point: `t − from` passes no bound either.
     let far = Track::new(
         &keys,
         Ease::Linear,
@@ -237,7 +217,6 @@ fn a_negative_loop_point_wraps_any_time() {
     )
     .unwrap();
     assert_eq!(x_at(&far, 200_000), Some(100.0));
-    // `i64::MAX` wraps to −10 326 424 193 µs, before the first key.
     assert_eq!(x_at(&far, i64::MAX), None);
 }
 
@@ -268,7 +247,6 @@ fn eases_and_carried_props() {
     assert_eq!(x_at(&step, 299_999), Some(0.0));
     assert_eq!(x_at(&step, 300_000), Some(200.0));
 
-    // The second key leaves x out and sets y: x holds, y interpolates.
     let mut second = KeyDef {
         at: TimeUs(200),
         props: [None; 9],
@@ -280,7 +258,6 @@ fn eases_and_carried_props() {
     let s = carried.sample(100).unwrap();
     assert_eq!(s.rect[0], 30.0);
     assert_eq!(s.rect[1], 50.0);
-    // Key 0's defaults: geometry 0, color and alpha 255 (1.0), angle 0.
     assert_eq!(s.rect[2], 0.0);
     assert_eq!(s.color, [1.0; 4]);
     assert_eq!(s.angle, 0.0);
@@ -307,8 +284,6 @@ fn colors_map_to_unit_range() {
     assert_eq!(s.angle, 90.0);
 }
 
-/// Opposite extreme endpoints across the widest key span: every product
-/// leaves `i64` (x² reaches 2^67), so only the `i128` arithmetic is exact.
 #[test]
 fn wide_interpolation_is_exact() {
     let mut a = [None; 9];
@@ -362,7 +337,6 @@ fn refuses_bad_tracks() {
     let h = End::Hold;
     let lin = Ease::Linear;
     assert_eq!(Track::new(&[], lin, h), Err(TrackError::NoKeys));
-    // Keys may share a time; a decrease is refused.
     assert!(Track::new(&[kx(0, 0), kx(0, 1)], lin, h).is_ok());
     assert_eq!(
         Track::new(&[kx(0, 0), kx(10, 1), kx(5, 2)], lin, h),
@@ -383,8 +357,6 @@ fn refuses_bad_tracks() {
             Err(TrackError::LoopOutside { from, last: 300 })
         );
     }
-    // Before the first key, down to 4 h before 0, is a loop point the
-    // source keeps.
     for from in [0, -1, -MAX_KEY_US] {
         assert!(Track::new(&three, lin, End::Loop { from: TimeUs(from) }).is_ok());
     }
@@ -427,7 +399,6 @@ fn refuses_bad_tracks() {
     assert!(Track::new(&[kx(0, -MAX_GEOMETRY)], lin, h).is_ok());
 }
 
-/// Up to 8 strictly increasing keys from `k0 ≥ 0`, with x values.
 fn keys() -> impl Strategy<Value = Vec<KeyDef>> {
     (
         0..1_000_000_i64,
@@ -464,7 +435,6 @@ proptest! {
         let kn = keys[keys.len() - 1].at.0;
         let hold = Track::new(&keys, ease, End::Hold).unwrap();
         prop_assert_eq!(hold.sample(t), hold.sample(t.min(kn)));
-        // Every key returns its values exactly.
         for k in &keys {
             prop_assert_eq!(x_at(&hold, k.at.0), Some(k.props[0].unwrap() as f32));
         }
@@ -477,8 +447,6 @@ proptest! {
             } else {
                 prop_assert_eq!(looped.sample(t), hold.sample(t));
             }
-            // Every key but the last returns its values exactly; the last
-            // shows the loop point.
             for k in &keys[..keys.len() - 1] {
                 prop_assert_eq!(x_at(&looped, k.at.0), Some(k.props[0].unwrap() as f32));
             }
@@ -488,7 +456,6 @@ proptest! {
     }
 }
 
-/// Keys whose times may repeat.
 fn keys_with_repeats() -> impl Strategy<Value = Vec<KeyDef>> {
     (
         0..1_000_000_i64,
@@ -507,10 +474,6 @@ fn keys_with_repeats() -> impl Strategy<Value = Vec<KeyDef>> {
 }
 
 proptest! {
-    /// With repeated times and any loop point from 4 h before 0, every
-    /// time samples without panicking: the last key of a shared time shows
-    /// at it, and a loop shows the held track at the time wrapped in
-    /// `i128`.
     #[test]
     fn repeated_times_and_negative_loops(
         keys in keys_with_repeats(),

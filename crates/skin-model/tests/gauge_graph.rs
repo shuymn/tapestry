@@ -1,17 +1,3 @@
-//! The result's gauge graph through the production path
-//! (`Skin::new_result` → `prepare_result` → `update_result` →
-//! `build_result`), its pixels rasterized as the renderer draws them
-//! (`graph_support::composite`): the back and line colours layered as the
-//! source layers them under the element's alpha once, one colour per
-//! stroke unless it crosses the border, strokes kept in their columns,
-//! the reveal, the end of an aborted play and the no-input mark (design.md
-//! "Rendering and Skins", result widgets).
-//!
-//! The canvas is the fixed 1920 × 1080 layout at scale 1, so canvas
-//! points are target pixels; a graph's rows count up from its bottom.
-//! Expected colours are the source's layers composed by straight-alpha
-//! over, then the element's alpha, over the compositor's grey backdrop.
-
 mod graph_support;
 
 use bms_model::TimeUs;
@@ -22,12 +8,10 @@ use skin_model::{
     ResultDefs, ResultStatus, ResultTimers, ResultView, Rgba8, Source, Unavailable, result_timer,
 };
 
-/// `p` percent of the gauge.
 fn pct(p: f64) -> GaugeValue {
     GaugeValue((p * GaugeValue::PERCENT as f64).round() as i64)
 }
 
-/// A column from `low` to `high` ending at `last`, in percent.
 fn col(low: f64, high: f64, last: f64) -> GaugeColumn {
     GaugeColumn {
         low: pct(low),
@@ -36,13 +20,10 @@ fn col(low: f64, high: f64, last: f64) -> GaugeColumn {
     }
 }
 
-/// A flat column at `v` percent.
 fn flat(v: f64) -> GaugeColumn {
     col(v, v, v)
 }
 
-/// A history of `columns` on a 100 % gauge whose border is 80 %, every
-/// column covered.
 fn history(columns: [GaugeColumn; GRAPH_COLUMNS], look: GaugeLook) -> GaugeHistory {
     GaugeHistory {
         columns,
@@ -54,7 +35,6 @@ fn history(columns: [GaugeColumn; GRAPH_COLUMNS], look: GaugeLook) -> GaugeHisto
     }
 }
 
-/// A ready view showing `gauge`.
 fn view(gauge: GaugeHistory) -> ResultView {
     ResultView {
         gauge: Some(Box::new(gauge)),
@@ -62,10 +42,6 @@ fn view(gauge: GaugeHistory) -> ResultView {
     }
 }
 
-/// The surveyed skins' colours (their named fields): translucent backs,
-/// the end-threshold looks' above-border back `440000aa`, the survival
-/// looks' back the same colour both sides; opaque lines, green below the
-/// border and red at or above it.
 fn surveyed() -> [GaugeGraphColors; GaugeLook::COUNT] {
     let t = |rgb| Rgba8::rgb(rgb, 0xaa);
     let backs = [
@@ -79,8 +55,6 @@ fn surveyed() -> [GaugeGraphColors; GaugeLook::COUNT] {
     })
 }
 
-/// [`surveyed`] with translucent lines: `ff000080` below the border,
-/// `0000ff80` at or above it.
 fn translucent() -> [GaugeGraphColors; GaugeLook::COUNT] {
     surveyed().map(|c| GaugeGraphColors {
         border_line: Rgba8::rgb(0x00_00ff, 0x80),
@@ -89,9 +63,6 @@ fn translucent() -> [GaugeGraphColors; GaugeLook::COUNT] {
     })
 }
 
-/// A skin of `graphs`, each element `(graph, rect, alpha)` on the
-/// fade-out timer, which starts 0.7 s before the screen timer, so a
-/// reveal on the element's own time would run ahead of the screen's.
 fn fixture(graphs: Vec<[GaugeGraphColors; 6]>, elements: &[(u32, [i32; 4], i32)]) -> GFx {
     let elements = elements
         .iter()
@@ -118,35 +89,19 @@ fn fixture(graphs: Vec<[GaugeGraphColors; 6]>, elements: &[(u32, [i32; 4], i32)]
     fx
 }
 
-/// The screen timer started at 3 s and the element's own at 2.25 s.
 const STAGGERED: ResultTimers = ResultTimers {
     screen: Some(TimeUs(3_000_000)),
     fadeout: Some(TimeUs(2_250_000)),
 };
 
-/// The canvas point `x` from the left of `rect` and `row` up from its
-/// bottom.
 fn at([x0, y0, _, h]: [i32; 4], x: f32, row: f32) -> [f32; 2] {
     [x0 as f32 + x, (y0 + h) as f32 - row]
 }
 
-/// A colour in `0..=1` units as 8-bit units.
 fn units(c: [f32; 3]) -> [f32; 3] {
     c.map(|v| v * 255.0)
 }
 
-/// With the surveyed colours, a 519 × 259 graph at alpha 200 and 255 (a
-/// column 1.8 wide): below the border with no line 0.2395, 0.3789,
-/// 0.2395; above it `440000aa` over `004400aa`, 0.2914, 0.1985, 0.1520
-/// (0.2336, 0.1150, 0.0558 at 255), up to the top row; a HARD look's
-/// back, one colour both sides, 0.3379, 0.1520, 0.1520; the green line
-/// over the below-border back 0.0517, 0.8660, 0.0517; the red border
-/// line at 80 % between the line's border row (`0.8·257`) and the back's
-/// (`0.8·259`), over the below-border back, 0.8360, 0.0817, 0.0517. With
-/// translucent lines on a 1152 × 50 graph (a column 4 wide): the corner
-/// of a column crossing up from 20 % to 90 % over the above-border back;
-/// a column crossing down from 95 % to 78.125 %, its corner below and
-/// above the line's border row, its vertical alone, its horizontal alone.
 #[test]
 fn the_gauge_graph_layers_its_colours_as_the_source() {
     let big = |x| [x, 0, 519, 259];
@@ -166,7 +121,6 @@ fn the_gauge_graph_layers_its_colours_as_the_source() {
     columns[200] = flat(80.0);
     fx.view(&view(history(columns, GaugeLook::Normal)));
     fx.frame(1_500);
-    // Column `c` of the 519-wide graph at its centre.
     let x519 = |c: f32| 519.0 * (c + 0.5) / 288.0;
     let cases_200 = [
         (x519(150.0), 50.5, [0.2395, 0.3789, 0.2395]),
@@ -183,8 +137,6 @@ fn the_gauge_graph_layers_its_colours_as_the_source() {
         units([0.2336, 0.1150, 0.0558]),
         2.0,
     );
-    // The translucent lines: column 10 spans 40-44, column 20 80-84, each
-    // vertical the first 2.
     let cases = [
         (
             41.0,
@@ -227,8 +179,6 @@ fn the_gauge_graph_layers_its_colours_as_the_source() {
         near(fx.pixel(at(small(300), x, row)).0, units(at_200), 2.0);
         near(fx.pixel(at(small(400), x, row)).0, units(at_255), 2.0);
     }
-    // A HARD look: its back one translucent colour, over itself above
-    // the border.
     fx.view(&view(history(columns, GaugeLook::Hard)));
     fx.frame(1_500);
     near(
@@ -238,12 +188,6 @@ fn the_gauge_graph_layers_its_colours_as_the_source() {
     );
 }
 
-/// Opaque lines on a 259-tall graph whose line's border row is
-/// `0.8·257 = 205.6`: a column from 79.5 % down to 70 % (its vertical up
-/// to row 206.3) is all line colour, its rows above the border's row
-/// included; a column from 79 % to 81 % is split at that row, line
-/// colour below and border-line colour above, its horizontal at 81 % in
-/// the border-line colour.
 #[test]
 fn a_stroke_takes_one_colour_unless_it_crosses() {
     let r = [0, 0, 1_152, 259];
@@ -263,11 +207,6 @@ fn a_stroke_takes_one_colour_unless_it_crosses() {
     near(fx.pixel(at(r, 83.0, 209.0)).0, red, 1.0);
 }
 
-/// A 519-wide graph (columns 1.8 wide, under the line's 2) whose columns
-/// swing between 10 % and 90 %: every point is covered by the back once
-/// and by at most one line piece, so no stroke reaches into the next
-/// column. Stopped at an aborted play's column 100, nothing of the line
-/// draws past it.
 #[test]
 fn the_line_stays_in_its_columns_and_stops_at_the_end() {
     let r = [0, 0, 519, 259];
@@ -292,7 +231,6 @@ fn the_line_stays_in_its_columns_and_stops_at_the_end() {
         }
     }
     assert!(lined > 519 * 4, "{lined}");
-    // An aborted play: the line ends at column 100's right.
     let mut aborted = history(columns, GaugeLook::Normal);
     aborted.reached = 100;
     fx.view(&view(aborted));
@@ -311,11 +249,6 @@ fn the_line_stays_in_its_columns_and_stops_at_the_end() {
     }
 }
 
-/// On a screen timer started at 3 s the line reveals left to right over
-/// 1.5 s: none at 3 s, to half the width at 3.75 s, all of it at 4.5 s,
-/// though the element's own timer, started at 2.25 s, is 0.75 s ahead;
-/// the back is whole from the first frame. A view switch at 3.75 s keeps
-/// the reveal where it is.
 #[test]
 fn the_line_reveals_on_the_screen_timer() {
     let r = [0, 0, 576, 259];
@@ -345,12 +278,6 @@ fn the_line_reveals_on_the_screen_timer() {
     assert!(new_line(&fx, 575.5));
 }
 
-/// A what-if view whose input ends in column 144 of a 576-wide graph
-/// (columns 2 wide) shows a white line one unit wide at that column's
-/// left, over the full height; a view without the mark shows none. The
-/// mark is revealed with the line: on a screen timer started at 3 s, a
-/// mark at column 72 (x 144) is hidden at 3 s and at 3.375 s (the line
-/// cut at x 144), and shown at 3.75 s.
 #[test]
 fn the_no_input_mark_sits_at_its_column() {
     let r = [0, 0, 576, 259];
@@ -389,9 +316,6 @@ fn the_no_input_mark_sits_at_its_column() {
     assert!(fx.pixel(at(r, 288.5, 50.5)).0.iter().any(|&c| c < 200.0));
 }
 
-/// A ready view without an emphasized gauge draws no gauge graph at all,
-/// its back included, also right after a view that had one; nor does an
-/// unavailable view that has one.
 #[test]
 fn no_gauge_draws_nothing() {
     let mut fx = fixture(vec![surveyed()], &[(0, [0, 0, 519, 259], 255)]);
@@ -414,10 +338,6 @@ fn no_gauge_draws_nothing() {
     assert!(fx.quads().is_empty());
 }
 
-/// The worst frame stays within the graph's load-time charge of 1 443
-/// quads (the back's 2, 5 a column, the mark) with every push accepted:
-/// every column split at the border with its corner straddling it, on a
-/// graph whose columns are wider than the line, and the no-input mark.
 #[test]
 fn the_worst_frame_fits_the_charge() {
     let mut fx = fixture(vec![translucent()], &[(0, [0, 0, 1_152, 259], 200)]);
@@ -428,9 +348,6 @@ fn the_worst_frame_fits_the_charge() {
     assert_eq!(fx.quads().len(), 1_443);
 }
 
-/// A graph shorter than the line keeps every quad inside its rect: at
-/// height 1 a flat 50 % gauge's line covers only that row, nothing above
-/// or below it; at height 0 nothing is covered at all.
 #[test]
 fn a_short_graph_stays_in_its_rect() {
     let mut fx = fixture(
@@ -451,12 +368,6 @@ fn a_short_graph_stays_in_its_rect() {
     }
 }
 
-/// A graph whose height is fractional, under the line's 2 units, or
-/// turned keeps every quad's own rect non-empty and inside the element's
-/// rect, each turned about the region's pivot (its top left, the
-/// element's) by the element's angle: a
-/// track from height 2 to 0 over 1 s, read at fractional heights, and one
-/// turned 30°.
 #[test]
 fn short_quads_are_non_empty_and_inside_the_rect() {
     let mut columns = [flat(50.0); GRAPH_COLUMNS];
@@ -496,9 +407,6 @@ fn short_quads_are_non_empty_and_inside_the_rect() {
     }
 }
 
-/// A non-positive height or width draws nothing, never panics: a rect
-/// `[0, 10, 576, -1]`, a negative width, and a track running through
-/// height 0 into negative heights.
 #[test]
 fn a_negative_size_draws_nothing() {
     let fixed = |r| moving_element(Source::GaugeGraph(0), &[(0, r, 0)]);

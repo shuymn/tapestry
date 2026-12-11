@@ -1,9 +1,3 @@
-//! The lanes drawn as the source player draws an imported skin
-//! (`LaneStyle::Source`), on the simple skin's columns with the source
-//! geometry of `lanes_support::source`: the region's lower edge at 880,
-//! 600 high, notes 20 high. At 150 BPM with 600 ms visible and no covers
-//! the notes scroll 1 px per ms.
-
 mod lanes_support;
 mod play_support;
 
@@ -17,7 +11,6 @@ use play_support::{Harness, MS, REGIONS, ev, full, hold_ended, judged, lane, ln_
 use rules::Judgment;
 use skin_model::{LANE_QUADS, LANE_VISITS, LanesDef, LanesError, LoadError, SourceLanes};
 
-/// 150 BPM, in thousandths.
 const BPM: i64 = 150_000;
 
 fn harness_of(def: LanesDef, chart: &Chart) -> Harness {
@@ -35,7 +28,6 @@ fn tap_at(l: u8, ms: i64) -> Chart {
         .unwrap()
 }
 
-/// Loads BMS `text` as a session does.
 fn loaded(text: &str) -> Chart {
     let dir = tempfile::tempdir().unwrap();
     let opts = bms_parser::LoadOptions::default();
@@ -54,13 +46,11 @@ fn a_note_sits_on_the_line_by_its_lower_edge() {
     assert_eq!(in_lane(&h, NOTE, lane(3)), [[384.0, 860.0, 64.0, 20.0]]);
     h.frame(900, &[]);
     assert_eq!(in_lane(&h, NOTE, lane(3)), [[384.0, 760.0, 64.0, 20.0]]);
-    // Odd and fractional heights keep the lower edge, unrounded.
     for (n, y) in [(13.0, 867.0), (17.0, 863.0), (19.5, 860.5)] {
         let mut h = harness_of(source_with(|s| s.note_h = [n; 8]), &chart);
         h.frame(1_000, &[]);
         assert_eq!(in_lane(&h, NOTE, lane(3)), [[384.0, y, 64.0, n]], "{n}");
     }
-    // The y offset lifts it.
     let mut h = harness_of(source_with(|s| s.offset_y = 5.0), &chart);
     h.frame(1_000, &[]);
     assert_eq!(in_lane(&h, NOTE, lane(3)), [[384.0, 855.0, 64.0, 20.0]]);
@@ -68,9 +58,6 @@ fn a_note_sits_on_the_line_by_its_lower_edge() {
 
 #[test]
 fn each_lane_draws_its_notes_at_its_own_height() {
-    // Lane 3's notes 33.5 high, lane 4's 7.25 and the scratch's 41, the
-    // rest 20: a tap, a mine and a long note's caps take their lane's
-    // height on one lower edge, the line and the region unchanged.
     let heights = |s: &mut SourceLanes| {
         s.note_h = [41.0, 20.0, 20.0, 33.5, 7.25, 20.0, 20.0, 20.0];
     };
@@ -94,16 +81,12 @@ fn each_lane_draws_its_notes_at_its_own_height() {
     assert_eq!(edges(in_lane(&h, MINE, lane(4))), [(880.0, 7.25)]);
     assert_eq!(edges(in_lane(&h, NOTE, lane(0))), [(880.0, 41.0)]);
     assert_eq!(edges(in_lane(&h, NOTE, lane(1))), [(880.0, 20.0)]);
-    // The long note's head 100 px up, its end 200 px: each cap 33.5
-    // high on its edge, the body between them.
     assert_eq!(edges(in_lane(&h, HEAD, lane(3))), [(780.0, 33.5)]);
     let body = in_lane(&h, BODY_OFF, lane(3));
     assert_eq!(body, [[384.0, 680.0, 64.0, 100.0 - 33.5]]);
     let mut equal = harness(&chart);
     equal.frame(1_000, &[]);
     assert_eq!(rects(&h, LINE), rects(&equal, LINE));
-    // Judged on its own (CN), the end cap shows too, 33.5 high on the
-    // end's edge 200 px up.
     let mut cn = chart.clone();
     cn.meta.ln_mode = Some(LnMode::Cn);
     let mut h = harness_of(source_with(heights), &cn);
@@ -128,10 +111,8 @@ fn nothing_is_drawn_below_the_line() {
     let mut h = harness(&chart);
     h.frame_us(1_000 * MS, &[]);
     assert_eq!(shown(&h), [1, 1]);
-    // Unjudged, both leave at their time.
     h.frame_us(1_000 * MS + 1, &[]);
     assert_eq!(shown(&h), [0, 0]);
-    // A tap judged early and a mine hit early stay until their time.
     let early: Vec<JudgeEvent> = vec![
         ev(950, judged(3, 0, Judgment::Great, Some(-50), None, 1)),
         ev(950, mine(4, 0)),
@@ -144,7 +125,6 @@ fn nothing_is_drawn_below_the_line() {
     assert_eq!(shown(&h), [1, 1]);
 }
 
-/// A long note on key 2 from 1 s to 1.3 s in mode `mode`.
 fn long_note(mode: Option<LnMode>) -> Chart {
     let mut chart = ChartBuilder::new(BPM)
         .long(lane(2), TimeUs(1_000 * MS), TimeUs(1_300 * MS))
@@ -154,7 +134,6 @@ fn long_note(mode: Option<LnMode>) -> Chart {
     chart
 }
 
-/// The long note's body, tail and head rects on key 2.
 fn ln_parts(h: &Harness) -> [Vec<[f32; 4]>; 3] {
     [BODY_OFF, TAIL, HEAD].map(|p| in_lane(h, p, lane(2)))
 }
@@ -175,7 +154,6 @@ fn a_long_notes_tail_shows_only_when_its_release_is_judged() {
 
 #[test]
 fn a_long_notes_body_runs_between_the_caps_inner_edges() {
-    // At 1.15 s the head is held on the line, the end 150 px ahead.
     let mut h = harness(&long_note(Some(LnMode::Cn)));
     h.frame(1_150, &[]);
     assert_eq!(
@@ -186,17 +164,12 @@ fn a_long_notes_body_runs_between_the_caps_inner_edges() {
             vec![[320.0, 860.0, 64.0, 20.0]],
         ]
     );
-    // Within a note's height of its end there is no body left (the
-    // source draws one of negative height).
     h.frame(1_290, &[]);
     assert_eq!(ln_parts(&h).map(|p| p.len()), [0, 1, 1]);
 }
 
 #[test]
 fn a_long_notes_body_is_active_only_while_held() {
-    // At 1.15 s, after each script of effects: whether the body is drawn
-    // active. A head held, or graded BAD at its press, is active until its
-    // hold ends; a missed head is inactive. The note stays drawn.
     let ln =
         |ms, judgment, deviation, release| ev(ms, judged(2, 0, judgment, deviation, release, 1));
     let cases: [(&str, Vec<JudgeEvent>, bool); 5] = [
@@ -250,7 +223,6 @@ fn a_long_note_without_length_is_not_drawn() {
     assert_eq!(ln_parts(&h).map(|p| p.len()), [0, 0, 0]);
 }
 
-/// The long note's parts drawn at `now` µs.
 fn drawn(chart: &Chart, now: i64) -> usize {
     let mut h = harness(chart);
     h.frame_us(now, &[]);
@@ -265,8 +237,6 @@ fn a_long_note_leaves_at_its_end_time() {
     assert!(drawn(&chart, end - 1) > 0);
     assert_eq!(drawn(&chart, end), 0);
     assert_eq!(drawn(&chart, end + 1), 0);
-    // A STOP at the end holds its position on the line, but not past its
-    // time.
     let mut stopped = ChartBuilder::new(BPM)
         .long(lane(2), TimeUs(1_000 * MS), TimeUs(end))
         .stop(TimeUs(end), TimeUs(200 * MS))
@@ -277,8 +247,6 @@ fn a_long_note_leaves_at_its_end_time() {
     assert!(drawn(&stopped, end - 1) > 0);
     assert_eq!(drawn(&stopped, end), 0);
     assert_eq!(drawn(&stopped, end + 100 * MS), 0);
-    // A STOP ending at the end: through it the end sits on the line, so
-    // the long note leaves when the STOP starts, before its end time.
     let stop = end - 200 * MS;
     let mut held = ChartBuilder::new(BPM)
         .long(lane(2), TimeUs(1_000 * MS), TimeUs(end))
@@ -292,8 +260,6 @@ fn a_long_note_leaves_at_its_end_time() {
     assert_eq!(drawn(&held, end - 1), 0);
 }
 
-/// A chart at 199.999 BPM with `channel` notes at measure 1's start and
-/// a third of a beat later (`#LNTYPE 1`: a long note on channel 51).
 fn third_of_a_beat(channel: &str) -> Chart {
     loaded(&format!(
         "#BPM 199.999\n#LNTYPE 1\n#WAV01 a.wav\n#001{channel}:{}\n",
@@ -303,8 +269,6 @@ fn third_of_a_beat(channel: &str) -> Chart {
 
 #[test]
 fn a_long_note_ending_off_the_microsecond_leaves_at_its_floored_end() {
-    // The end is 4⅓ beats at 199.999 BPM: 1 300 006.500 03 µs, judged at
-    // 1 300 006 while its exact position is still half a µs ahead.
     let mut chart = third_of_a_beat("51");
     chart.meta.ln_mode = Some(LnMode::Cn);
     let Some(NoteKind::Long { end, .. }) = chart.lanes[1].first().map(|n| n.kind) else {
@@ -335,17 +299,12 @@ fn a_note_is_within_a_microsecond_of_scroll_of_the_line_at_its_judgment_time() {
     let [[_, y, _, n]] = in_lane(&h, NOTE, lane(1))[..] else {
         panic!("not drawn");
     };
-    // At H 8/3 the 600 px lane holds 600 ms of 150 BPM: 1 µs of scroll
-    // is 0.001 px.
     let off = (f64::from(y + n) - 880.0).abs();
     assert!(off <= 0.001 + 1e-4, "{off}");
 }
 
 #[test]
 fn the_lift_and_the_cover_take_their_shares_of_the_region() {
-    // Lift 200 ‰ of 600: the line at 760. Cover 500 ‰ of the 480 left
-    // is 240, and the gain keeps the original lane's scale, 600 ms over
-    // its 600 px: a long note of 300 ms is 300 px long.
     let chart = ChartBuilder::new(BPM)
         .tap(lane(3), TimeUs(1_000 * MS))
         .long(lane(2), TimeUs(1_000 * MS), TimeUs(1_300 * MS))
@@ -357,19 +316,15 @@ fn the_lift_and_the_cover_take_their_shares_of_the_region() {
     h.frame(1_000, &[]);
     assert_eq!(in_lane(&h, NOTE, lane(3)), [[384.0, 740.0, 64.0, 20.0]]);
     assert_eq!(in_lane(&h, HEAD, lane(2)), [[320.0, 740.0, 64.0, 20.0]]);
-    // The end's lower edge (300 px up), the body up to the head's top.
     assert_eq!(
         in_lane(&h, BODY_OFF, lane(2)),
         [[320.0, 460.0, 64.0, 280.0]]
     );
-    // The lanes paint no cover of their own.
     for part in [COVER, LIFT, HIDDEN] {
         assert!(rects(&h, part).is_empty(), "part {part}");
     }
 }
 
-/// With no scroll left nothing ahead is visited, so neither budget is
-/// spent however many notes wait (docs/stage3.md R6).
 #[test]
 fn with_no_scroll_left_nothing_is_visited() {
     let mut def = source();
@@ -380,7 +335,6 @@ fn with_no_scroll_left_nothing_is_visited() {
         h.frame(900, &[]);
         h
     };
-    // `LANE_VISITS` long notes ahead, then a tap: none drawn, no drop.
     let per_lane = i64::from(LANE_VISITS) / 8;
     let mut b = ChartBuilder::new(BPM);
     for l in Lane::all() {
@@ -393,7 +347,6 @@ fn with_no_scroll_left_nothing_is_visited() {
     assert!(rects(&h, NOTE).is_empty());
     assert!(rects(&h, HEAD).is_empty());
     assert_eq!(h.batch.dropped(), 0);
-    // `LANE_QUADS` taps ahead and one more: none drawn, no drop.
     let per_lane = i64::from(LANE_QUADS) / 8;
     for extra in [0, 1] {
         let mut b = ChartBuilder::new(BPM);
@@ -411,9 +364,6 @@ fn with_no_scroll_left_nothing_is_visited() {
 
 #[test]
 fn the_tallest_fitting_height_steps_below_a_rounded_up_room() {
-    // A bottom of 0.2 (as `f32`, 0.20000000298…) and a top of −1000 leave
-    // 1000.2000000029802… of room; its nearest `f32`, 1000.2000122…, is
-    // above it, so the tallest fitting height is the `f32` below.
     let lanes = SourceLanes {
         bottom: 0.2,
         height: 600.0,
@@ -426,8 +376,6 @@ fn the_tallest_fitting_height_steps_below_a_rounded_up_room() {
     let max = lanes.max_note_h(-1_000);
     assert_eq!(max, nearest.next_down());
     assert!(f64::from(max) <= room);
-    // The load check applies it: the rounded-up height refuses, the one
-    // below loads.
     let err = |note_h: f32| {
         let mut def = source_with(|s| {
             *s = SourceLanes {
@@ -460,11 +408,9 @@ fn the_source_geometry_is_checked_at_load() {
     ] {
         assert_eq!(err(def), Some(LanesError::Source), "{what}");
     }
-    // Each lane's height on its own, located by its lane.
     for (what, def, lane) in [
         ("no note height", source_with(|s| s.note_h[5] = 0.0), 5),
         ("negative", source_with(|s| s.note_h[0] = -1.0), 0),
-        // 880 − 611 is above the top (270).
         ("above the top", source_with(|s| s.note_h[3] = 611.0), 3),
         (
             "offset above the top",
@@ -477,8 +423,6 @@ fn the_source_geometry_is_checked_at_load() {
     assert_eq!(err(source_with(|s| s.note_h = [610.0; 8])), None);
     assert_eq!(err(source_with(|s| s.note_h[7] = 0.125)), None);
     assert_eq!(err(source_with(|s| s.offset_y = 590.0)), None);
-    // The simple style's nominal heights are no part of the source
-    // style's: zero there loads.
     let mut def = source();
     (def.note_h, def.mine_h) = (0, 0);
     assert_eq!(err(def), None);

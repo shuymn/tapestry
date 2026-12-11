@@ -39,18 +39,15 @@ use crate::track::Track;
 use crate::widget::digits::Align;
 use crate::widget::ratio_bar::{Hit, SliderCommand};
 
-/// What kind of row a [`RowRef`] names: a heading is never one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum RowRefKind {
-    /// The "all charts" row.
     All,
     Folder,
     Chart,
 }
 
 impl RowRefKind {
-    /// The kind of a row of `kind`; `None` for a heading.
     #[must_use]
     pub const fn of(kind: RowKind) -> Option<Self> {
         match kind {
@@ -62,20 +59,13 @@ impl RowRefKind {
     }
 }
 
-/// A drawn row's identity, compared by value: the list's revision when the
-/// view was made, the row's index among the list's selectable rows and its
-/// kind. 16 bytes, `Copy`; it never holds a path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct RowRef {
-    /// [`SelectionView::list_revision`](crate::SelectionView::list_revision)
-    /// of the view the row was drawn from.
     pub list_revision: u64,
-    /// [`RowView::index`](crate::RowView::index).
     pub index: u32,
     pub kind: RowRefKind,
 }
 
-/// A pointer button.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Button {
     Left,
@@ -98,17 +88,11 @@ impl Button {
     }
 }
 
-/// What a press hit on the last build. `Copy`, at most 32 bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PointerHit {
-    /// A changeable slider's travel: the ratio under the point.
     Slider(SliderCommand),
-    /// An action element: its event and its argument, ±1.
     Action { event: u16, arg: i8 },
-    /// A song list slot whose bar drew, and the button pressed.
     Row { row: RowRef, button: Button },
-    /// The input box of drawn search text `index` (its order among the
-    /// skin's search texts), whatever the button.
     Search { index: u8 },
 }
 
@@ -116,18 +100,12 @@ pub enum PointerHit {
 /// types 0 to 3, `skin/SkinObject.java:671-700`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ClickType {
-    /// The button's step ([`Button::step`]).
     Plus,
-    /// The button's step negated.
     Minus,
-    /// +1 on the right half, the middle included, −1 on the left.
     Halves,
-    /// +1 on the top half, the middle included, −1 on the bottom.
     TopBottom,
 }
 
-/// An element's action: the event a press on it gives and how its
-/// argument is read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ActionDef {
     pub event: u16,
@@ -147,18 +125,11 @@ pub struct HoverRect {
     pub h: i32,
 }
 
-/// What pointer input an element of a selection skin takes, at most one
-/// per element.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PointerDef {
-    /// The element's index in [`SkinDef::elements`](crate::SkinDef::elements).
     pub element: u32,
-    /// Its action: only an image's or an image choice's.
     pub action: Option<ActionDef>,
-    /// Its hover rect.
     pub hover: Option<HoverRect>,
-    /// Whether its drawn box takes a press as the search box's: only text
-    /// showing the query.
     pub search: bool,
     /// Its region: its destination before a stretch or a text alignment
     /// moved what it draws, keyed as its element's track is (the same key
@@ -170,7 +141,6 @@ pub struct PointerDef {
     pub region: Option<Track>,
 }
 
-/// Why a selection skin's pointer definitions were refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum PointerError {
     #[error("it names no element")]
@@ -187,22 +157,13 @@ pub enum PointerError {
     RegionTiming,
 }
 
-/// The most search texts a selection skin has: each is a text element
-/// ([`MAX_TEXT_ELEMENTS`](crate::MAX_TEXT_ELEMENTS)) and one bit of
-/// [`SearchBoxes`].
 pub const MAX_SEARCH_BOXES: usize = crate::widget::text::MAX_TEXT_ELEMENTS;
 const _: () = assert!(MAX_SEARCH_BOXES <= 64, "a search box is a bit of a u64");
 
-/// The search texts whose input box, as the last build sampled it,
-/// holds a press's point: bit `i` for search text `i` (its order among
-/// the skin's search texts, [`PointerHit::Search`]). A box that build did
-/// not sample, one its condition or timer hides included, holds no
-/// point. `Copy`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct SearchBoxes(pub u64);
 
 impl SearchBoxes {
-    /// No box holds the point.
     pub const NONE: Self = Self(0);
 
     /// Whether a press is outside the focused search text: `focused` its
@@ -219,13 +180,6 @@ impl SearchBoxes {
     }
 }
 
-/// What a press hits ([`Skin::hit_at`](crate::Skin::hit_at)): the topmost
-/// target, and apart from it the search texts whose input box, as the
-/// last build sampled it, holds the point ([`SearchBoxes`]), whatever it
-/// hit, so a target drawn over the focused box takes the press with the
-/// focus kept. The focus itself is the screen's: the answer says which
-/// boxes hold the point, and the screen blurs by the box it focused.
-/// `Copy`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PressHit {
     pub hit: Option<PointerHit>,
@@ -233,29 +187,22 @@ pub struct PressHit {
 }
 
 impl PressHit {
-    /// Nothing hit, inside no search box: a press on a build that drew no
-    /// target.
     pub const NONE: Self = Self {
         hit: None,
         inside_search: SearchBoxes::NONE,
     };
 }
 
-/// A search text's input box as the last build sampled it, in target
-/// pixels, with that build's target size.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct SearchBounds {
     pub(crate) rect: [f32; 4],
     pub(crate) target: [u32; 2],
 }
 
-/// A pointer target as the last build drew it, in target pixels, with
-/// that build's target size.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Target {
     Slider(Hit),
     Action {
-        /// Left, top, width, height.
         rect: [f32; 4],
         def: ActionDef,
         target: [u32; 2],
@@ -265,7 +212,6 @@ pub(crate) enum Target {
         index: u8,
         target: [u32; 2],
     },
-    /// A song list element: its first slot's cell in the row hits.
     List {
         first: u16,
         target: [u32; 2],
@@ -273,7 +219,6 @@ pub(crate) enum Target {
 }
 
 impl Target {
-    /// The target size of the build that drew it.
     const fn target(&self) -> [u32; 2] {
         match self {
             Self::Slider(h) => h.target,
@@ -284,23 +229,16 @@ impl Target {
     }
 }
 
-/// A song list slot whose bar the last build drew: its rect in target
-/// pixels and its row.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct RowHit {
     pub(crate) rect: [f32; 4],
     pub(crate) row: RowRef,
 }
 
-/// Whether `[px, py]` lies in `[x, y, w, h]`, its edges included.
 pub(crate) fn contains([x, y, w, h]: [f32; 4], [px, py]: [f32; 2]) -> bool {
     x <= px && px <= x + w && y <= py && py <= y + h
 }
 
-/// An action's argument for a press of `button` at `[px, py]` on `rect`.
-/// The source tests halves in y-up space (`y ≥ bottom + h/2` is the top);
-/// with y down and the pointer's y mirrored exactly, that is `py ≤ top +
-/// h/2`, the middle line included in the top half.
 fn arg(click: ClickType, [x, y, w, h]: [f32; 4], [px, py]: [f32; 2], button: Button) -> i8 {
     let half = |upper: bool| if upper { 1 } else { -1 };
     match click {
@@ -311,12 +249,6 @@ fn arg(click: ClickType, [x, y, w, h]: [f32; 4], [px, py]: [f32; 2], button: But
     }
 }
 
-/// What a press of `button` at `point` hits among `targets` drawn at
-/// `target`, topmost first; a song list tries its slots in `clickable`
-/// order among `rows`. A slider or a song list the point misses lets the
-/// walk go on, as the source's do. Which search boxes hold the point is
-/// read apart from the walk, on their bounds `search` from the last
-/// build.
 pub(crate) fn hit(
     targets: &[Cell<Option<Target>>],
     rows: &[Cell<Option<RowHit>>],
@@ -378,7 +310,6 @@ pub(crate) fn drag(
         })
 }
 
-/// A coordinate within ±[`MAX_COORD`](crate::MAX_COORD) as `f32`.
 #[expect(
     clippy::cast_precision_loss,
     reason = "within ±2^20, checked at load: exact"
@@ -387,10 +318,6 @@ const fn coord(v: i32) -> f32 {
     v as f32
 }
 
-/// `hover` placed on an element of region `[x, y, w, h]` (target pixels,
-/// y down) at `scale` target pixels per reference pixel on each axis: left,
-/// top, width, height. The offset runs from the rect's bottom-left corner,
-/// `y` upward.
 pub(crate) fn hover_rect(hover: HoverRect, [x, y, _, h]: [f32; 4], [sx, sy]: [f32; 2]) -> [f32; 4] {
     let bottom = y + h;
     [
@@ -401,8 +328,6 @@ pub(crate) fn hover_rect(hover: HoverRect, [x, y, _, h]: [f32; 4], [sx, sy]: [f3
     ]
 }
 
-/// Whether `pointer` is inside `hover` on an element of region `rect` at
-/// `scale`: never without a pointer.
 pub(crate) fn hovered(
     hover: HoverRect,
     rect: [f32; 4],
@@ -424,7 +349,6 @@ pub(crate) fn input_box(align: Align, [x, y, w, h]: [f32; 4]) -> [f32; 4] {
     [left, y, w, h]
 }
 
-/// Whether every value of `hover` is within ±`max`.
 pub(crate) fn hover_in(hover: HoverRect, max: i32) -> bool {
     [hover.x, hover.y, hover.w, hover.h]
         .into_iter()
@@ -435,18 +359,14 @@ pub(crate) fn hover_in(hover: HoverRect, max: i32) -> bool {
 mod tests {
     use super::{Button, ClickType, arg};
 
-    /// The halves' boundaries in y-down target pixels, each side: the
-    /// middle line and the edges.
     #[test]
     fn halves_split_at_the_middle_line() {
         let r = [10.0, 100.0, 40.0, 20.0];
         let b = Button::Left;
-        // Left and right: x ≥ 30 is the right half.
         assert_eq!(arg(ClickType::Halves, r, [30.0, 105.0], b), 1);
         assert_eq!(arg(ClickType::Halves, r, [29.0, 105.0], b), -1);
         assert_eq!(arg(ClickType::Halves, r, [10.0, 105.0], b), -1);
         assert_eq!(arg(ClickType::Halves, r, [50.0, 105.0], b), 1);
-        // Top and bottom: y ≤ 110 is the top half, the middle included.
         assert_eq!(arg(ClickType::TopBottom, r, [20.0, 110.0], b), 1);
         assert_eq!(arg(ClickType::TopBottom, r, [20.0, 111.0], b), -1);
         assert_eq!(arg(ClickType::TopBottom, r, [20.0, 100.0], b), 1);

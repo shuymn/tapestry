@@ -1,6 +1,3 @@
-//! Fixtures for the image and atlas tests, all generated here: images
-//! saved with `image`, hand-made PNG and BMP headers, and folders.
-
 #![allow(dead_code)]
 
 use std::fs;
@@ -10,7 +7,6 @@ use image::{ImageFormat, Rgba, RgbaImage};
 use skin_model::{Atlas, AtlasLimits, FileDef, Filter, ImageDef, ImageError, Sheet, Variant};
 use tempfile::TempDir;
 
-/// One page layer reserved, room for a few pages of 256.
 pub const LIMITS: AtlasLimits = AtlasLimits {
     max_side: 256,
     max_layers: 8,
@@ -26,15 +22,10 @@ pub fn save(root: &Path, name: &str, img: &RgbaImage) {
         .unwrap();
 }
 
-/// A `w`×`h` image of one colour.
 pub fn solid(w: u32, h: u32, c: [u8; 4]) -> RgbaImage {
     RgbaImage::from_pixel(w, h, Rgba(c))
 }
 
-/// A folder holding the bitmap fonts `a.fnt` (only `A`) and `b.fnt`
-/// (only `B`), each glyph 6×9 advancing 8 on a white 16×16 page, and a
-/// sheet whose bitmap font 0 is `a` falling back to `b`. The folder must
-/// live until the atlas is built.
 pub fn ab_fonts() -> (TempDir, Sheet) {
     let root = dir();
     for (name, code) in [("a", 65), ("b", 66)] {
@@ -65,7 +56,6 @@ pub fn file(path: &str) -> FileDef {
     }
 }
 
-/// The whole of file `file` as one frame.
 pub fn whole(file: u32) -> ImageDef {
     ImageDef {
         file,
@@ -80,7 +70,6 @@ pub fn load(root: &Path, files: Vec<FileDef>, images: Vec<ImageDef>) -> Result<S
     Sheet::new(root, files, images)
 }
 
-/// A sheet of the files named, each one whole image.
 pub fn load_files(root: &Path, names: &[&str]) -> Result<Sheet, ImageError> {
     let files = names.iter().map(|n| file(n)).collect();
     let images = (0..names.len())
@@ -89,7 +78,6 @@ pub fn load_files(root: &Path, names: &[&str]) -> Result<Sheet, ImageError> {
     load(root, files, images)
 }
 
-/// The CRC of a PNG chunk's type and data (ISO 3309, bit by bit).
 fn crc32(bytes: &[u8]) -> u32 {
     let mut crc = 0xFFFF_FFFF_u32;
     for &b in bytes {
@@ -105,7 +93,6 @@ fn crc32(bytes: &[u8]) -> u32 {
     !crc
 }
 
-/// A PNG chunk: length, type, data, CRC.
 pub fn chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(data.len() + 12);
     out.extend_from_slice(&u32::try_from(data.len()).unwrap().to_be_bytes());
@@ -116,7 +103,6 @@ pub fn chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
     out
 }
 
-/// The PNG signature and an IHDR of `w`×`h`, 8-bit RGBA.
 pub fn png_start(w: u32, h: u32) -> Vec<u8> {
     let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
     let mut ihdr = Vec::new();
@@ -127,18 +113,13 @@ pub fn png_start(w: u32, h: u32) -> Vec<u8> {
     out
 }
 
-/// A header of `w`×`h` followed by the start of an image-data chunk that
-/// the file cuts short: a header with no pixels behind it.
 pub fn png_header(w: u32, h: u32) -> Vec<u8> {
     png_header_with(w, h, false, &[])
 }
 
-/// [`png_header`], Adam7-interlaced or not, with the chunks `before`
-/// between the header and the image data.
 pub fn png_header_with(w: u32, h: u32, interlaced: bool, before: &[u8]) -> Vec<u8> {
     let mut out = png_start(w, h);
     if interlaced {
-        // The IHDR's interlace byte, then its CRC again.
         let at = out.len() - 5;
         out[at] = 1;
         let crc = crc32(&out[12..at + 1]);
@@ -151,7 +132,6 @@ pub fn png_header_with(w: u32, h: u32, interlaced: bool, before: &[u8]) -> Vec<u
     out
 }
 
-/// A 24-bit BMP header declaring `w`×`h` with no pixels behind it.
 pub fn bmp_header(w: i32, h: i32) -> Vec<u8> {
     let mut out = b"BM".to_vec();
     out.extend_from_slice(&54_u32.to_le_bytes()); // file size, not checked
@@ -170,7 +150,6 @@ pub fn write(root: &Path, name: &str, bytes: &[u8]) {
     fs::write(root.join(name), bytes).unwrap();
 }
 
-/// A directory junction on Windows, a symbolic link elsewhere.
 pub fn link_dir(link: &Path, target: &Path) {
     #[cfg(windows)]
     {
@@ -189,7 +168,6 @@ pub fn link_dir(link: &Path, target: &Path) {
     std::os::unix::fs::symlink(target, link).unwrap();
 }
 
-/// The texel at (`x`, `y`) of level `k` of page `page`.
 pub fn texel(atlas: &Atlas, page: usize, k: usize, x: u32, y: u32) -> [u8; 4] {
     let side = atlas.side() >> k;
     let level = atlas.pages()[page].level(k).unwrap();
@@ -197,12 +175,8 @@ pub fn texel(atlas: &Atlas, page: usize, k: usize, x: u32, y: u32) -> [u8; 4] {
     level[at..at + 4].try_into().unwrap()
 }
 
-/// Frame `frame`'s content rectangle in level-0 texels (left, top, width,
-/// height) and its page.
 pub fn content(atlas: &Atlas, frame: u32, reserved: u16) -> ([u32; 4], usize) {
     let f = atlas.uvs().get(frame).unwrap();
-    // A uv is a texel edge over the side, rounded to `f32`: exact on a
-    // power-of-two side, within 1/2048 of a texel on any side up to 8192.
     let side = f64::from(atlas.side());
     let [l, t, r, b] = f.uv.map(|v| {
         let x = f64::from(v) * side;
@@ -217,7 +191,6 @@ pub fn content(atlas: &Atlas, frame: u32, reserved: u16) -> ([u32; 4], usize) {
     (rect, usize::from(f.layer - reserved))
 }
 
-/// The atlas of `sheet` at [`LIMITS`], `Lo`.
 pub fn atlas(sheet: &Sheet) -> Atlas {
     sheet.atlas(Variant::Lo, LIMITS, &|| false).unwrap()
 }

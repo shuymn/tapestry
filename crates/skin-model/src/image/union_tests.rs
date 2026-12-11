@@ -1,6 +1,3 @@
-//! A sheet union's asks (E16's union case): after every batch of its
-//! units, a cell inserted or a file compared, and nowhere else.
-
 use std::cell::{Cell as Counter, RefCell};
 use std::path::Path;
 
@@ -13,7 +10,6 @@ use crate::atlas::pack::{PLAN_BATCH, UNION_UNITS};
 use crate::quad::Filter;
 use crate::{Root, SheetBuilder};
 
-/// The files both sheets cut.
 const FILES: u32 = 40;
 
 fn png(dir: &Path, name: &str) {
@@ -22,8 +18,6 @@ fn png(dir: &Path, name: &str) {
         .unwrap();
 }
 
-/// A sheet of `names` in that order, each cut into `grid`, and one
-/// generated cell of `solid` colour.
 fn sheet(dir: &Path, names: &[String], grid: [u16; 2], solid: u8) -> Sheet {
     let mut b = SheetBuilder::new(&Root::new(dir).unwrap());
     for name in names {
@@ -52,9 +46,6 @@ fn sheet(dir: &Path, names: &[String], grid: [u16; 2], solid: u8) -> Sheet {
     b.finish()
 }
 
-/// Two sheets of one folder: the first every shared file in order, cut
-/// 2 × 2; the second the shared files in reverse, cut whole, and a file
-/// of its own.
 fn sheets() -> (tempfile::TempDir, Sheet, Sheet) {
     let dir = tempfile::tempdir().unwrap();
     let names: Vec<String> = (0..FILES).map(|f| format!("f{f}.png")).collect();
@@ -69,10 +60,6 @@ fn sheets() -> (tempfile::TempDir, Sheet, Sheet) {
     (dir, a, b)
 }
 
-/// The union's units counted from the sheets alone: each of `a`'s cells
-/// inserted; for each of `b`'s file cells, the files compared until its
-/// match in `a`'s list or past its end (a new file joins it), then its
-/// insert; one insert for each generated cell.
 fn expected_units(a: &Sheet, b: &Sheet) -> u64 {
     let mut files: Vec<&File> = a.files.iter().collect();
     let mut units = a.cells.len() as u64;
@@ -95,11 +82,8 @@ fn expected_units(a: &Sheet, b: &Sheet) -> u64 {
     units
 }
 
-/// Each ask's site and the units counted then.
 type Asks = Vec<(Site, u64)>;
 
-/// Unions `a` and `b` asking a cancel that stops at its `stop`th ask
-/// (1-based; 0 never), recording each ask's site and the units then.
 fn union(a: &Sheet, b: &Sheet, stop: usize) -> (Result<Option<Sheet>, AtlasError>, Asks) {
     UNION_UNITS.with(|c| c.set(0));
     let asks = RefCell::new(Vec::new());
@@ -122,14 +106,10 @@ fn a_union_asks_after_every_batch_of_its_units() {
     let u = r.unwrap().unwrap();
     let total = UNION_UNITS.with(Counter::get);
 
-    // Positive control: the units the sheets imply, more than three
-    // batches, most of them file comparisons.
     let expected = expected_units(&a, &b);
     assert_eq!(total, expected, "control");
     assert!(total > 3 * PLAN_BATCH as u64, "control: {total}");
 
-    // Every batch asks, at the union's site, and no unit runs past a
-    // batch unasked.
     assert_eq!(
         asks.len() as u64,
         total / PLAN_BATCH as u64,
@@ -140,7 +120,6 @@ fn a_union_asks_after_every_batch_of_its_units() {
         assert_eq!(units, (k as u64 + 1) * PLAN_BATCH as u64, "bound at {k}");
     }
 
-    // The union is the never-asking one's.
     let plain = a.union(&b).unwrap();
     assert_eq!(
         format!("{:?}", u.cells),
@@ -150,7 +129,6 @@ fn a_union_asks_after_every_batch_of_its_units() {
     assert_eq!(u.files.len(), plain.files.len(), "same");
     assert_eq!(u32::try_from(u.files.len()).unwrap(), FILES + 1, "same");
 
-    // A stop at any ask ends the union cancelled, with no unit after it.
     for k in 1..=asks.len() {
         let (r, seen) = union(&a, &b, k);
         assert!(

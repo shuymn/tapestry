@@ -1,6 +1,3 @@
-//! Helpers shared by the play tests: effects, snapshots and a harness that
-//! builds frames.
-
 #![allow(dead_code)]
 
 use std::path::{Path, PathBuf};
@@ -55,11 +52,6 @@ pub fn judged(
     }
 }
 
-/// What the evaluator's note facts become after `ev`, for tests that
-/// drive frames with effects: a judged tap or a hit mine is done, a long
-/// note's head press before its end (held, or a BAD head) takes it and
-/// starts the lane's hold, and its hold's end or its completion ends it. Drops are modelled
-/// by changing the facts without effects.
 pub fn follow(notes: &mut NoteFacts, chart: &Chart, ev: &JudgeEvent) {
     let end_of = |lane: Lane, note: usize| match chart.lanes[lane.index()].get(note)?.kind {
         NoteKind::Long { end, .. } => Some(end),
@@ -87,7 +79,6 @@ pub fn follow(notes: &mut NoteFacts, chart: &Chart, ev: &JudgeEvent) {
                     }),
                 );
             } else if notes.hold(lane).is_some_and(|h| h.note == note) {
-                // Its completion ends its hold.
                 notes.set_hold(lane, None);
             }
         }
@@ -188,7 +179,6 @@ pub fn pct(p: i64) -> GaugeValue {
     GaugeValue(p * GaugeValue::PERCENT)
 }
 
-/// Two gauges, both starting at 20 % with a 100 % maximum.
 pub const GAUGES: [GaugeDesc; 2] = [
     GaugeDesc {
         start: GaugeValue(20 * GaugeValue::PERCENT),
@@ -204,14 +194,8 @@ pub const GAUGES: [GaugeDesc; 2] = [
     },
 ];
 
-/// A notes' end past every frame these tests build, so `last_note` stays
-/// off unless a test sets its own.
 pub const NO_END: TimeUs = TimeUs(3_600_000 * MS);
 
-/// A full play's finish point past every frame these tests build, so the
-/// remaining time and the progress never reach their end and the rhythm
-/// clock keeps the tempo through a completed tail, unless a test sets its
-/// own.
 pub const NO_FINISH: TimeUs = TimeUs(3_600_000 * MS);
 
 pub fn full(lead_in_ms: i64) -> PlayContext<'static> {
@@ -239,8 +223,6 @@ pub fn full(lead_in_ms: i64) -> PlayContext<'static> {
     }
 }
 
-/// Where READY starts in chart µs for the attempt `ctx` describes: its lead-in
-/// before chart time 0 or before its section's start.
 pub fn ready_start(ctx: &PlayContext<'_>) -> i64 {
     match ctx.attempt {
         skin_model::Attempt::Full { lead_in, .. } => -lead_in.0,
@@ -248,9 +230,6 @@ pub fn ready_start(ctx: &PlayContext<'_>) -> i64 {
     }
 }
 
-/// The readouts of a frame showing `view`: no tempo, hi-speed or duration,
-/// and every cover chosen on, stored at the amount `view` draws (capped
-/// at 1 000), so the frame is consistent.
 pub fn readouts_for(view: LaneView) -> FrameReadouts {
     FrameReadouts {
         covers: CoverSettings {
@@ -270,15 +249,12 @@ pub fn bool_program(src: &str) -> Program {
     compile(src, &Scope::new(&PLAY), Ty::Bool).unwrap()
 }
 
-/// The limits the play tests build atlases with.
 pub const LIMITS: AtlasLimits = AtlasLimits {
     max_side: 256,
     max_layers: 4,
     reserved_layers: 1,
 };
 
-/// A folder holding `white.png`, one opaque white texel, under the
-/// target's test folder, shared by every test process ([`shared_folder`]).
 pub fn white_root() -> &'static Path {
     static ROOT: OnceLock<PathBuf> = OnceLock::new();
     ROOT.get_or_init(|| {
@@ -290,7 +266,6 @@ pub fn white_root() -> &'static Path {
     })
 }
 
-/// A sheet with one image: a white texel.
 pub fn white_sheet() -> Sheet {
     Sheet::new(
         white_root(),
@@ -309,13 +284,11 @@ pub fn white_sheet() -> Sheet {
     .unwrap()
 }
 
-/// Every region anchored top left, none optional.
 pub const REGIONS: [RegionDef; Region::COUNT] = [RegionDef {
     anchor: Anchor::TopLeft,
     optional: false,
 }; Region::COUNT];
 
-/// An adapted skin without lanes, its regions [`REGIONS`].
 pub fn def(whens: Vec<Program>, sheet: Sheet, elements: Vec<ElementDef>) -> SkinDef {
     SkinDef {
         fit: Fit::Adapt,
@@ -332,17 +305,12 @@ pub fn def(whens: Vec<Program>, sheet: Sheet, elements: Vec<ElementDef>) -> Skin
     }
 }
 
-/// A skin over [`white_sheet`].
 pub fn load(whens: Vec<Program>, elements: Vec<ElementDef>) -> Result<Skin, LoadError> {
     Skin::new(def(whens, white_sheet(), elements))
 }
 
-/// The gain that shows 600 ms over the whole lane at 150 BPM: `H` 8/3,
-/// as `240000 / (150 · 600)`.
 pub const GAIN_600_MS_AT_150: Option<Gain> = Gain::new(8, 3);
 
-/// What a frame shows the lanes by default: 600 ms over the lane at 150
-/// BPM, no covers.
 pub const VIEW: LaneView = LaneView {
     gain: GAIN_600_MS_AT_150,
     cover: 0,
@@ -350,7 +318,6 @@ pub const VIEW: LaneView = LaneView {
     hidden: 0,
 };
 
-/// The uv table of `skin`'s sheet at [`LIMITS`], without a text layer.
 pub fn uvs(skin: &Skin) -> UvTable {
     skin.sheet()
         .atlas(Variant::Lo, LIMITS, &|| false)
@@ -359,8 +326,6 @@ pub fn uvs(skin: &Skin) -> UvTable {
         .1
 }
 
-/// An element at x = `x` with a hold track from 0, on `timer`, showing
-/// image 0.
 pub fn element(timer: TimerRef, x: i32) -> ElementDef {
     let mut props = [None; 9];
     props[0] = Some(x);
@@ -383,8 +348,6 @@ pub fn element(timer: TimerRef, x: i32) -> ElementDef {
     }
 }
 
-/// A skin, its atlas's uv table, its play, the snapshot it reads and a
-/// batch.
 pub struct Harness {
     pub skin: Skin,
     pub uvs: UvTable,
@@ -396,39 +359,21 @@ pub struct Harness {
     pub batch: QuadBatch,
     pub complete: bool,
     pub playing: bool,
-    /// Where the play entered Closing ([`SkinFrame::closing`]).
     pub closing: Option<TimeUs>,
-    /// Where the play's fade-out started ([`SkinFrame::fading`]).
     pub fading: Option<TimeUs>,
     pub target: [u32; 2],
     pub layout: Layout,
     pub view: LaneView,
-    /// The frames' readouts; `None` gives [`readouts_for`] the view.
     pub readouts: Option<FrameReadouts>,
-    /// The frames' turntable angle ([`SkinFrame::turntable`]).
     pub turntable: i32,
-    /// The state clock each frame gives: by default 0.
     pub state_us: i64,
-    /// The frames' judgment bins ([`SkinFrame::judgments`]): `None`, unavailable,
-    /// by default.
     pub judgments: Option<Vec<[u32; 9]>>,
-    /// The chart time in µs the screen clock starts at: each frame's
-    /// `screen_us` is its `now` less this (`SkinFrame::screen_us`). By
-    /// default READY's start, so an untimed element runs from READY.
     pub screen_from: i64,
-    /// The chart, which [`follow`] reads.
     pub chart: Chart,
-    /// The note facts each frame gives, following its effects
-    /// ([`follow`]) unless a test changes them.
     pub notes: NoteFacts,
-    /// The lane input each frame gives.
     pub input: eval::InputFacts,
-    /// The judgment offsets each frame gives: the slots and the count
-    /// ([`Harness::record`]).
     pub ring: [i32; skin_model::OFFSET_SLOTS],
     pub ring_count: u32,
-    /// The application's readouts each frame gives: by default
-    /// [`AppReadouts::LAUNCH`](skin_model::AppReadouts::LAUNCH).
     pub app: skin_model::AppReadouts,
 }
 
@@ -467,32 +412,26 @@ impl Harness {
         }
     }
 
-    /// Records `ms` in the ring the frames give, as the play view's ring
-    /// records a judgment's offset.
     pub fn record(&mut self, ms: i32) {
         let slot = usize::try_from(self.ring_count).unwrap() % skin_model::OFFSET_SLOTS;
         self.ring[slot] = ms;
         self.ring_count += 1;
     }
 
-    /// Clears the ring, as a fresh attempt's is.
     pub fn clear_ring(&mut self) {
         self.ring = [0; skin_model::OFFSET_SLOTS];
         self.ring_count = 0;
     }
 
-    /// An empty skin over `chart`.
     pub fn empty(chart: &Chart, ctx: &PlayContext<'_>) -> Self {
         Self::new(load(Vec::new(), Vec::new()).unwrap(), chart, ctx)
     }
 
-    /// Builds the frame at `now_us` with `effects`, which must build.
     pub fn frame_us(&mut self, now_us: i64, effects: &[JudgeEvent]) {
         self.try_frame_us(now_us, effects)
             .expect("the frame builds");
     }
 
-    /// Builds the frame at `now_us` with `effects`.
     pub fn try_frame_us(&mut self, now_us: i64, effects: &[JudgeEvent]) -> Result<(), BuildError> {
         self.batch.clear();
         for ev in effects {
@@ -529,17 +468,14 @@ impl Harness {
             .build(&mut self.play, &frame, &self.uvs, &mut self.batch)
     }
 
-    /// Builds the frame at `now_ms` with `effects`.
     pub fn frame(&mut self, now_ms: i64, effects: &[JudgeEvent]) {
         self.frame_us(now_ms * MS, effects);
     }
 
-    /// Timer `slot`'s start in µs.
     pub fn start(&self, slot: u16) -> Option<i64> {
         self.play.timer(slot).map(|t| t.0)
     }
 
-    /// Timer `slot`'s start in ms (exact ms expected).
     pub fn start_ms(&self, slot: u16) -> Option<i64> {
         self.start(slot).map(|t| {
             assert_eq!(t % MS, 0, "slot {slot} starts off the ms");
@@ -547,7 +483,6 @@ impl Harness {
         })
     }
 
-    /// Timer `slot`'s reading in ms.
     pub fn elapsed(&self, slot: u16) -> i32 {
         self.play.state().timers[usize::from(slot)]
     }

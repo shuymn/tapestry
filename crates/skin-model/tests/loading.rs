@@ -1,10 +1,3 @@
-//! The loading runtime: the play screen's state from a chart's choice to
-//! its READY state, built without a chart (stage3.md R3, "The loading
-//! runtime").
-//!
-//! Unless stated: the loading lifetime's origin at 0, its progress 0, a
-//! 1 920 × 1 080 target, the author's layout, no covers.
-
 mod image_support;
 mod lanes_support;
 mod play_support;
@@ -26,21 +19,16 @@ use widget_support::{
     sheet,
 };
 
-/// Image 0 is the background; the grade images past the first one stand
-/// for the lanes' notes, judgment line and bars and for plain elements.
 const BACKGROUND: u32 = 0;
 const NOTES: u32 = GRADE + 1;
 const LINE: u32 = GRADE + 2;
 const BARS: u32 = GRADE + 3;
 const MARK: u32 = GRADE + 4;
 const OTHER: u32 = GRADE + 5;
-/// The gauge's first look set: front, back and tip, each at or above then
-/// below the border.
 const FRONT: [u32; 2] = [GAUGE, GAUGE + 1];
 const BACK: [u32; 2] = [GAUGE + 2, GAUGE + 3];
 const TIP: [u32; 2] = [GAUGE + 4, GAUGE + 5];
 
-/// An element on `screen` drawing `source` over `r` in `place`.
 fn untimed(source: Source, r: [i32; 4], place: Place) -> ElementDef {
     ElementDef {
         timer: TimerRef::Builtin(timer::SCREEN),
@@ -48,7 +36,6 @@ fn untimed(source: Source, r: [i32; 4], place: Place) -> ElementDef {
     }
 }
 
-/// [`untimed`] image `image` at `r`, shown while `visible`.
 fn shown_when(image: u32, r: [i32; 4], visible: &str) -> ElementDef {
     ElementDef {
         visible: Some(boolean(visible)),
@@ -56,7 +43,6 @@ fn shown_when(image: u32, r: [i32; 4], visible: &str) -> ElementDef {
     }
 }
 
-/// The simple lanes drawing [`NOTES`], [`LINE`] and [`BARS`].
 fn lanes() -> LanesDef {
     LanesDef {
         parts: LaneParts {
@@ -79,8 +65,6 @@ fn lanes() -> LanesDef {
     }
 }
 
-/// A skin over the widget sheet with `whens`, `lanes`, `elements` and
-/// `widgets`.
 fn skin(
     whens: Vec<Program>,
     lanes: Option<LanesDef>,
@@ -103,12 +87,10 @@ fn skin(
     .unwrap()
 }
 
-/// The descriptor of a preset's gauge 0 with `look`, its border at 80 %.
 fn descriptor(look: GaugeLook) -> Option<LoadingGauge> {
     Some(LoadingGauge::of(0, &desc(look, 80)))
 }
 
-/// A skin's loading state, the frame it is built with and a batch.
 struct Loader {
     skin: Skin,
     uvs: UvTable,
@@ -180,14 +162,11 @@ impl Loader {
             .build_loading(&mut self.loading, &frame, &self.uvs, &mut self.batch)
     }
 
-    /// Builds the frame at `now_ms`, which must build.
     fn build(&mut self, now_ms: i64) {
         self.try_build_us(now_ms * MS)
             .expect("the loading frame builds");
     }
 
-    /// The image and frame of each quad drawn from the sheet, in draw
-    /// order; text lines are left out.
     fn drawn(&self) -> Vec<(u32, u16, Quad)> {
         self.batch
             .quads()
@@ -196,12 +175,10 @@ impl Loader {
             .collect()
     }
 
-    /// How many quads of `image` drew.
     fn count(&self, image: u32) -> usize {
         self.drawn().iter().filter(|(i, ..)| *i == image).count()
     }
 
-    /// The rects of `image`'s quads.
     fn rects(&self, image: u32) -> Vec<[f32; 4]> {
         self.drawn()
             .iter()
@@ -210,7 +187,6 @@ impl Loader {
             .collect()
     }
 
-    /// The glyph frames of [`TEN`] drawn, in draw order.
     fn digits(&self) -> Vec<u16> {
         self.drawn()
             .iter()
@@ -232,7 +208,6 @@ impl Loader {
     }
 }
 
-/// A number of [`TEN`] in four right-aligned cells reading `src` at `x`.
 fn number(src: &str) -> NumberDef {
     NumberDef {
         digits: digits(TEN, GlyphSet::Ten, 4, Align::Right, Pad::Blank),
@@ -240,8 +215,6 @@ fn number(src: &str) -> NumberDef {
     }
 }
 
-/// The background, the lanes, the gauge and the judge, untimed; an
-/// element on `ready`; the gauge in 50 segments at y = 100.
 fn structural() -> Skin {
     let mut judge = empty_judge();
     judge.grades[JudgeSlot::ALL[0].index()] = Some(grade(GRADE, [0, 0, 10, 10]));
@@ -283,20 +256,12 @@ fn structural() -> Skin {
     )
 }
 
-/// While an untimed structural skin loads, its background, its lanes'
-/// judgment line where a play draws it and its gauge at the descriptor's
-/// start draw, the gauge as a play's READY frame draws it at that start,
-/// with both background images on either side of the border; the element
-/// on `ready`, notes, bars and the judge stay absent. Without a
-/// descriptor the gauge draws nothing.
 #[test]
 fn a_structural_skin_draws_its_frame_while_loading() {
     let mut l = Loader::new(structural());
     l.gauge = descriptor(GaugeLook::Normal);
     l.build(250);
     assert_eq!(l.count(BACKGROUND), 1);
-    // The gauge's 50 segments at its start of 20 %: 11 at or above the
-    // border at 80 %, 39 below, of which 10 lit: 9 and the tip.
     assert_eq!((l.count(BACK[0]), l.count(BACK[1])), (11, 29));
     assert_eq!((l.count(FRONT[0]), l.count(FRONT[1])), (0, 9));
     assert_eq!((l.count(TIP[0]), l.count(TIP[1])), (0, 1));
@@ -304,8 +269,6 @@ fn a_structural_skin_draws_its_frame_while_loading() {
     for image in [NOTES, BARS, MARK, GRADE] {
         assert_eq!(l.count(image), 0, "image {image}");
     }
-    // The judgment line, where a play over a chart without notes draws it,
-    // and the gauge as that play draws it at its start.
     let mut play = Harness::new(
         structural(),
         &widget_support::chart(),
@@ -347,14 +310,10 @@ fn a_structural_skin_draws_its_frame_while_loading() {
     }
 }
 
-/// The first frame index of `image` in the uv table.
 fn frame_index(image: u32) -> u32 {
     (0..image).map(|i| u32::from(frames_of(i))).sum()
 }
 
-/// `loading` and `screen` run from the lifetime's origin, every other
-/// built-in timer is off, and `load.percent` reads the frame's progress,
-/// clamped to 0..=100.
 #[test]
 fn the_loading_timer_and_progress_follow_the_frame() {
     let mut l = Loader::new(skin(Vec::new(), None, Vec::new(), WidgetDefs::default()));
@@ -379,8 +338,6 @@ fn the_loading_timer_and_progress_follow_the_frame() {
     assert_eq!(l.field(field::LOAD_PERCENT), 0);
 }
 
-/// A play keeps `loading` off and `load.percent` at 100, before and
-/// after `ready`.
 #[test]
 fn a_play_keeps_loading_off_and_progress_full() {
     let mut h = Harness::empty(&widget_support::chart(), &play_support::full(1_000));
@@ -391,10 +348,6 @@ fn a_play_keeps_loading_off_and_progress_full() {
     }
 }
 
-/// While frames advance with unchanged progress, an animation on
-/// `loading` moves and a condition on its reading turns on; when the
-/// progress becomes 40 a number reads 40 and a `when` on it starts once
-/// and keeps aging.
 #[test]
 fn loading_animations_progress_and_whens_advance() {
     let mut anim = untimed(Source::Image(BACKGROUND), [0, 0, 10, 10], Place::SCREEN);
@@ -455,11 +408,6 @@ fn loading_animations_progress_and_whens_advance() {
     assert_eq!(l.reading(timer::BUILTIN), 200);
 }
 
-/// A program reading the note count, the elapsed time, the native block,
-/// or the best without a frame that gives it, in either arm of a
-/// conditional, draws nothing while loading: its number, its condition
-/// (negated too), its selector and its `when`. A program on live fields
-/// alone draws.
 #[test]
 fn programs_reading_unavailable_fields_draw_nothing() {
     let reads = [
@@ -510,7 +458,6 @@ fn programs_reading_unavailable_fields_draw_nothing() {
         assert!(l.batch.quads().is_empty(), "{src}: {:?}", l.drawn());
         assert_eq!(l.start(timer::BUILTIN), None, "{src}");
     }
-    // A conditional on live fields alone draws.
     let mut l = Loader::new(skin(
         Vec::new(),
         None,
@@ -565,16 +512,11 @@ fn the_progress_reads_zero_while_loading() {
     assert_eq!(l.count(OTHER), 1);
 }
 
-/// The family conditions an imported skin's gauge-type images use.
 const GROOVE: &str = "gauge.valid && (gauge.kind == assist_easy || gauge.kind == easy \
                       || gauge.kind == normal)";
 const HARD: &str =
     "gauge.valid && (gauge.kind == hard || gauge.kind == ex_hard || gauge.kind == hazard)";
 
-/// A descriptor arriving after preparation lets the programs reading it
-/// draw from that frame on, following its look; without one they draw
-/// nothing, negated included, and a `when` on a negated condition that
-/// started clears.
 #[test]
 fn descriptor_programs_follow_the_frame() {
     let mut on_when = untimed(Source::Image(GRADE), [0, 0, 10, 10], Place::SCREEN);
@@ -607,10 +549,6 @@ fn descriptor_programs_follow_the_frame() {
     assert_eq!(l.start(timer::BUILTIN), None);
 }
 
-/// The chosen chart's play level: the programs reading it draw while the
-/// frame gives one, following it; without one, or with what a number
-/// reserves, they draw nothing, negated and unguarded included, and a `when`
-/// on it clears. One reading the descriptor too needs both.
 #[test]
 fn play_level_programs_follow_the_frame() {
     let mut on_when = untimed(Source::Image(GRADE), [0, 0, 10, 10], Place::SCREEN);
@@ -655,10 +593,6 @@ fn play_level_programs_follow_the_frame() {
     }
 }
 
-/// A full play's remaining time (design.md "Rendering and Skins", play
-/// readouts): from the first frame that gives it, `time.remaining_s`
-/// reads it in whole seconds rounded up, READY's value, and the TIME LEFT
-/// numbers and a condition on it draw; without it they draw nothing.
 #[test]
 fn remaining_time_programs_follow_the_frame() {
     let mut l = Loader::new(skin(
@@ -679,12 +613,10 @@ fn remaining_time_programs_follow_the_frame() {
     ));
     l.build(100);
     assert_eq!((l.digits(), l.count(MARK)), (vec![], 0));
-    // 18.2 s of chart and the 5 s finish margin: 23.2 s, shown as 0:24.
     l.remaining = Some(TimeUs(23_200 * MS));
     l.build(116);
     assert_eq!(l.field(field::TIME_REMAINING_S), 24);
     assert_eq!((l.digits(), l.count(MARK)), (vec![0, 2, 4], 1));
-    // Whole seconds read as they are.
     l.remaining = Some(TimeUs(83_000 * MS));
     l.build(132);
     assert_eq!(l.field(field::TIME_REMAINING_S), 83);
@@ -694,15 +626,11 @@ fn remaining_time_programs_follow_the_frame() {
     assert_eq!((l.digits(), l.count(MARK)), (vec![], 0));
 }
 
-/// The test lines' uv, apart from every sheet frame.
 const UV: skin_model::FrameUv = skin_model::FrameUv {
     uv: [0.125, 0.25, 0.375, 0.5],
     layer: 3,
 };
 
-/// Installed text lines draw until their slots are cleared, a composite
-/// cleared with its parts, and draw again once installed; neither touches
-/// a timer: a `when` started before keeps its start and ages.
 #[test]
 fn loading_text_draws_until_cleared() {
     let text = |value: TextValue| TextDef {
@@ -748,7 +676,6 @@ fn loading_text_draws_until_cleared() {
         x.sort_unstable();
         x
     };
-    // The `when` on the progress starts with the first build.
     let when = |l: &Loader| (l.start(timer::BUILTIN), l.reading(timer::BUILTIN));
     l.build(100);
     assert_eq!(lines(&l), [] as [i32; 0]);
@@ -782,7 +709,6 @@ fn loading_text_draws_until_cleared() {
     assert_eq!(l.start(timer::LOADING), start);
     assert_eq!(l.reading(timer::LOADING), 500);
     assert_eq!(when(&l), (Some(100 * MS), 400));
-    // A table of another length is refused and installs nothing.
     assert!(
         l.skin
             .install_loading_text(
@@ -796,9 +722,6 @@ fn loading_text_draws_until_cleared() {
     assert_eq!(lines(&l), [1, 2]);
 }
 
-/// A skin of a title and a full title in bitmap font 0 of `sheet`
-/// ([`image_support::ab_fonts`]: "A", falling back to "B", each glyph 8 px
-/// apart).
 fn bitmap_text_skin(sheet: skin_model::Sheet) -> Skin {
     let text = |f| TextDef {
         value: TextValue::Field(f),
@@ -828,14 +751,10 @@ fn bitmap_text_skin(sheet: skin_model::Sheet) -> Skin {
     .unwrap()
 }
 
-/// Bitmap lines draw what was installed, are replaced by other text and
-/// draw nothing once cleared, a composite with its parts; a `when`
-/// started before keeps its start and ages.
 #[test]
 fn loading_bitmap_text_is_replaced_and_cleared() {
     let (_dir, sheet) = image_support::ab_fonts();
     let mut l = Loader::new(bitmap_text_skin(sheet));
-    // Glyphs per line, by the line's y: the title, then the full title.
     let glyphs = |l: &Loader| {
         let q = l.batch.quads();
         [0.0, 100.0].map(|y| {
@@ -856,7 +775,6 @@ fn loading_bitmap_text_is_replaced_and_cleared() {
     l.skin
         .install_loading_bitmap_text(&mut l.loading, TextSlots::ALL, &chart("AB"));
     l.build(200);
-    // "AB", and "AB" and "B" joined by a space the fonts lack.
     let first = glyphs(&l);
     assert_eq!(first[0], 2);
     assert!(first[1] > first[0], "{first:?}");
@@ -880,10 +798,6 @@ fn loading_bitmap_text_is_replaced_and_cleared() {
     assert_eq!(when(&l), (Some(100 * MS), 400));
 }
 
-/// A field's string for when it is empty belongs to the field's slot: the
-/// field names it, and a composite's parts, the literals do not; it draws
-/// while the field is empty, an unavailable one included, and gives way to
-/// the field's text when that comes.
 #[test]
 fn a_fields_empty_string_is_the_fields_loading_slot() {
     let (_dir, sheet) = image_support::ab_fonts();
@@ -945,10 +859,6 @@ fn a_fields_empty_string_is_the_fields_loading_slot() {
     assert_eq!(l.batch.quads().len(), 0, "cleared");
 }
 
-/// Bitmap lines laid out ahead (`loading_bitmap_lines`) draw nothing until
-/// installed, then only in the slots named, the others kept; their
-/// storage is counted while they wait; lines of another length install
-/// nothing.
 #[test]
 fn staged_bitmap_lines_install_into_the_named_slots() {
     let (_dir, sheet) = image_support::ab_fonts();
@@ -979,7 +889,6 @@ fn staged_bitmap_lines_install_into_the_named_slots() {
     let first = glyphs(&l);
     assert_eq!(first[0], 2);
     assert!(first[1] > first[0], "{first:?}");
-    // Only the full title's slot named: the title keeps its line.
     let full = TextSlots::field(TextField::FullTitle);
     let abab = l.skin.loading_bitmap_lines(full, &chart("ABAB"));
     l.skin
@@ -987,7 +896,6 @@ fn staged_bitmap_lines_install_into_the_named_slots() {
         .unwrap();
     l.build(400);
     assert_eq!(glyphs(&l), [2, first[1] + 2]);
-    // Lines of another skin's length change nothing.
     let short = Loader::new(structural())
         .skin
         .loading_bitmap_lines(TextSlots::ALL, &chart("A"));
@@ -1000,8 +908,6 @@ fn staged_bitmap_lines_install_into_the_named_slots() {
     assert_eq!(glyphs(&l), [2, first[1] + 2]);
 }
 
-/// A state started afresh in place builds as a fresh one: its text slots
-/// empty, its `when` started again at its next frame, and a refusal gone.
 #[test]
 fn a_reset_loading_state_builds_as_a_fresh_one() {
     let (_dir, sheet) = image_support::ab_fonts();
@@ -1034,10 +940,6 @@ fn a_reset_loading_state_builds_as_a_fresh_one() {
     assert_eq!(l.count(BACKGROUND), 1);
 }
 
-/// C2, C3: the display offset and the hi-speed fix are settings while
-/// loading: the frame's, read from the presentation snapshot, so a program
-/// reading them draws, the offset in ms truncated toward zero as on a play
-/// frame; a fix above 4 refuses the state.
 #[test]
 fn the_settings_read_the_loading_frame() {
     let mut l = Loader::new(skin(
@@ -1072,11 +974,6 @@ fn the_settings_read_the_loading_frame() {
     assert_eq!(l.try_build_us(400 * MS), Err(BuildError::InvalidReadouts));
 }
 
-/// The speed readouts are the loading frame's own: the tempo, its range,
-/// the hi-speed, the duration rounded half up with its green number three
-/// fifths of the rounded ms, and each variant with its validity, as a
-/// play's frame reads them; unknown, each reads 0 and invalid, and one out
-/// of range refuses the state.
 #[test]
 fn the_speed_readouts_read_the_loading_frame() {
     let mut l = Loader::new(skin(
@@ -1105,8 +1002,6 @@ fn the_speed_readouts_read_the_loading_frame() {
         numerator,
         denominator,
     };
-    // 1000/3 ms: 333 ms, green 199 by the rounded ms and 200 by the
-    // exact ratio for a variant.
     l.readouts = skin_model::LoadingReadouts {
         bpm_current_x100: Some(12_000),
         bpm_range: Some(skin_model::BpmRange {
@@ -1150,8 +1045,6 @@ fn the_speed_readouts_read_the_loading_frame() {
     assert_eq!(l.try_build_us(300 * MS), Err(BuildError::InvalidReadouts));
 }
 
-/// `gauge` reads the descriptor's start in ‰ while loading, and is not
-/// evaluated without a descriptor.
 #[test]
 fn the_gauge_reads_the_descriptors_start() {
     let mut l = Loader::new(skin(
@@ -1174,9 +1067,6 @@ fn the_gauge_reads_the_descriptors_start() {
     assert!(l.digits().is_empty());
 }
 
-/// C7-C9 while loading: the application fields are Live, the loading
-/// frame's own readouts, so a program reading them draws; readouts outside
-/// their ranges refuse the state.
 #[test]
 fn the_application_fields_read_the_loading_frame() {
     let mut l = Loader::new(skin(
@@ -1222,8 +1112,6 @@ fn the_application_fields_read_the_loading_frame() {
     assert_eq!(l.try_build_us(300 * MS), Err(BuildError::InvalidReadouts));
 }
 
-/// A refused loading build leaves the state refused: later builds return
-/// the same error, while a fresh state builds.
 #[test]
 fn a_refused_loading_state_builds_no_more() {
     let mut l = Loader::new(structural());
@@ -1238,8 +1126,6 @@ fn a_refused_loading_state_builds_no_more() {
     assert_eq!(l.count(BACKGROUND), 1);
 }
 
-/// While loading the lanes draw no lift, so the lane cover over the lane
-/// is the configured cover: 500 and 250 stored, both off, read 500.
 #[test]
 fn the_cover_over_the_lane_reads_the_lift_drawn_while_loading() {
     let mut l = Loader::new(structural());
@@ -1286,9 +1172,6 @@ fn a_loading_number_leaves_out_the_i32_extremes() {
     assert_eq!(extremes("2147483646"), [2, 1, 4, 7, 4, 8, 3, 6, 4, 6]);
 }
 
-/// A play skin's declared `loadend` reaches the built skin unchanged:
-/// none, 0, 500 ms and the largest the import makes (`i32::MAX` ms), with
-/// no cap.
 #[test]
 fn the_built_skin_keeps_its_loadend() {
     for loadend in [

@@ -1,11 +1,3 @@
-//! The order notes of different lanes are painted in (`NoteOrder`): lane
-//! by lane, or merged by their heads under a timeline order, for both
-//! lane styles, over coincident key lanes, within the shared budgets, and
-//! the order's load check.
-//!
-//! Every key lane is coincident at 256, 64 wide, the scratch at 160; each
-//! lane's tap image is its own ([`TAPS`]), so a quad names its lane.
-
 mod lanes_support;
 mod play_support;
 
@@ -20,14 +12,10 @@ use skin_model::{
     Attempt, LANE_QUADS, LaneStyle, LanesDef, LanesError, LoadError, NoteOrder, PlayContext,
 };
 
-/// 150 BPM, in thousandths.
 const BPM: i64 = 150_000;
 
-/// Each lane's tap image, by lane index.
 const TAPS: [u32; 8] = [NOTE, HEAD, TAIL, BODY_ON, BODY_OFF, MINE, BAR, LINE];
 
-/// `base` with every key coincident, a distinct tap image per lane, no
-/// bar group or line, under `order`.
 fn coincident(base: LanesDef, order: NoteOrder) -> LanesDef {
     let mut def = base;
     for lane in def.lanes.iter_mut().skip(1) {
@@ -40,7 +28,6 @@ fn coincident(base: LanesDef, order: NoteOrder) -> LanesDef {
     def
 }
 
-/// The lane of each quad drawn, by its image, in draw order.
 fn lanes_drawn(h: &Harness) -> Vec<usize> {
     let keys: Vec<([u32; 2], u16)> = TAPS
         .iter()
@@ -59,12 +46,8 @@ fn lanes_drawn(h: &Harness) -> Vec<usize> {
         .collect()
 }
 
-/// A candidate note: its head's row, position and time, its lane's rank
-/// under the order, its index in the lane and its lane.
 type Cand = (TimelineId, Position, TimeUs, usize, usize, usize);
 
-/// The frame's candidates under `order`: every note of `chart` (all in
-/// view) inside `section`.
 fn candidates(chart: &Chart, order: NoteOrder, section: Option<(TimeUs, TimeUs)>) -> Vec<Cand> {
     let mut cands = Vec::new();
     for (l, notes) in chart.lanes.iter().enumerate() {
@@ -83,10 +66,6 @@ fn candidates(chart: &Chart, order: NoteOrder, section: Option<(TimeUs, TimeUs)>
     cands
 }
 
-/// The lanes of the notes a frame paints under `order`, enumerated from
-/// `chart` outside the build: the candidates sorted lane by lane by
-/// `(lane, index)`, or under a timeline order by the exact integer key
-/// `(head row, rank, index in the lane)`.
 fn expected(chart: &Chart, order: NoteOrder, section: Option<(TimeUs, TimeUs)>) -> Vec<usize> {
     let mut cands = candidates(chart, order, section);
     match order {
@@ -96,8 +75,6 @@ fn expected(chart: &Chart, order: NoteOrder, section: Option<(TimeUs, TimeUs)>) 
     cands.into_iter().map(|c| c.5).collect()
 }
 
-/// [`expected`] under the reconstructed key `(position, time, rank,
-/// index)` a chart without row identities would have to use.
 fn by_position(chart: &Chart, order: NoteOrder) -> Vec<usize> {
     let mut cands = candidates(chart, order, None);
     cands.sort_by_key(|&(_, p, t, rank, i, _)| (p, t, rank, i));
@@ -112,24 +89,12 @@ const ORDERS: [NoteOrder; 3] = [
     },
 ];
 
-/// `slots` object pairs with `01` at `index`.
 fn line(slots: usize, index: usize) -> String {
     (0..slots)
         .map(|i| if i == index { "01" } else { "00" })
         .collect()
 }
 
-/// Taps from 1 100 to 1 450 ms at 150 BPM, all in view at 1 000 ms,
-/// loaded as a session loads them. Measure 0 is 1 250 ms in 50 ms slots;
-/// measure 1 is 10^-18 of a measure long; measure 2 from 1 250 ms in 50 ms
-/// slots. At 1 250 ms the scratch's tap at 1/4097 of measure 1 and keys
-/// 3's and 7's at 1/4096 floor to one µs and one display position, the
-/// scratch's the earlier source position: its row comes first, so a
-/// timeline order paints it first whatever its rank, where the
-/// reconstructed key would follow the ranks. A chord of keys 1 and 4 at
-/// 1 300 ms and of keys 2, 6, 7 and the scratch at 1 350 ms; key 5 empty;
-/// the scratch's first and key 6's last outside the section of
-/// [`SECTION`].
 fn collisions() -> Chart {
     let m0 = |slot| line(25, slot);
     let m2 = |slot| line(32, slot);
@@ -155,7 +120,6 @@ fn collisions() -> Chart {
         .unwrap()
         .chart;
     chart.validate_presentation().unwrap();
-    // The aliases share their µs and position, not their rows.
     let [s, k3, k7] = [(0, 1), (3, 0), (7, 0)].map(|(l, i)| chart.lanes[l][i]);
     assert_eq!((s.time, s.pos), (k3.time, k3.pos));
     assert_eq!((k3.time, k3.pos), (k7.time, k7.pos));
@@ -165,15 +129,10 @@ fn collisions() -> Chart {
     chart
 }
 
-/// The section the oracle's sectioned frames play: from 1 200 to
-/// 1 400 ms.
 const SECTION: (i64, i64) = (1_200, 1_400);
 
 #[test]
 fn notes_are_painted_in_the_order_s_exact_sequence() {
-    // Both styles in every order, the whole chart and a section: every
-    // quad's image, so its lane, in the oracle's sequence, no note left
-    // out or added.
     let section = Section {
         start: TimeUs(SECTION.0 * MS),
         end: TimeUs(SECTION.1 * MS),
@@ -208,9 +167,6 @@ fn notes_are_painted_in_the_order_s_exact_sequence() {
             }
         }
     }
-    // The aliases decide: under the source's order the scratch's earlier
-    // row before keys 3 and 7, though its rank is last; the reconstructed
-    // key would rank it after them.
     let want = expected(&chart, NoteOrder::SOURCE, None);
     assert_eq!(want, [0, 6, 2, 0, 3, 7, 1, 4, 2, 6, 7, 0, 6]);
     assert_eq!(
@@ -226,8 +182,6 @@ fn notes_are_painted_in_the_order_s_exact_sequence() {
 
 #[test]
 fn a_chord_follows_the_order_s_lane_ranks() {
-    // One tap on every lane at 1 000 ms: the ranks, whatever the lanes'
-    // x order.
     let chord = (0..8_u8)
         .fold(ChartBuilder::new(BPM), |b, l| {
             b.tap(lane(l), TimeUs(1_000 * MS))
@@ -254,9 +208,6 @@ fn a_chord_follows_the_order_s_lane_ranks() {
 
 #[test]
 fn a_long_note_s_parts_stay_together_at_its_head() {
-    // A long note on lane 2 from 1 000 to 1 300 ms and a tap on lane 1 at
-    // 1 100 ms: body, tail and head, then the tap, under a timeline
-    // order; lane by lane, the tap first.
     let chart = ChartBuilder::new(BPM)
         .long(lane(2), TimeUs(1_000 * MS), TimeUs(1_300 * MS))
         .tap(lane(1), TimeUs(1_100 * MS))
@@ -289,7 +240,6 @@ fn a_long_note_s_parts_stay_together_at_its_head() {
     }
 }
 
-/// `n` chords of eight taps from 1 000 ms, `step` µs apart.
 fn dense(n: i64, step: i64) -> Chart {
     let mut b = ChartBuilder::new(BPM);
     for k in 0..n {
@@ -302,11 +252,6 @@ fn dense(n: i64, step: i64) -> Chart {
 
 #[test]
 fn the_quad_budget_keeps_the_order_s_prefix() {
-    // 1 100 chords within 400 ms: 8 800 taps, all in view, past the
-    // 8 192 quads. A timeline order draws the first 1 024 chords whole,
-    // in rank order; lane by lane, every tap of each lane in turn up to
-    // the budget;
-    // one drop either way.
     let chart = dense(1_100, 360);
     for order in ORDERS {
         let mut h = Harness::new(lanes_skin(coincident(simple(), order)), &chart, &full(0));
@@ -321,7 +266,6 @@ fn the_quad_budget_keeps_the_order_s_prefix() {
             }
         };
         assert_eq!(lanes, want, "{order:?}");
-        // The oracle's sequence cut at the budget.
         assert_eq!(
             lanes,
             expected(&chart, order, None)[..LANE_QUADS as usize],
@@ -332,9 +276,6 @@ fn the_quad_budget_keeps_the_order_s_prefix() {
 
 #[test]
 fn a_long_note_may_be_cut_between_its_parts() {
-    // 8 190 taps then a long note: its body and tail fit, its head is
-    // dropped; with one tap more only its body fits; with exactly the
-    // budget's taps and nothing after, no drop.
     let run = |taps: i64, long: bool| {
         let mut b = ChartBuilder::new(BPM);
         for k in 0..taps {

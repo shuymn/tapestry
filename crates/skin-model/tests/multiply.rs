@@ -13,8 +13,6 @@ use skin_model::{
     result_timer,
 };
 
-/// The images added after the generated ones: opaque grey 212, grey 128
-/// at alpha 128, grey 127 at alpha 1, and transparent.
 const GREY: u32 = graph_support::GRID_NO_GAPS + 1;
 const HALF: u32 = GREY + 1;
 const FAINT: u32 = GREY + 2;
@@ -42,8 +40,6 @@ fn images(b: &mut SheetBuilder) {
     }
 }
 
-/// A key at `ms` over the 100×100 box at the top left, at `alpha`, tinted
-/// `rgb`.
 fn key(ms: i64, alpha: i32, rgb: i32) -> KeyDef {
     let mut props = [None; 9];
     for (p, v) in props.iter_mut().zip([0, 0, 100, 100, alpha, rgb, rgb, rgb]) {
@@ -55,7 +51,6 @@ fn key(ms: i64, alpha: i32, rgb: i32) -> KeyDef {
     }
 }
 
-/// Image `image` drawn with `blend` through `keys`, on the screen timer.
 fn element(image: u32, blend: Blend, keys: &[KeyDef]) -> ElementDef {
     ElementDef {
         source: Source::Image(image),
@@ -68,7 +63,6 @@ fn element(image: u32, blend: Blend, keys: &[KeyDef]) -> ElementDef {
     }
 }
 
-/// The white solid over the box, then `top`.
 fn over_white(top: ElementDef) -> GFx {
     GFx::new(skin_more(
         vec![element(SOLID, Blend::Alpha, &[key(0, 255, 255)]), top],
@@ -76,7 +70,6 @@ fn over_white(top: ElementDef) -> GFx {
     ))
 }
 
-/// The frame at `ms`: its runs' blends and the RGB at the box's centre.
 fn at(fx: &mut GFx, ms: i64) -> (Vec<Blend>, [f32; 3]) {
     fx.frame(ms);
     let blends = fx.batch.runs().iter().map(|r| r.key.blend).collect();
@@ -93,7 +86,6 @@ fn an_opaque_grey_multiplies_by_its_colour() {
     let (blends, rgb) = at(&mut fx, 0);
     assert_eq!(blends, [Blend::Alpha, Blend::Multiply]);
     near(rgb, all(212.0), 0.5);
-    // Over the backdrop alone: the product.
     let mut fx = GFx::new(skin_more(
         vec![element(GREY, Blend::Multiply, &[key(0, 255, 255)])],
         images,
@@ -103,21 +95,16 @@ fn an_opaque_grey_multiplies_by_its_colour() {
 
 #[test]
 fn the_tint_s_alpha_takes_no_part() {
-    // Grey 128 at alpha 64 multiplies as fully as at 255 (O1 A).
     let mut fx = over_white(element(SOLID, Blend::Multiply, &[key(0, 64, 128)]));
     near(at(&mut fx, 0).1, all(128.0), 0.5);
 }
 
 #[test]
 fn a_texel_s_colour_is_its_premultiplied_colour_unpremultiplied() {
-    // Grey 128 at alpha 128 is stored 64 at 128: 128 within rounding.
     let mut fx = over_white(element(HALF, Blend::Multiply, &[key(0, 255, 255)]));
     near(at(&mut fx, 0).1, all(128.0), 1.0);
-    // Grey 127 at alpha 1 is stored black at 1: black, where the source
-    // multiplies by 127 (D23).
     let mut fx = over_white(element(FAINT, Blend::Multiply, &[key(0, 255, 255)]));
     near(at(&mut fx, 0).1, all(0.0), 0.5);
-    // A transparent texel: black.
     let mut fx = over_white(element(CLEAR, Blend::Multiply, &[key(0, 255, 255)]));
     near(at(&mut fx, 0).1, all(0.0), 0.5);
 }
@@ -144,7 +131,6 @@ fn a_fading_multiply_is_not_drawn_at_alpha_zero() {
 
 #[test]
 fn multiply_runs_draw_in_push_order() {
-    // White, then grey multiplied (212), then the white again over it.
     let mut fx = GFx::new(skin_more(
         vec![
             element(SOLID, Blend::Alpha, &[key(0, 255, 255)]),

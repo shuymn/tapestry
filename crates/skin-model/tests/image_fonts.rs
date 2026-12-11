@@ -1,5 +1,3 @@
-//! A sheet's font files: each check reaching its bound.
-
 use std::fs::File;
 use std::path::Path;
 
@@ -8,7 +6,6 @@ use skin_model::{
     MAX_TOTAL_FONT_BYTES, Root, Sheet, SheetBuilder,
 };
 
-/// Writes `name` in `dir`: `head`, then zeros to `len` bytes (sparse).
 fn write(dir: &Path, name: &str, head: &[u8], len: u64) {
     std::fs::write(dir.join(name), head).unwrap();
     File::options()
@@ -43,7 +40,6 @@ fn a_sheet_names_at_most_16_fonts() {
     let names = vec!["a.ttf"; MAX_FONTS + 1];
     let err = with(d.path(), &names).unwrap_err();
     assert!(matches!(err, FontError::TooManyFonts { n: 17 }), "{err:?}");
-    // No fonts on a sheet without a folder, but an empty list is fine.
     assert_eq!(
         Sheet::empty().with_fonts(Vec::new()).unwrap().font_count(),
         0
@@ -56,7 +52,6 @@ fn a_sheet_names_at_most_16_fonts() {
 fn a_font_is_at_most_32_mib_and_the_fonts_64_mib() {
     assert_eq!(MAX_FONT_BYTES, 32 << 20);
     assert_eq!(MAX_TOTAL_FONT_BYTES, 64 << 20);
-    // The fonts' cap is their own, below an image file's.
     const { assert!(MAX_FONT_BYTES < MAX_FILE_BYTES) };
     let d = tempfile::tempdir().unwrap();
     write(d.path(), "cap.ttf", &TRUETYPE, MAX_FONT_BYTES);
@@ -64,7 +59,6 @@ fn a_font_is_at_most_32_mib_and_the_fonts_64_mib() {
     write(d.path(), "image.ttf", &TRUETYPE, MAX_FILE_BYTES);
     let err = with(d.path(), &["image.ttf"]).unwrap_err();
     assert!(matches!(err, FontError::TooLarge { font: 0 }), "{err:?}");
-    // A builder's admission checks the same cap.
     let mut b = SheetBuilder::new(&Root::new(d.path()).unwrap());
     assert_eq!(
         b.admit_font(FontDef {
@@ -117,7 +111,6 @@ fn fonts_are_truetype_opentype_or_collections() {
             "{bad}: {err:?}"
         );
     }
-    // The first bytes are read only after every path and size passed.
     let err = with(d.path(), &["woff.woff", "missing.ttf"]).unwrap_err();
     assert!(matches!(err, FontError::Missing { font: 1 }), "{err:?}");
 }
@@ -153,8 +146,6 @@ fn font_reader_budgets() {
     }
     let refs: Vec<&str> = names.iter().map(String::as_str).collect();
     let sheet = with(d.path(), &refs).unwrap();
-    // Grown after load to 32 MiB each: two fill the budget by the bytes
-    // read, and the third is past what is left.
     for n in &names {
         write(d.path(), n, &TRUETYPE, MAX_FONT_BYTES);
     }
@@ -168,8 +159,6 @@ fn font_reader_budgets() {
         matches!(err, FontError::TotalTooLarge { font: 2 }),
         "{err:?}"
     );
-    // Each file's own cap holds even with the budget left, an image
-    // file's length included.
     for len in [MAX_FONT_BYTES + 1, MAX_FILE_BYTES] {
         write(d.path(), "f3.ttf", &TRUETYPE, len);
         let err = FontReader::new(&sheet).read(3).unwrap_err();
@@ -179,10 +168,6 @@ fn font_reader_budgets() {
     assert!(matches!(err, FontError::Unknown { font: 16 }), "{err:?}");
 }
 
-/// The reader checks the font cap on the file it opens, not only on the
-/// length its resolution gave: a cache keeps a font's resolution from
-/// admission, at 4 bytes, and the file grows past the font cap, within an
-/// image file's, before it is read for installation.
 #[test]
 fn font_reader_checks_the_cap_on_the_opened_file() {
     use skin_model::{FileSource, FontReader, ResourceCache};
@@ -214,13 +199,10 @@ fn font_reader_checks_the_files_again() {
     write(&skin.join("sub"), "c.ttf", &TRUETYPE, 8);
     write(&outer.path().join("away"), "c.ttf", &TRUETYPE, 8);
     let sheet = with(&skin, &["a.ttf", "b.ttf", "sub/c.ttf"]).unwrap();
-    // As loaded, each reads.
     let mut reader = FontReader::new(&sheet);
     for f in 0..3 {
         assert_eq!(reader.read(f).unwrap().len(), 8);
     }
-    // A file swapped for a folder, a magic changed, a folder swapped for
-    // a link out of the skin.
     std::fs::remove_file(skin.join("a.ttf")).unwrap();
     std::fs::create_dir(skin.join("a.ttf")).unwrap();
     write(&skin, "b.ttf", b"wOFF", 8);
@@ -233,6 +215,5 @@ fn font_reader_checks_the_files_again() {
     assert!(matches!(err, FontError::Unsupported { font: 1 }), "{err:?}");
     let err = reader.read(2).unwrap_err();
     assert!(matches!(err, FontError::PathEscapes { font: 2 }), "{err:?}");
-    // The bytes read are charged, a refused file's included.
     assert_eq!(reader.remaining(), MAX_TOTAL_FONT_BYTES - 8);
 }

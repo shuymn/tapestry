@@ -1,7 +1,3 @@
-//! Expression compilation and evaluation through the public API: the
-//! lexer, the parser, the floor operators, intervals, types, options,
-//! clamped reads, and every bound at its limit and one past it.
-
 mod common;
 
 use common::{SCHEMA, options};
@@ -37,7 +33,6 @@ fn bool_kind(src: &str) -> ErrorKind {
     err(src, Ty::Bool).kind
 }
 
-/// Evaluates `src` with every field 0 and every timer off.
 fn int(src: &str) -> i32 {
     ok(src, Ty::Int).eval(&State {
         fields: &[0; 7],
@@ -56,7 +51,6 @@ fn eval_with(src: &str, want: Ty, fields: &[i32], timers: &[i32]) -> i32 {
     ok(src, want).eval(&State { fields, timers })
 }
 
-/// `small` (slot 1) set to `v`.
 fn small(v: i32) -> [i32; 7] {
     [0, v, 0, 0, 0, 0, 0]
 }
@@ -68,8 +62,6 @@ fn span(start: u32, end: u32) -> Span {
 fn out_of_range(lo: i64, hi: i64) -> ErrorKind {
     ErrorKind::OutOfRange { lo, hi }
 }
-
-// Lexer
 
 #[test]
 fn durations_are_integer_ms() {
@@ -131,38 +123,25 @@ fn names_are_bounded() {
     );
 }
 
-// Parser
-
 #[test]
 fn precedence_follows_the_table() {
-    // Operands differ (`small` 3, `ms` 2, `flag` set), so a misparse or a
-    // swapped comparison changes the result.
     let fields = [0, 3, 2, 0, 1, 0, 0];
     let int = |src: &str| eval_with(src, Ty::Int, &fields, &[]);
     let boolean = |src: &str| eval_with(src, Ty::Bool, &fields, &[]) != 0;
-    // `if`: the else branch extends as far as it can.
     assert_eq!(int("if flag then 1 else 2 + 3"), 1);
     assert_eq!(int("1 + if flag then 1 else 2 * 3"), 2);
-    // `||` below `&&`.
     assert!(boolean("true || false && false"));
-    // `&&` below `==`.
     assert!(!boolean("false && false == false"));
-    // `==` below `<`.
     assert!(boolean("1 < 2 == true"));
-    // `<` below `+`.
     assert!(boolean("1 + 2 < 4"));
     assert!(!boolean("3 >= 1 + 3"));
-    // `+` below `*`; both left-associative.
     assert_eq!(int("2 + 3 * 4"), 14);
     assert_eq!(int("7 - 2 - 1"), 4);
     assert_eq!(int("16 / 4 / 2"), 2);
     assert_eq!(int("2 * 7 % 4"), 2);
-    // Unary binds tighter than `*` and `&&`: (-7) / 2, not -(7 / 2), and
-    // (!false) && false, not !(false && false).
     assert_eq!(int("- 7 / 2"), -4);
     assert!(!boolean("!true && true"));
     assert!(!boolean("!false && false"));
-    // `>` and `>=` keep their operand order.
     assert!(boolean("small > ms"));
     assert!(!boolean("ms > small"));
     assert!(boolean("small >= ms"));
@@ -249,11 +228,8 @@ fn arity_counts_any_number_of_arguments() {
     );
 }
 
-// Floor division and modulo
-
 #[test]
 fn division_and_modulo_floor_and_give_zero_for_a_zero_divisor() {
-    // Rows a in {-7, -1, 0, 1, 7}; columns b in {-2, -1, 0, 1, 2}.
     let a = [-7, -1, 0, 1, 7];
     let b = [-2, -1, 0, 1, 2];
     let div = [
@@ -274,9 +250,7 @@ fn division_and_modulo_floor_and_give_zero_for_a_zero_divisor() {
         for (j, &y) in b.iter().enumerate() {
             for (op, table) in [("/", div), ("%", rem)] {
                 let want = table[i][j];
-                // Folded at compile time.
                 assert_eq!(int(&format!("({x}) {op} ({y})")), want, "{x} {op} {y}");
-                // Evaluated: a dynamic dividend, then a dynamic divisor.
                 let dividend = format!("small {op} ({y})");
                 assert_eq!(eval_with(&dividend, Ty::Int, &small(x), &[]), want);
                 let divisor = format!("({x}) {op} small");
@@ -302,13 +276,10 @@ fn the_one_overflowing_division_is_refused_and_modulo_never_overflows() {
     assert_eq!(eval_with("full % small", Ty::Int, &fields, &[]), 0);
 }
 
-// Intervals
-
 #[test]
 fn each_operator_is_accepted_at_the_boundary_and_refused_past_it() {
     let max = i64::from(i32::MAX);
     let min = i64::from(i32::MIN);
-    // `+` and `-`.
     assert_eq!(int("ms + 2147482647"), 2_147_482_647);
     assert_eq!(
         kind("ms + 2147482648"),
@@ -319,8 +290,6 @@ fn each_operator_is_accepted_at_the_boundary_and_refused_past_it() {
         kind("-2147482649 - ms"),
         out_of_range(min - 1, -2_147_482_649)
     );
-    // `*`: the extremes come from the corners, including the two negative
-    // ends.
     ok("clamp(small, -8, 7) * 268435456", Ty::Int);
     assert_eq!(
         kind("clamp(small, -8, 7) * -268435456"),
@@ -330,18 +299,14 @@ fn each_operator_is_accepted_at_the_boundary_and_refused_past_it() {
         kind("clamp(small, -8, 8) * 268435456"),
         out_of_range(min, I32_TOP)
     );
-    // `/`.
     ok("full / 1", Ty::Int);
     assert_eq!(kind("full / -1"), out_of_range(-max, I32_TOP));
     assert_eq!(kind("full / small"), out_of_range(min, I32_TOP));
-    // `%` cannot leave its operands' range.
     ok("full % full", Ty::Int);
-    // `abs` and unary `-`.
     ok("abs(max(full, -2147483647))", Ty::Int);
     assert_eq!(kind("abs(full)"), out_of_range(0, I32_TOP));
     ok("-max(full, -2147483647)", Ty::Int);
     assert_eq!(kind("-full"), out_of_range(-max, I32_TOP));
-    // Elapsed time is bounded by 4 h, so `* 100` fits and `* 1000` does not.
     ok("elapsed(play) * 100", Ty::Int);
     assert!(matches!(
         kind("elapsed(play) * 1000"),
@@ -375,8 +340,6 @@ fn dead_branches_are_range_checked() {
         ErrorKind::OutOfRange { .. }
     ));
 }
-
-// Types
 
 #[test]
 fn type_errors() {
@@ -479,8 +442,6 @@ fn ok_enum() -> Ty {
     Ty::Enum(EnumId(0))
 }
 
-// Options
-
 #[test]
 fn options_fold_to_constants() {
     assert!(boolean("option(cover)"));
@@ -564,11 +525,8 @@ fn folding_leaves_one_operation_around_a_dynamic_leaf() {
             assert_eq!(p.eval(&state), want(flag), "{src} with flag {flag}");
         }
     }
-    // A dynamic operation stays.
     assert_eq!(ok("small + 1", Ty::Int).op_count(), 3);
 }
-
-// Clamped reads
 
 #[test]
 fn reads_are_clamped_into_their_declared_ranges() {
@@ -583,7 +541,6 @@ fn reads_are_clamped_into_their_declared_ranges() {
     assert_eq!(read("grade", ok_enum(), &fields), 4);
     fields[5] = -3;
     assert_eq!(read("grade", ok_enum(), &fields), 0);
-    // A missing slot reads the low end.
     assert_eq!(read("small", Ty::Int, &[]), -10);
     assert_eq!(read("ms", Ty::Int, &[]), 0);
     assert_eq!(read("flag", Ty::Bool, &[]), 0);
@@ -614,8 +571,6 @@ fn timers_read_clamped_or_off() {
     assert_eq!(eval_with("on(judge.great)", Ty::Bool, &[], &[5, 9]), 1);
 }
 
-// Bounds
-
 #[test]
 fn source_length_is_bounded() {
     let at = format!("1{}", " ".repeat(MAX_SOURCE_BYTES - 1));
@@ -644,23 +599,17 @@ fn nesting_is_bounded_at_64_levels() {
     let calls = |n: usize| format!("{}small{}", "abs(".repeat(n), ")".repeat(n));
     ok(&calls(64), Ty::Int);
     assert_eq!(kind(&calls(65)), ErrorKind::TooDeep);
-    // A left chain is built without recursion; 64 operators join 65 terms.
     let chain = |terms: usize| format!("small{}", " + zero".repeat(terms - 1));
     ok(&chain(65), Ty::Int);
     assert_eq!(kind(&chain(66)), ErrorKind::TooDeep);
-    // A right operand counts a level of recursion, and so does its
-    // parenthesis. 32 levels parse (and then need 33 stack slots).
     let right = |n: usize| format!("{}small{}", "1 + (".repeat(n), ")".repeat(n));
     assert_eq!(kind(&right(32)), ErrorKind::StackTooDeep { depth: 33 });
     assert_eq!(kind(&right(33)), ErrorKind::TooDeep);
-    // `clamp` is checked as `min(max(x, l), h)`: two levels above `x`.
     let clamps = |n: usize| format!("{}small{}", "clamp(".repeat(n), ", 0, 1)".repeat(n));
     ok(&clamps(32), Ty::Int);
     assert_eq!(kind(&clamps(33)), ErrorKind::TooDeep);
 }
 
-/// A sum of 16 products of 8 `zero`s (255 operations), with `extra` unary
-/// minuses in front.
 fn ops_source(extra: usize) -> String {
     let product = ["zero"; 8].join("*");
     format!("{}{}", "-".repeat(extra), [product.as_str(); 16].join("+"))
@@ -678,8 +627,6 @@ fn operations_are_bounded() {
 
 #[test]
 fn stack_depth_is_bounded() {
-    // Each `if` leaves its condition and then-branch on the stack while
-    // its else-branch runs; the innermost else needs two more slots.
     let chain = |n: usize| format!("{}small + zero", "if flag then small else ".repeat(n));
     assert_eq!(ok(&chain(15), Ty::Int).stack_depth(), 32);
     assert_eq!(kind(&chain(16)), ErrorKind::StackTooDeep { depth: 34 });
@@ -726,8 +673,6 @@ fn the_test_schema_is_valid() {
     assert_eq!(SCHEMA.check(), Ok(()));
 }
 
-/// The play schema's gauge kind compares only with its own variants; its
-/// rates are integers, its validity a bool.
 #[test]
 fn the_play_gauge_kind_is_an_enum_only() {
     use skin_model::{GAUGE_KIND_ENUM, PLAY};
@@ -777,7 +722,6 @@ fn the_play_gauge_kind_is_an_enum_only() {
     );
 }
 
-/// The play readouts: integers and their validity flags, as declared.
 #[test]
 fn the_play_readouts_are_integers_and_flags() {
     use skin_model::PLAY;

@@ -1,9 +1,3 @@
-//! The BGA a play frame shows (design.md "Rendering and Skins", BGA): the
-//! base and layer events and the poor sequence in effect at the frame's
-//! chart time, and the miss window. A pure function of chart time and the
-//! latest miss, kept by cursors that any step back in time places again;
-//! nothing is allocated.
-
 #![deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
 
 use bms_model::{BgaEvent, BgaImageId, ChartBga, PoorSequence, TimeUs};
@@ -13,30 +7,18 @@ use crate::movie::{CHART_SLOTS, MovieShow, MovieShows};
 use crate::quad::{ClipRect, Filter, QuadBatch};
 use crate::widget::Brush;
 
-/// How long the poor pictures replace the base and the layer after a
-/// miss: the source's default miss layer duration (500 ms).
 pub const MISS_US: i64 = 500_000;
 
-/// What a frame's BGA destinations show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Show {
-    /// The black placeholder: before chart time 0, for a chart with no
-    /// BGA, or while no table for the live array is published.
     Placeholder,
-    /// The miss window: the poor sequence's frame, `None` for one that
-    /// names no picture (nothing drawn).
     Miss(Option<BgaImageId>),
-    /// The base and the layer in effect, `None` for none (the base then
-    /// shows the placeholder, the layer nothing).
     Layers {
         base: Option<BgaImageId>,
         layer: Option<BgaImageId>,
     },
 }
 
-/// The count of entries at or before `now`, kept from the last frame:
-/// advanced while `now` moves forward, placed again by search when it
-/// moves back.
 #[derive(Clone, Copy, Debug, Default)]
 struct Cursor {
     passed: usize,
@@ -53,20 +35,17 @@ impl Cursor {
         }
     }
 
-    /// The last entry at or before `now`.
     fn last<'a, T>(&self, items: &'a [T]) -> Option<&'a T> {
         self.passed.checked_sub(1).and_then(|i| items.get(i))
     }
 }
 
-/// One attempt's BGA clock over the chart's BGA.
 #[derive(Clone, Debug)]
 pub(crate) struct BgaClock {
     bga: Option<ChartBga>,
     base: Cursor,
     layer: Cursor,
     poor: Cursor,
-    /// The last frame's time, `None` before the first and after a clear.
     last: Option<TimeUs>,
 }
 
@@ -81,7 +60,6 @@ impl BgaClock {
         }
     }
 
-    /// What the frame at chart time `now` shows, the latest miss at `miss`.
     pub(crate) fn show(&mut self, now: TimeUs, miss: Option<TimeUs>) -> Show {
         let Some(bga) = &self.bga else {
             return Show::Placeholder;
@@ -113,8 +91,6 @@ impl BgaClock {
     }
 }
 
-/// Where a frame's chart videos come from: the slot each video id plays
-/// in, and what each movie slot shows this frame.
 #[derive(Clone, Copy)]
 pub(crate) struct Media<'a> {
     pub(crate) videos: Option<&'a ChartVideos>,
@@ -122,38 +98,29 @@ pub(crate) struct Media<'a> {
 }
 
 impl Media<'_> {
-    /// Whether a chart video is lost: the panel is then opaque black.
     fn lost(&self) -> bool {
         CHART_SLOTS
             .iter()
             .any(|s| matches!(self.shows.get(*s), Some(MovieShow::Lost)))
     }
 
-    /// What video id `id`'s slot shows, if the id has one.
     fn show(&self, id: BgaImageId) -> Option<(usize, MovieShow)> {
         let slot = self.videos?.slot(id)?;
         Some((slot, *self.shows.get(slot)?))
     }
 }
 
-/// What one BGA element draws from at a frame.
 pub(crate) struct Parts<'a> {
     pub(crate) show: Show,
     pub(crate) table: &'a BgaTable,
-    /// Whether the table's pictures may draw: it describes the live
-    /// array. Its videos draw either way.
     pub(crate) pictures: bool,
     pub(crate) media: Media<'a>,
     pub(crate) stretch: BgaStretch,
-    /// Target pixels per canvas pixel.
     pub(crate) scale: f32,
 }
 
 impl Parts<'_> {
     // Source: SF-024
-    /// Pushes video `id`'s frame from its chart movie slot, placed by the
-    /// stretch against the video's size, at its linear samples and opaque;
-    /// `false` when its slot shows none.
     fn video(
         &self,
         out: &mut QuadBatch,
@@ -186,14 +153,6 @@ impl Parts<'_> {
         true
     }
 
-    /// Pushes the element's quads over its placed `rect` with `brush`'s
-    /// key, transform and colour (see [`Show`]): the placeholder in black
-    /// at the brush's alpha over the whole rect, each picture met by the
-    /// stretch against its drawn size, the base and a poor picture at
-    /// their linear samples, the layer keyed; a video's frame, from its
-    /// chart movie slot, at its linear samples and opaque on every
-    /// channel. While a chart video is lost, one opaque black quad over
-    /// the rect, whatever the brush's colour and blend, and nothing else.
     pub(crate) fn draw(
         &self,
         out: &mut QuadBatch,

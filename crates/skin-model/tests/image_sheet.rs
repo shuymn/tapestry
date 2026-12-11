@@ -1,7 +1,3 @@
-//! Loading a sheet: the counts come before any file is touched, rectangles
-//! and grids are checked against the files, every enabled format decodes
-//! to premultiplied texels, and an @2x file must be exactly twice its 1x.
-
 mod image_support;
 
 use std::path::Path;
@@ -14,8 +10,6 @@ use skin_model::{
     TimerRef, timer,
 };
 
-/// A folder that does not exist: a check that reaches the disk fails as
-/// `Root`.
 fn nowhere() -> std::path::PathBuf {
     dir().path().join("missing")
 }
@@ -50,13 +44,11 @@ fn counts_come_before_the_disk() {
         let err = load(&root, vec![file("a.png")], vec![grid(0, g[0], g[1])]).unwrap_err();
         assert!(matches!(err, ImageError::EmptyGrid { image: 0 }), "{g:?}");
     }
-    // 32 × 32 is the per-image cap; 33 × 32 passes it.
     let err = load(&root, vec![file("a.png")], vec![grid(0, 33, 32)]).unwrap_err();
     assert!(matches!(
         err,
         ImageError::TooManyImageFrames { image: 0, n: 1_056 }
     ));
-    // 64 images of 1 024 frames fill the skin's frames; one more passes.
     let full = vec![grid(0, 32, 32); 64];
     assert_eq!(64 * 1_024, MAX_SKIN_FRAMES);
     let err = load(&root, vec![file("a.png")], full.clone()).unwrap_err();
@@ -65,7 +57,6 @@ fn counts_come_before_the_disk() {
     over.push(whole(0));
     let err = load(&root, vec![file("a.png")], over).unwrap_err();
     assert!(matches!(err, ImageError::TooManySkinFrames));
-    // Cycle periods: 1 µs to MAX_KEY_US.
     for (period, ok) in [
         (0, false),
         (1, true),
@@ -93,8 +84,6 @@ fn rectangles_start_in_their_file_and_frames_are_not_empty() {
         grid: [cols, rows],
         ..whole(0)
     };
-    // Starting at or past an edge, or past what a `u32` and its @2x
-    // double hold.
     for r in [
         [10, 0, 1, 6],
         [0, 6, 10, 1],
@@ -104,8 +93,6 @@ fn rectangles_start_in_their_file_and_frames_are_not_empty() {
         let err = load(d.path(), vec![file("a.png")], vec![rect(r, 1, 1)]).unwrap_err();
         assert!(matches!(err, ImageError::RectOutside { image: 0 }), "{r:?}");
     }
-    // Starting inside and running past the right or bottom edge: padded
-    // from it at the atlas build.
     for r in [[0, 0, 11, 6], [1, 0, 10, 6], [0, 5, 10, 2], [9, 5, 4, 4]] {
         load(d.path(), vec![file("a.png")], vec![rect(r, 1, 1)])
             .unwrap_or_else(|e| panic!("{r:?}: {e:?}"));
@@ -124,7 +111,6 @@ fn rectangles_start_in_their_file_and_frames_are_not_empty() {
     )
     .unwrap_err();
     assert!(matches!(err, ImageError::EmptyCell { image: 0 }));
-    // A remainder is left out: 10 / 3 = 3 per frame.
     let sheet = load(
         d.path(),
         vec![file("a.png")],
@@ -138,7 +124,6 @@ fn rectangles_start_in_their_file_and_frames_are_not_empty() {
     }
 }
 
-/// The texel frame 0 shows at its content's top left.
 fn first_texel(root: &Path, name: &str) -> [u8; 4] {
     let sheet = load_files(root, &[name]).unwrap();
     let a = atlas(&sheet);
@@ -150,7 +135,6 @@ fn first_texel(root: &Path, name: &str) -> [u8; 4] {
 fn every_format_decodes_premultiplied() {
     let d = dir();
     let root = d.path();
-    // (200, 100, 50) at alpha 128: (c × 128 + 127) / 255.
     let half = [100, 50, 25, 128];
     save(root, "rgba.png", &solid(3, 2, [200, 100, 50, 128]));
     assert_eq!(first_texel(root, "rgba.png"), half);
@@ -160,7 +144,6 @@ fn every_format_decodes_premultiplied() {
         .unwrap();
     assert_eq!(first_texel(root, "rgb.png"), [200, 100, 50, 255]);
 
-    // 16 bits per channel: v × 257 reads back as v.
     image::ImageBuffer::<Rgba<u16>, _>::from_pixel(
         3,
         2,
@@ -175,7 +158,6 @@ fn every_format_decodes_premultiplied() {
         .unwrap();
     assert_eq!(first_texel(root, "gray.png"), [100, 100, 100, 128]);
 
-    // A palette with transparency, written with `png` directly.
     {
         let f = std::fs::File::create(root.join("pal.png")).unwrap();
         let mut enc = png::Encoder::new(f, 3, 2);

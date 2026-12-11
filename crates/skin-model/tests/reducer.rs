@@ -1,7 +1,3 @@
-//! The reducer through `Skin::build`: one script of every effect kind split
-//! at every point, long-note feedback, the bomb threshold, `full_combo`,
-//! `last_note`, `gauge_max`, `failed` and `combo.up`, with lost effects.
-
 mod play_support;
 
 use bms_model::{Chart, ChartBuilder, SoundId, TimeUs};
@@ -32,8 +28,6 @@ fn table_slots_are_the_lane_timers() {
     assert_eq!([M0, M7], [mine_t(0), mine_t(7)]);
 }
 
-/// The script's chart: five targets (taps on lanes 1 and 3, long notes on
-/// lanes 2, 5 and 6) and a mine on the scratch.
 fn script_chart() -> Chart {
     ChartBuilder::new(BPM_150)
         .tap(lane(3), TimeUs(500 * MS))
@@ -46,7 +40,6 @@ fn script_chart() -> Chart {
         .unwrap()
 }
 
-/// Fifteen effects, every kind.
 fn script() -> Vec<JudgeEvent> {
     use Judgment::{Bad, Good, Great, Perfect, Poor};
     vec![
@@ -74,7 +67,6 @@ fn script() -> Vec<JudgeEvent> {
     ]
 }
 
-// Slots, for the tables below.
 const GMAX: u16 = timer::GAUGE_MAX;
 const J: u16 = timer::JUDGE;
 const UP: u16 = timer::COMBO_UP;
@@ -84,7 +76,6 @@ const JGO: u16 = Grade::Good.timer();
 const JB: u16 = Grade::Bad.timer();
 const JPO: u16 = Grade::Poor.timer();
 const JE: u16 = Grade::EmptyPoor.timer();
-// bomb.N, hold.N, mine.N.
 const B1: u16 = 31 + 1;
 const B2: u16 = 31 + 2;
 const B3: u16 = 31 + 3;
@@ -94,8 +85,6 @@ const H5: u16 = 39 + 5;
 const M0: u16 = 47;
 const M7: u16 = 47 + 7;
 
-/// After each prefix of the script: the effect-sourced timers that are on
-/// (slot, start ms).
 const EXPECTED: [&[(u16, i64)]; 16] = [
     &[],
     &[(J, 500), (JP, 500), (UP, 500), (B3, 500)],
@@ -232,18 +221,11 @@ const EXPECTED: [&[(u16, i64)]; 16] = [
     ],
 ];
 
-/// Every built-in timer after the whole script, in µs, at 2.5 s with a 1 s
-/// lead-in: `ready` at −1 s, `play` at 0, `beat` at the first µs whose
-/// display position reaches beat 6 (2.4 s at 150 BPM; the map floors each
-/// µs's position, so the crossing is 1 µs later), and the reducer's
-/// timers; `screen` from its own origin, 2 345 ms before READY, never
-/// READY's.
 const FINAL: &[(u16, i64)] = &[
     (timer::READY, -1_000 * MS),
     (timer::SCREEN, SCREEN_FROM),
     (timer::PLAY, 0),
     (timer::BEAT, 2_400 * MS + 1),
-    // No bar line: 2 500 ms at 150 BPM is 6 250 ms of the rhythm clock.
     (timer::RHYTHM, -3_750 * MS),
     (J, 2_000 * MS),
     (JP, 2_000 * MS),
@@ -256,14 +238,10 @@ const FINAL: &[(u16, i64)] = &[
     (M7, 1_750 * MS),
 ];
 
-/// Whether a slot is effect-sourced: every built-in but `ready`, `play`,
-/// `failed`, `last_note`, `beat`, `screen` and `rhythm`.
 fn effect_sourced(slot: u16) -> bool {
     !matches!(slot, 0..=3 | 6) && slot != timer::SCREEN && slot != timer::RHYTHM
 }
 
-/// Where the screen clock starts in the split test's frames: 2 345 ms
-/// before READY.
 const SCREEN_FROM: i64 = -3_345 * MS;
 
 #[track_caller]
@@ -275,7 +253,6 @@ fn check_prefix(h: &Harness, k: usize, context: &str) {
     }
 }
 
-/// The skin of the split test: one `when(on(mine.0))` timer.
 fn mine_when_skin() -> Skin {
     play_support::load(vec![bool_program("on(mine.0)")], Vec::new()).unwrap()
 }
@@ -287,8 +264,6 @@ fn every_split_of_the_script_reaches_the_same_states() {
     let n = events.len();
     let mut h = Harness::new(mine_when_skin(), &chart, &full(1_000));
     h.screen_from = SCREEN_FROM;
-    // The snapshot's gauge stays at the maximum, so `gauge_max` shows the
-    // reducer's state.
     h.gauges[0] = state(GaugeValue::FULL);
     for mask in 0..1_u32 << (n - 1) {
         h.play = h.skin.prepare(&chart, &full(1_000)).unwrap();
@@ -307,7 +282,6 @@ fn every_split_of_the_script_reaches_the_same_states() {
                 mine_frame = Some(now);
             }
             assert_eq!(h.start(timer::BUILTIN), mine_frame, "mask {mask:#x}");
-            // An empty frame changes nothing.
             h.frame_us(now, &[]);
             check_prefix(&h, cut, &format!("mask {mask:#x}, empty frame"));
             start = cut;
@@ -320,7 +294,6 @@ fn every_split_of_the_script_reaches_the_same_states() {
                 "slot {slot} at the end, mask {mask:#x}"
             );
         }
-        // Lane input is not fed yet.
         for l in 0..8 {
             assert_eq!(h.elapsed(lane_timer(LaneTimer::Press, lane(l))), TIMER_OFF);
             assert_eq!(
@@ -364,31 +337,26 @@ fn a_completed_long_note_adds_its_text_but_no_second_bomb() {
 #[test]
 fn long_note_heads_judged_at_a_press() {
     use Judgment::{Bad, Poor};
-    // A BAD head before the end: a hold and a bomb; `LnHoldEnded` ends it.
     let mut h = Harness::empty(&ln_chart(), &full(0));
     h.frame(900, &[ev(900, judged(2, 0, Bad, Some(-100), None, 0))]);
     assert_eq!(h.start_ms(hold(2)), Some(900));
     assert_eq!(h.start_ms(bomb(2)), Some(900));
-    // `LnHoldEnded` for another note leaves it.
     h.frame(950, &[ev(950, hold_ended(2, 1))]);
     assert_eq!(h.start_ms(hold(2)), Some(900));
     h.frame(1_000, &[ev(1_000, hold_ended(2, 0))]);
     assert_eq!(h.start_ms(hold(2)), None);
 
-    // A BAD head pressed at its end: a bomb, no hold.
     let mut h = Harness::empty(&ln_chart(), &full(0));
     h.frame(1_300, &[ev(1_300, judged(2, 0, Bad, Some(300), None, 0))]);
     assert_eq!(h.start_ms(hold(2)), None);
     assert_eq!(h.start_ms(bomb(2)), Some(1_300));
 
-    // A missed head: no bomb, no hold, `judge.poor` on.
     let mut h = Harness::empty(&ln_chart(), &full(0));
     h.frame(1_200, &[ev(1_200, judged(2, 0, Poor, None, None, 0))]);
     assert_eq!(h.start_ms(hold(2)), None);
     assert_eq!(h.start_ms(bomb(2)), None);
     assert_eq!(h.start_ms(Grade::Poor.timer()), Some(1_200));
 
-    // A tap POOR: no bomb. An empty POOR: its grade, no bomb.
     let mut h = Harness::empty(&ln_chart(), &full(0));
     h.frame(3_200, &[ev(3_200, judged(3, 0, Poor, None, None, 0))]);
     assert_eq!(h.start_ms(bomb(3)), None);
@@ -401,14 +369,12 @@ fn long_note_heads_judged_at_a_press() {
 
 #[test]
 fn a_lost_hold_end_still_ends_the_hold_at_the_long_notes_end() {
-    // Held from its head; the `LnHoldEnded` and the judgment are lost.
     let mut h = Harness::empty(&ln_chart(), &full(0));
     h.frame(1_000, &[ev(1_000, ln_held(2, 0, Judgment::Perfect))]);
     h.frame_us(1_300 * MS - 1, &[]);
     assert_eq!(h.start_ms(hold(2)), Some(1_000));
     h.frame(1_300, &[]);
     assert_eq!(h.start_ms(hold(2)), None);
-    // A BAD head, its `LnHoldEnded` lost.
     let mut h = Harness::empty(&ln_chart(), &full(0));
     h.frame(
         1_950,
@@ -418,7 +384,6 @@ fn a_lost_hold_end_still_ends_the_hold_at_the_long_notes_end() {
     assert_eq!(h.start_ms(hold(2)), Some(1_950));
     h.frame(2_300, &[]);
     assert_eq!(h.start_ms(hold(2)), None);
-    // A judgment of the held note ends its hold even without the end event.
     let mut h = Harness::empty(&ln_chart(), &full(0));
     h.frame(1_000, &[ev(1_000, ln_held(2, 0, Judgment::Perfect))]);
     h.frame(
@@ -432,7 +397,6 @@ fn a_lost_hold_end_still_ends_the_hold_at_the_long_notes_end() {
     assert_eq!(h.start_ms(bomb(2)), Some(1_000));
 }
 
-/// Three taps: combo 3 is a full combo.
 fn taps_chart() -> Chart {
     ChartBuilder::new(BPM_150)
         .tap(lane(1), TimeUs(1_000 * MS))
@@ -460,7 +424,6 @@ fn full_combo() {
     h.frame(3_000, &[ev(3_000, judged(1, 2, Perfect, Some(0), None, 3))]);
     assert_eq!(h.start_ms(timer::FULL_COMBO), Some(3_000));
 
-    // A break keeps it off.
     let mut h = Harness::empty(&chart, &full(0));
     h.frame(
         3_000,
@@ -472,7 +435,6 @@ fn full_combo() {
     );
     assert_eq!(h.start_ms(timer::FULL_COMBO), None);
 
-    // A snapshot at combo 3 without the effect starts nothing.
     let mut h = Harness::empty(&chart, &full(0));
     h.tally = tally(3);
     h.frame(3_000, &[]);
@@ -480,8 +442,6 @@ fn full_combo() {
     assert_eq!(h.start_ms(timer::FULL_COMBO), None);
 }
 
-/// `last_note` is not effect-sourced: the first playing frame at or past
-/// the notes' end starts it at that end, however late the frame comes.
 #[test]
 fn last_note_starts_at_the_notes_end() {
     use Judgment::Perfect;
@@ -491,13 +451,11 @@ fn last_note_starts_at_the_notes_end() {
         bpm_range: None,
         ..full(0)
     };
-    // A frame before the end does not start it; the frame at it does.
     let mut h = Harness::empty(&chart, &ctx);
     h.frame_us(3_000 * MS - 1, &[]);
     assert_eq!(h.start(timer::LAST_NOTE), None);
     h.frame(3_000, &[ev(3_000, judged(1, 2, Perfect, Some(0), None, 3))]);
     assert_eq!(h.start(timer::LAST_NOTE), Some(3_000 * MS));
-    // A late miss after the end and `SongEnd` do not move it.
     h.frame(
         3_400,
         &[
@@ -507,8 +465,6 @@ fn last_note_starts_at_the_notes_end() {
     );
     assert_eq!(h.start(timer::LAST_NOTE), Some(3_000 * MS));
 
-    // A frame 100.5 ms late, or one long past the end, still starts it at
-    // the end, and a jump from before the end alike.
     for late in [3_100 * MS + 500, 8_001 * MS, 60_000 * MS] {
         let mut h = Harness::empty(&chart, &ctx);
         h.frame(2_900, &[]);
@@ -516,7 +472,6 @@ fn last_note_starts_at_the_notes_end() {
         assert_eq!(h.start(timer::LAST_NOTE), Some(3_000 * MS), "{late}");
     }
 
-    // A failed gauge that keeps playing still starts it.
     let mut h = Harness::empty(&chart, &ctx);
     h.gauges[0] = GaugeState {
         value: GaugeValue(0),
@@ -527,7 +482,6 @@ fn last_note_starts_at_the_notes_end() {
     h.frame(3_001, &[]);
     assert_eq!(h.start(timer::LAST_NOTE), Some(3_000 * MS));
 
-    // Frames that are not playing (a stopped play) never start it.
     let mut h = Harness::empty(&chart, &ctx);
     h.playing = false;
     for ms in [3_001, 4_000, 8_000] {
@@ -539,9 +493,6 @@ fn last_note_starts_at_the_notes_end() {
     assert_eq!(h.start(timer::LAST_NOTE), Some(3_000 * MS));
 }
 
-/// `last_note` keeps µs precision: off a µs before an end inside a
-/// millisecond, on at it, and anchored to exactly that end after a
-/// delayed frame.
 #[test]
 fn last_note_keeps_microseconds() {
     let chart = taps_chart();
@@ -562,8 +513,6 @@ fn last_note_keeps_microseconds() {
     assert_eq!(h.start(timer::LAST_NOTE), Some(end));
 }
 
-/// The bomb threshold covers grades from PERFECT through `bomb_up_to`,
-/// an empty POOR on its lane last (`play/JudgeManager.java:673`).
 #[test]
 fn the_bomb_threshold() {
     use Judgment::{Bad, Good, Great, Perfect, Poor};
@@ -607,10 +556,8 @@ fn gauge_max_follows_the_shown_gauge() {
     h.gauges[0] = state(GaugeValue::FULL);
     h.frame(1_000, &[ev(1_000, gauge(0, GaugeValue::FULL))]);
     assert_eq!(h.start_ms(timer::GAUGE_MAX), Some(1_000));
-    // Still at the maximum: the start stays.
     h.frame(1_100, &[ev(1_100, gauge(0, GaugeValue::FULL))]);
     assert_eq!(h.start_ms(timer::GAUGE_MAX), Some(1_000));
-    // Another gauge's events leave it.
     h.frame(
         1_200,
         &[
@@ -619,7 +566,6 @@ fn gauge_max_follows_the_shown_gauge() {
         ],
     );
     assert_eq!(h.start_ms(timer::GAUGE_MAX), Some(1_000));
-    // Switching the shown gauge reads its own state.
     h.gauge = 1;
     h.frame(1_400, &[]);
     assert_eq!(h.start_ms(timer::GAUGE_MAX), None);
@@ -629,7 +575,6 @@ fn gauge_max_follows_the_shown_gauge() {
     h.gauge = 0;
     h.frame(1_600, &[]);
     assert_eq!(h.start_ms(timer::GAUGE_MAX), Some(1_000));
-    // A drop turns it off.
     h.gauges[0] = state(pct(98));
     h.frame(1_700, &[ev(1_700, gauge(0, pct(98)))]);
     assert_eq!(h.start_ms(timer::GAUGE_MAX), None);
@@ -638,8 +583,6 @@ fn gauge_max_follows_the_shown_gauge() {
 #[test]
 fn gauge_max_is_masked_by_the_snapshot() {
     let chart = taps_chart();
-    // The drop's effect is lost and nothing changes the gauge later: the
-    // snapshot below the maximum turns it off.
     let mut h = Harness::empty(&chart, &full(0));
     h.gauges[0] = state(GaugeValue::FULL);
     h.frame(1_000, &[ev(1_000, gauge(0, GaugeValue::FULL))]);
@@ -648,9 +591,6 @@ fn gauge_max_is_masked_by_the_snapshot() {
     h.frame(1_500, &[]);
     assert_eq!(h.start_ms(timer::GAUGE_MAX), None);
 
-    // A split drain: the maximum at 1 s delivered with the snapshot below
-    // it, then another report at the maximum with the snapshot there: the
-    // start stays at 1 s.
     let mut h = Harness::empty(&chart, &full(0));
     h.gauges[0] = state(pct(98));
     h.frame(1_000, &[ev(1_000, gauge(0, GaugeValue::FULL))]);
@@ -676,8 +616,6 @@ fn gauge_max_from_an_initial_full_gauge() {
     };
     let mut h = Harness::empty(&taps_chart(), &ctx);
     h.gauges[0] = state(GaugeValue::FULL);
-    // Off during READY; on from the play's start
-    // (`play/BMSPlayer.java:639`).
     h.frame(-1_500, &[]);
     assert_eq!(h.start_ms(timer::GAUGE_MAX), None);
     h.frame_us(-1, &[]);
@@ -688,21 +626,15 @@ fn gauge_max_from_an_initial_full_gauge() {
     assert_eq!(h.start_ms(timer::GAUGE_MAX), Some(0));
 }
 
-/// `failed` starts at the play's Closing start (the frame's `closing`),
-/// for a quit with every gauge healthy too, and never from a gauge's own
-/// fail time: a shown survival gauge failed with no Closing (play-to-end)
-/// leaves it off.
 #[test]
 fn failed_comes_from_the_closing_start_not_a_fail_time() {
     let chart = taps_chart();
     let mut h = Harness::empty(&chart, &full(0));
-    // A quit's Closing: no gauge failed.
     assert!(h.gauges.iter().all(|g| g.failed_at.is_none()));
     h.closing = Some(TimeUs(1_500 * MS));
     h.frame(2_055, &[]);
     assert_eq!(h.start_ms(timer::FAILED), Some(1_500));
     assert_eq!(h.elapsed(timer::FAILED), 555);
-    // The shown survival gauge failed, the play going on to its end.
     h.closing = None;
     h.gauge = 1;
     h.gauges[1] = GaugeState {
@@ -712,16 +644,11 @@ fn failed_comes_from_the_closing_start_not_a_fail_time() {
     };
     h.frame(2_100, &[]);
     assert_eq!(h.start_ms(timer::FAILED), None);
-    // The same failure closing the play, Closing starting at its step.
     h.closing = Some(TimeUs(2_004 * MS));
     h.frame(2_100, &[]);
     assert_eq!(h.start_ms(timer::FAILED), Some(2_004));
 }
 
-/// `fadeout` starts at the play's published fade-out start (the frame's
-/// `fading`) and only there: off through the completed play's hold, and
-/// off in Closing, which never publishes one. `full_combo` keeps its
-/// start through the hold and the fade-out.
 #[test]
 fn fadeout_comes_from_the_published_fade_out_start() {
     use Judgment::Perfect;
@@ -736,20 +663,17 @@ fn fadeout_comes_from_the_published_fade_out_start() {
         ],
     );
     assert_eq!(h.start_ms(timer::FULL_COMBO), Some(3_000));
-    // The completed play's hold.
     h.complete = true;
     h.playing = false;
     h.frame(8_000, &[]);
     assert_eq!(h.start_ms(timer::FADEOUT), None);
     assert_eq!(h.start_ms(timer::FULL_COMBO), Some(3_000));
-    // Its fade-out, started at 11 s.
     h.fading = Some(TimeUs(11_000 * MS));
     h.frame(11_500, &[]);
     assert_eq!(h.start_ms(timer::FADEOUT), Some(11_000));
     assert_eq!(h.elapsed(timer::FADEOUT), 500);
     assert_eq!(h.start_ms(timer::FULL_COMBO), Some(3_000));
 
-    // Closing starts `failed` and never `fadeout`.
     let mut h = Harness::empty(&chart, &full(0));
     h.playing = false;
     h.closing = Some(TimeUs(1_500 * MS));
@@ -770,7 +694,6 @@ fn combo_up_follows_judgments_and_the_empty_poor_policy() {
             ..full(0)
         };
         let mut h = Harness::empty(&chart, &ctx);
-        // The snapshot is ahead of the drain: the effect decides.
         h.tally = tally(0);
         h.frame(1_000, &[ev(1_000, judged(1, 0, Perfect, Some(0), None, 1))]);
         assert_eq!(h.start_ms(timer::COMBO_UP), Some(1_000));
@@ -782,7 +705,6 @@ fn combo_up_follows_judgments_and_the_empty_poor_policy() {
         h.tally = tally(2);
         h.frame(2_000, &[ev(2_000, judged(1, 1, Perfect, Some(0), None, 2))]);
         assert_eq!(h.start_ms(timer::COMBO_UP), Some(2_000));
-        // A break delivered one drain after the snapshot already shows 0.
         h.tally = tally(0);
         h.frame(2_900, &[]);
         assert_eq!(h.start_ms(timer::COMBO_UP), Some(2_000));
@@ -791,9 +713,6 @@ fn combo_up_follows_judgments_and_the_empty_poor_policy() {
     }
 }
 
-/// The evaluator's real stream for one long note of 50 ms on lane 1 with
-/// `LnHeld` removed: a completion never bombs nor holds; a head pressed at
-/// or after its end bombs without a hold.
 #[test]
 fn real_streams_without_ln_held() {
     use eval::{Binding, ControlId, DeviceProfile, Evaluator, InputKind, InputStart};
@@ -846,8 +765,6 @@ fn real_streams_without_ln_held() {
         gauges: &GAUGES,
         ..full(0)
     };
-    // (name, inputs, whether `LnHeld` was in the stream, expected bomb
-    // start)
     let cases: [(&str, Vec<PhysicalInputEvent>, bool, Option<i64>); 5] = [
         (
             "released early",
@@ -884,7 +801,6 @@ fn real_streams_without_ln_held() {
         let gauges = vec![state(preset.gauges[0].start), state(preset.gauges[1].start)];
         let mut h = Harness::empty(&chart, &ctx);
         h.gauges = gauges;
-        // One frame per event, at its time, so a hold would show.
         for e in &stripped {
             h.frame_us(e.time.0, std::slice::from_ref(e));
             assert_eq!(h.start(hold(1)), None, "{name}: hold at {}", e.time.0);
@@ -894,7 +810,6 @@ fn real_streams_without_ln_held() {
     }
 }
 
-/// A judgment with its deviation and release in µs.
 fn judged_us(
     l: u8,
     note: usize,
@@ -914,13 +829,6 @@ fn judged_us(
     }
 }
 
-/// The recent timing (stage3.md R3) after each effect: note time minus
-/// press in ms, truncated toward 0, and whether the judgment is worse than
-/// PERFECT. A held head leaves it; a long note finished by a release takes
-/// the farther of its head and its release, the release on a tie, and an
-/// early one that leaves it BAD the release's; held to its end, its
-/// head's; a miss, its note's time minus the miss's; an empty POOR, the
-/// note it is against; past what a number shows, bounded.
 #[test]
 fn the_recent_timing_follows_the_sources_judgments() {
     use Judgment::{Bad, Good, Great, Perfect, Poor};
@@ -939,32 +847,23 @@ fn the_recent_timing_follows_the_sources_judgments() {
             h.field(JUDGE_RECENT_IMPERFECT) != 0,
         )
     };
-    // 30.999 ms early: +30; 1.999 ms late: −1.
     let great = judged_us(1, 0, Great, Some(-30_999), None);
     assert_eq!(at(970, great), (30, true));
     let perfect = judged_us(1, 0, Perfect, Some(1_999), None);
     assert_eq!(at(1_002, perfect), (-1, false));
-    // A held head changes nothing.
     assert_eq!(at(1_990, ln_held(2, 0, Great)), (-1, false));
-    // The release, 50 ms early, farther than the head's 10 ms late.
     let release = judged_us(2, 0, Good, Some(10_000), Some(-50_000));
     assert_eq!(at(2_250, release), (50, true));
-    // A tie, the head 40 ms late and the release 40 ms early: the release.
     let tie = judged_us(2, 0, Good, Some(40_000), Some(-40_000));
     assert_eq!(at(2_260, tie), (40, true));
-    // The head 140 ms early, farther than the release's 130 ms: the head,
-    // unless the judgment is BAD, which waits for the release's.
     let early = |j| judged_us(2, 0, j, Some(-140_000), Some(-130_000));
     assert_eq!(at(2_270, early(Good)), (140, true));
     assert_eq!(at(2_280, early(Bad)), (130, true));
-    // Held to its end, released there: the head's 20 ms late.
     let held = judged_us(2, 0, Great, Some(20_000), Some(0));
     assert_eq!(at(2_300, held), (-20, true));
-    // A miss 210 ms past its note; a note out of range leaves it.
     assert_eq!(at(3_210, judged_us(1, 1, Poor, None, None)), (-210, true));
     let unknown = judged_us(1, 9, Perfect, None, None);
     assert_eq!(at(3_211, unknown), (-210, true));
-    // An empty POOR 1.5 ms before its note: +1; bounded at the extremes.
     let empty = |d| JudgeEventKind::EmptyPoor {
         lane: lane(1),
         deviation: TimeUs(d),
@@ -975,7 +874,6 @@ fn the_recent_timing_follows_the_sources_judgments() {
     assert_eq!(at(3_500, empty(i64::MAX)), (-(i32::MAX - 1), true));
 }
 
-/// `kind` carrying `n` presses of its lane before it in its µs.
 fn stamped(mut kind: JudgeEventKind, n: u32) -> JudgeEventKind {
     match &mut kind {
         JudgeEventKind::Judged { presses, .. }
@@ -986,12 +884,6 @@ fn stamped(mut kind: JudgeEventKind, n: u32) -> JudgeEventKind {
     kind
 }
 
-/// Every lane's visual state (stage3.md R3, the source's per-lane judge
-/// value) after each effect and press: a judgment sets `j == 0 ? 1 : 2j +
-/// late` with on time early, as the counts take it, an empty POOR as index 5; a miss leaves it; a
-/// held long note is 8. A press clears it unless the effect that set it
-/// counted that press: a later press, or one in the same µs past the
-/// effect's count (`presses`).
 #[test]
 fn each_lane_follows_its_judgments_and_presses() {
     use Judgment::{Bad, Good, Great, Perfect, Poor};
@@ -1003,7 +895,6 @@ fn each_lane_follows_its_judgments_and_presses() {
         .build()
         .unwrap();
     let mut h = Harness::empty(&chart, &full(0));
-    // An event at `us` counting `n` presses of its lane before it there.
     let at = |us: i64, n: u32, kind| JudgeEvent {
         seq: 0,
         time: TimeUs(us),
@@ -1017,8 +908,6 @@ fn each_lane_follows_its_judgments_and_presses() {
             .collect()
     };
     assert_eq!(step(&mut h, 0, None), [0; 8], "before any");
-    // Lane 1's judgments, each at its press: the code and its timing's
-    // side.
     for (ms, judgment, dev, code) in [
         (1_000, Perfect, 1_999, 1),
         (1_010, Great, -30_000, 2),
@@ -1038,15 +927,12 @@ fn each_lane_follows_its_judgments_and_presses() {
             "{judgment:?} {dev}"
         );
     }
-    // A miss leaves it, a deadline's and a passed note's at a press.
     let miss = judged_us(1, 0, Poor, None, None);
     let e = at(1_200 * MS, 0, miss);
     assert_eq!(step(&mut h, 1_200 * MS, Some(e))[1], 7);
     h.input.press(lane(1), TimeUs(1_210 * MS));
     let e = at(1_210 * MS, 1, miss);
     assert_eq!(step(&mut h, 1_210 * MS, Some(e))[1], 0, "the press clears");
-    // Empty POORs, each with its press: at or before the note 10, after
-    // it 11.
     for (ms, dev, code) in [(1_300, -1_500, 10), (1_310, 0, 10), (1_320, 500, 11)] {
         let us = ms * MS;
         h.input.press(lane(1), TimeUs(us));
@@ -1057,18 +943,14 @@ fn each_lane_follows_its_judgments_and_presses() {
         };
         assert_eq!(step(&mut h, us, Some(at(us, 1, e)))[1], code, "{dev}");
     }
-    // A press with no effect clears its lane only.
     h.input.press(lane(1), TimeUs(1_400 * MS));
     assert_eq!(step(&mut h, 1_400 * MS, None)[1], 0, "unmatched press");
-    // The long note's head held: 8, while lane 1 stays 0.
     h.input.press(lane(2), TimeUs(1_990 * MS));
     let head = at(1_990 * MS, 1, ln_held(2, 0, Great));
     assert_eq!(
         step(&mut h, 1_990 * MS, Some(head)),
         [0, 0, 8, 0, 0, 0, 0, 0]
     );
-    // A release judging it GOOD, early, with no press before it in its
-    // µs; then a press in that µs, after it: cleared.
     let release = judged_us(2, 0, Good, Some(10_000), Some(-50_000));
     h.input.release(lane(2), TimeUs(2_250 * MS));
     assert_eq!(
@@ -1077,14 +959,10 @@ fn each_lane_follows_its_judgments_and_presses() {
     );
     h.input.press(lane(2), TimeUs(2_250 * MS));
     assert_eq!(step(&mut h, 2_251 * MS, None)[2], 0, "release, press");
-    // A press, then a release judging it in that µs: the release counted
-    // the press, and its code stays.
     h.input.press(lane(2), TimeUs(2_260 * MS));
     h.input.release(lane(2), TimeUs(2_260 * MS));
     let e = at(2_260 * MS, 1, release);
     assert_eq!(step(&mut h, 2_260 * MS, Some(e))[2], 4, "press, release");
-    // A press judged BAD, a release and a second press in that µs: the
-    // second press is past the judgment's count, cleared.
     h.input.press(lane(2), TimeUs(2_270 * MS));
     let bad = at(2_270 * MS, 1, judged_us(2, 0, Bad, Some(200_000), None));
     assert_eq!(step(&mut h, 2_270 * MS, Some(bad))[2], 7);
@@ -1095,8 +973,6 @@ fn each_lane_follows_its_judgments_and_presses() {
         0,
         "press, release, press"
     );
-    // A deadline's judgment after a press of its µs counts it: GREAT,
-    // late, the head 20 ms late.
     h.input.release(lane(2), TimeUs(2_280 * MS));
     h.input.press(lane(2), TimeUs(2_300 * MS));
     let held = judged_us(2, 0, Great, Some(20_000), Some(0));
@@ -1104,7 +980,6 @@ fn each_lane_follows_its_judgments_and_presses() {
         step(&mut h, 2_300 * MS, Some(at(2_300 * MS, 1, held)))[2],
         3
     );
-    // The scratch's PERFECT.
     h.input.press(lane(0), TimeUs(3_000 * MS));
     let scratch = at(3_000 * MS, 1, judged_us(0, 0, Perfect, Some(0), None));
     assert_eq!(

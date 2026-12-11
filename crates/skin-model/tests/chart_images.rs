@@ -1,11 +1,3 @@
-//! The chart's own images in a play skin (S10-12): a chart image element
-//! draws its installed uv, met by its stretch against the image's native
-//! size, nothing while absent and nothing while unavailable; the fields
-//! `chart.stagefile` and `chart.backbmp` read what is drawable, and while
-//! loading, no condition reading them, negated or not, is evaluated until
-//! the images are published; the atlas keeps a chart layer after the text
-//! layer for a skin that draws one.
-
 mod lanes_support;
 mod play_support;
 mod widget_support;
@@ -13,7 +5,6 @@ mod widget_support;
 use bms_model::TimeUs;
 use skin_model::chart_image::{ChartImage, ChartKey, ChartStretch, ChartTable, ChartUv};
 
-/// The array the tests' tables describe, and the frames' live key.
 const KEY: ChartKey = ChartKey {
     renderer: 1,
     installation: 2,
@@ -21,7 +12,6 @@ const KEY: ChartKey = ChartKey {
     generation: 4,
 };
 
-/// A table of `stage` and `back` describing [`KEY`]'s array.
 fn table(stage: Option<ChartUv>, back: Option<ChartUv>) -> ChartTable {
     ChartTable::new(stage, back, None).keyed(KEY)
 }
@@ -35,15 +25,11 @@ use lanes_support::rect;
 use play_support::{Harness, VIEW, def, load, uvs, white_sheet};
 use widget_support::{boolean, chart};
 
-/// Where the stage file and the back image draw, and two marks: one while
-/// the back image is drawable, one while it is not (the source's 195 and
-/// 194).
 const STAGE: [i32; 4] = [100, 100, 400, 300];
 const BACK: [i32; 4] = [600, 100, 400, 300];
 const BACK_MARK: [i32; 4] = [1_100, 100, 50, 50];
 const NO_BACK_MARK: [i32; 4] = [1_200, 100, 50, 50];
 
-/// The uvs the tests install: each image's own, on a chart layer 9.
 fn stage_uv(native: [u32; 2]) -> ChartUv {
     ChartUv {
         uv: FrameUv {
@@ -64,7 +50,6 @@ fn back_uv(native: [u32; 2]) -> ChartUv {
     }
 }
 
-/// A chart image element on `screen`, so loading frames draw it too.
 fn chart_image(which: ChartImage, stretch: ChartStretch, r: [i32; 4]) -> ElementDef {
     ElementDef {
         source: Source::ChartImage {
@@ -81,7 +66,6 @@ fn chart_image(which: ChartImage, stretch: ChartStretch, r: [i32; 4]) -> Element
     }
 }
 
-/// Image 0 at `r` on `screen` while `visible`.
 fn mark(r: [i32; 4], visible: &str) -> ElementDef {
     ElementDef {
         source: Source::Image(0),
@@ -90,8 +74,6 @@ fn mark(r: [i32; 4], visible: &str) -> ElementDef {
     }
 }
 
-/// The skin: both images filling their rects, and the two marks, the
-/// second through a negation.
 fn skin() -> Skin {
     load(
         Vec::new(),
@@ -105,7 +87,6 @@ fn skin() -> Skin {
     .unwrap()
 }
 
-/// The rects the batch drew, in draw order, by the uv each drew.
 fn drawn(batch: &QuadBatch) -> Vec<([f32; 4], [f32; 4])> {
     batch.quads().iter().map(|q| (q.rect, q.uv)).collect()
 }
@@ -114,7 +95,6 @@ fn f(r: [i32; 4]) -> [f32; 4] {
     r.map(|v| v as f32)
 }
 
-/// A skin's loading state and the frame it builds with.
 struct Loader {
     skin: Skin,
     uvs: UvTable,
@@ -174,10 +154,6 @@ impl Loader {
     }
 }
 
-/// While loading, the images and every condition reading their fields,
-/// plain or negated, draw nothing until the images are published; then a
-/// present image draws its uv and an absent one nothing, and the fields
-/// read what is drawable. Unavailable again, nothing draws again.
 #[test]
 fn loading_frames_wait_for_the_images_to_be_published() {
     let mut l = Loader::new(skin());
@@ -212,8 +188,6 @@ fn loading_frames_wait_for_the_images_to_be_published() {
     assert_eq!(drawn(&l.batch), Vec::new(), "unavailable again");
 }
 
-/// A loading state's reset for another lifetime keeps the images: they
-/// belong to the installation.
 #[test]
 fn a_reset_keeps_the_published_images() {
     let mut l = Loader::new(skin());
@@ -223,8 +197,6 @@ fn a_reset_keeps_the_published_images() {
     assert_eq!(l.loading.chart_images(), Some(&table));
 }
 
-/// A play draws the images set for it, and its fields read them; with
-/// none set it draws neither and its negations hold.
 #[test]
 fn a_play_draws_its_images_and_reads_their_fields() {
     let mut h = Harness::new(skin(), &chart(), &play_support::full(0));
@@ -251,12 +223,9 @@ fn a_play_draws_its_images_and_reads_their_fields() {
     );
 }
 
-/// Each stretch meets the destination against the native size as the
-/// source's `StretchType` does; 8 and 9 keep the native size at placement.
 #[test]
 fn stretches_meet_the_native_size() {
     let r = [100.0, 100.0, 400.0, 100.0];
-    // 2 × 1 in a 4 × 1 box: inner fits the height, outer the width.
     let n = [200, 100];
     let place = |s: ChartStretch| s.place(r, n);
     assert_eq!(place(ChartStretch::Fill), (r, None));
@@ -281,7 +250,6 @@ fn stretches_meet_the_native_size() {
         (r, Some(Native::NoLarger(n)))
     );
     assert_eq!(place(ChartStretch::NoResize), (r, Some(Native::Exact(n))));
-    // 1 × 2 in the same box: inner fits the width, outer the height.
     let tall = [100, 200];
     assert_eq!(
         ChartStretch::Inner.place(r, tall),
@@ -291,11 +259,9 @@ fn stretches_meet_the_native_size() {
         ChartStretch::Outer.place(r, tall),
         ([100.0, -250.0, 400.0, 800.0], None)
     );
-    // An image without area keeps the destination.
     assert_eq!(ChartStretch::Inner.place(r, [0, 10]), (r, None));
 }
 
-/// A stretched chart image draws its stretched rect.
 #[test]
 fn a_chart_image_draws_its_stretched_rect() {
     let s = load(
@@ -315,11 +281,6 @@ fn a_chart_image_draws_its_stretched_rect() {
     assert_eq!(drawn(&h.batch)[0].0, [200.0, 100.0, 200.0, 100.0]);
 }
 
-/// A chart image is the stage file and back image on play and result, and
-/// the stage file and banner on selection: each other image, and any on
-/// decision, is refused; a play or result skin drawing one keeps a chart
-/// layer, a play skin's counted after the text layer, and a selection
-/// skin keeps none, its images living in its chart-image pool.
 #[test]
 fn a_chart_image_is_play_and_results_and_keeps_a_chart_layer() {
     let element = || chart_image(ChartImage::Stage, ChartStretch::Fill, STAGE);
@@ -426,7 +387,6 @@ fn a_chart_image_is_play_and_results_and_keeps_a_chart_layer() {
             .unwrap(),
         (1 + u64::from(pages) + 1) * side * side
     );
-    // Both: the chart layer after the text layer.
     let both = KeptLayers {
         text: true,
         chart: true,
@@ -441,13 +401,11 @@ fn a_chart_image_is_play_and_results_and_keeps_a_chart_layer() {
         s.sheet().plan_keeping(Variant::Lo, limits, both).unwrap(),
         (1 + u64::from(pages) + 2) * side * side
     );
-    // A rebind must name the layers the atlas keeps.
     assert!(matches!(
         a.rebind(s.sheet(), Variant::Lo, true),
         Err(AtlasError::NotHeld)
     ));
     assert!(a.rebind_keeping(s.sheet(), Variant::Lo, both).is_ok());
-    // A device without a layer for it refuses.
     let tight = AtlasLimits {
         max_layers: 1 + pages as u32 + 1,
         ..limits
@@ -459,9 +417,6 @@ fn a_chart_image_is_play_and_results_and_keeps_a_chart_layer() {
     );
 }
 
-/// A play skin that gives up its chart layer (an atlas that cannot hold
-/// it) keeps none: its plan and atlas lose the layer and the least side
-/// it set, and its chart-image elements stay, drawing nothing.
 #[test]
 fn a_skin_without_its_chart_layer_keeps_none() {
     let limits = AtlasLimits {
@@ -489,8 +444,6 @@ fn a_skin_without_its_chart_layer_keeps_none() {
         .plan_keeping(Variant::Lo, limits, s.kept_layers())
         .unwrap();
     assert!(without < with, "{without} < {with}");
-    // The elements stay and draw nothing: the frame is the one the same
-    // skin draws with no chart image published.
     let mut h = Harness::new(s, &chart(), &play_support::full(0));
     h.play.set_chart_live(Some(KEY));
     h.frame(0, &[]);
@@ -500,9 +453,6 @@ fn a_skin_without_its_chart_layer_keeps_none() {
     assert_eq!(drawn(&h.batch), drawn(&kept.batch));
 }
 
-/// A play skin of `cells` square images of `side` texels, each drawn,
-/// each its own cut, with a chart image: its atlas needs a page per cell
-/// at sides below twice `side`.
 fn big_skin(cells: usize, side: u32) -> Skin {
     let sheet = skin_model::Sheet::new(
         play_support::white_root(),
@@ -513,7 +463,6 @@ fn big_skin(cells: usize, side: u32) -> Skin {
         (0..cells)
             .map(|i| skin_model::ImageDef {
                 file: 0,
-                // Each its own cell: equal cuts would share one.
                 rect: Some([0, 0, side + u32::try_from(i).unwrap(), side]),
                 grid: [1, 1],
                 cycle: None,
@@ -532,14 +481,9 @@ fn big_skin(cells: usize, side: u32) -> Skin {
     Skin::new(def(Vec::new(), sheet, elements)).unwrap()
 }
 
-/// The fallback keeps the chart layer when the atlas holds it, and gives
-/// it up for each refusal it can matter to, when the plan without it fits:
-/// the layers the device has (`Limits`), the pages they leave
-/// (`TooManyPages`) and the per-atlas cap (`AtlasTooLarge`).
 #[test]
 fn the_chart_layer_is_given_up_only_where_it_does_not_fit() {
     let lo = Variant::Lo;
-    // It fits: kept, nothing returned.
     let mut s = skin();
     let roomy = AtlasLimits {
         max_side: 8_192,
@@ -549,7 +493,6 @@ fn the_chart_layer_is_given_up_only_where_it_does_not_fit() {
     assert!(s.fit_chart_layer(lo, roomy).is_none());
     assert!(s.has_chart_images());
 
-    // One page and the reserved layer: no layer left for the chart.
     let mut s = skin();
     let tight = AtlasLimits {
         max_layers: 2,
@@ -562,8 +505,6 @@ fn the_chart_layer_is_given_up_only_where_it_does_not_fit() {
     assert!(!s.has_chart_images());
     assert!(s.atlas(lo, tight, &|| false).is_ok());
 
-    // Three 1 500-texel cells at side 2 048: three pages. With the chart
-    // layer the device's four layers leave two pages; without it, three.
     let mut s = big_skin(3, 1_500);
     let four = AtlasLimits {
         max_side: 2_048,
@@ -581,9 +522,6 @@ fn the_chart_layer_is_given_up_only_where_it_does_not_fit() {
         "three pages and the reserved layer, at a side the chart layer no longer raises"
     );
 
-    // Three 8 000-texel cells, a page each: with the chart layer five
-    // layers of about 64 Mi texels pass the 256 Mi cap; without it, four
-    // stay within it.
     let mut s = big_skin(3, 8_000);
     let big = AtlasLimits {
         max_side: 8_192,
@@ -598,7 +536,6 @@ fn the_chart_layer_is_given_up_only_where_it_does_not_fit() {
     let without = s.sheet().plan_keeping(lo, big, s.kept_layers()).unwrap();
     assert!(without <= skin_model::MAX_ATLAS_TEXELS, "{without}");
 
-    // A cell too large for any side: no fallback, the build refuses.
     let mut s = big_skin(1, 9_000);
     assert!(s.fit_chart_layer(lo, big).is_none());
     assert!(s.has_chart_images());
@@ -608,8 +545,6 @@ fn the_chart_layer_is_given_up_only_where_it_does_not_fit() {
     ));
 }
 
-/// The plan's shape names the plan's own figures: its side, its pages,
-/// every layer it charges and their texels.
 #[cfg(feature = "dev-tools")]
 #[test]
 fn a_plans_shape_names_its_side_pages_and_layers() {
@@ -642,10 +577,6 @@ fn a_plans_shape_names_its_side_pages_and_layers() {
     assert!(none.side < shape.side);
 }
 
-/// The stage file's and back image's slots are half the side square, at
-/// the top left and top right, and the banner's half the side wide and a
-/// quarter high below the stage file's; no two overlap, and all lie in the
-/// square. A uv covers the content only.
 #[test]
 fn slots_and_uvs_cover_the_content_only() {
     let (origin, slot) = ChartImage::Back.slot(2_048).unwrap();
@@ -688,7 +619,6 @@ fn slots_and_uvs_cover_the_content_only() {
         ]
     );
     assert_eq!((uv.uv.layer, uv.native), (7, [5, 3]));
-    // A fit for a larger slot does not fit a smaller one.
     let big = image::RgbaImage::from_pixel(1_500, 10, image::Rgba([9; 4]));
     big.save(d.path().join("b.png")).unwrap();
     let wide = skin_model::chart_image::read(
@@ -704,10 +634,6 @@ fn slots_and_uvs_cover_the_content_only() {
     assert!(ChartUv::of(&wide, ChartImage::Stage, 2_048, 7).is_none());
 }
 
-/// A pool cell's uv: the content `GUTTER` texels into the cell at its
-/// origin on a layer of any side, the layer kept as given (the pool bit
-/// too); a slot's uv is the same at the slot's origin. A cell past the
-/// layer's edge, or one that does not hold the fit, has none.
 #[test]
 fn a_cells_uv_covers_its_content_at_its_origin() {
     use skin_model::chart_image::{POOL_LAYER, Slot};
@@ -734,15 +660,12 @@ fn a_cells_uv_covers_its_content_at_its_origin() {
         ]
     );
     assert_eq!((uv.uv.layer, uv.native), (layer, [50, 30]));
-    // At the layer's far corner it fits; one texel further it does not.
     assert!(ChartUv::at(&fitted, [side - 128, side - 64], cell, side, 0).is_some());
     assert!(ChartUv::at(&fitted, [side - 127, 0], cell, side, 0).is_none());
     assert!(ChartUv::at(&fitted, [0, side - 63], cell, side, 0).is_none());
     assert!(ChartUv::at(&fitted, [u32::MAX, 0], cell, side, 0).is_none());
-    // A cell smaller than the fit does not hold it.
     let small = Slot::new([64, 64]).unwrap();
     assert!(ChartUv::at(&fitted, [0, 0], small, side, 0).is_none());
-    // A slot's uv is the uv at its origin.
     for which in ChartImage::ALL {
         let (origin, slot) = which.slot(2_048).unwrap();
         assert_eq!(
@@ -753,7 +676,6 @@ fn a_cells_uv_covers_its_content_at_its_origin() {
     }
 }
 
-/// A selection skin of `elements`, each on its screen timer.
 fn selection_of(elements: Vec<ElementDef>) -> Skin {
     let elements = elements
         .into_iter()
@@ -769,7 +691,6 @@ fn selection_of(elements: Vec<ElementDef>) -> Skin {
     .unwrap()
 }
 
-/// A track of one key per rect, 100 ms apart.
 fn keys(rects: &[[i32; 4]]) -> skin_model::Track {
     let keys: Vec<_> = (0_i64..)
         .zip(rects)
@@ -788,16 +709,6 @@ fn keys(rects: &[[i32; 4]]) -> skin_model::Track {
     skin_model::Track::new(&keys, skin_model::Ease::Linear, skin_model::End::Hold).unwrap()
 }
 
-/// The cells a selection skin's chart images need (AC-S12): a stretch that
-/// stays inside its destination (`Fill`, `Inner`, `NoExpanding`) takes the
-/// largest key rect at the output scale, rounded up, a flipped key by its
-/// size; one that can draw past it (`Outer`, `FitWidth`, `FitHeight`,
-/// `NoResize`) takes the image's slot, as does an element its rect cannot
-/// bound (a fill); each is padded, aligned to 64 and capped at the slot of
-/// the atlas side raised to 2 048, and the widest per axis is kept. An
-/// image some `Fill` element draws has its cell filled. The scale is the
-/// canvas's, at most 2. A skin without -102 has no banner cell, and one
-/// without chart images none.
 #[test]
 fn chart_cells_follow_each_stretchs_reach() {
     use skin_model::chart_image::{ChartCells, Slot};
@@ -811,7 +722,6 @@ fn chart_cells_follow_each_stretchs_reach() {
         ChartStretch::NoExpanding,
     ] {
         let s = selection_of(vec![stage(stretch)]);
-        // 400 + 16 = 416 → 448; 300 → 304 + 16 = 320.
         assert_eq!(
             s.chart_cells(hd, 2_048),
             ChartCells {
@@ -821,7 +731,6 @@ fn chart_cells_follow_each_stretchs_reach() {
             },
             "{stretch:?}"
         );
-        // Twice the target: 816 → 832, 616 → 640; the scale stops at 2.
         for target in [[3_840, 2_160], [5_120, 2_880]] {
             assert_eq!(
                 s.chart_cells(target, 2_048).stage,
@@ -829,7 +738,6 @@ fn chart_cells_follow_each_stretchs_reach() {
                 "{stretch:?}"
             );
         }
-        // Two thirds, rounded up: 267 → 272 + 16 = 288 → 320, 200 → 216 → 256.
         assert_eq!(
             s.chart_cells([1_280, 720], 2_048).stage,
             cell(320, 256),
@@ -848,7 +756,6 @@ fn chart_cells_follow_each_stretchs_reach() {
             cell(1_024, 1_024),
             "{stretch:?}"
         );
-        // The side is raised to 2 048, never lowered.
         assert_eq!(
             s.chart_cells(hd, 1_024).stage,
             cell(1_024, 1_024),
@@ -860,7 +767,6 @@ fn chart_cells_follow_each_stretchs_reach() {
             "{stretch:?}"
         );
     }
-    // A fill reaches past its rect: the slot.
     let filled = selection_of(vec![ElementDef {
         place: Place {
             fill: skin_model::Fill::Cover,
@@ -869,8 +775,6 @@ fn chart_cells_follow_each_stretchs_reach() {
         ..stage(ChartStretch::Fill)
     }]);
     assert_eq!(filled.chart_cells(hd, 2_048).stage, cell(1_024, 1_024));
-    // The largest key, a flipped one by its size; the widest per axis over
-    // the elements; a banner capped at its slot (1 024 × 512).
     let s = selection_of(vec![
         ElementDef {
             track: keys(&[[0, 0, 200, 100], [0, 0, -500, 40]]),
@@ -883,16 +787,12 @@ fn chart_cells_follow_each_stretchs_reach() {
     assert_eq!(
         s.chart_cells(hd, 2_048),
         ChartCells {
-            // 500 → 576, 400 → 448.
             stage: cell(576, 448),
-            // 300 → 320, 900 → 512 (capped).
             banner: cell(320, 512),
-            // A `Fill` element draws each.
             stage_fills: true,
             banner_fills: true,
         }
     );
-    // An exact 64 step and one texel past it.
     let edge = |w| {
         selection_of(vec![stage_at(ChartStretch::Fill, [0, 0, w, 48])])
             .chart_cells(hd, 2_048)
@@ -904,10 +804,6 @@ fn chart_cells_follow_each_stretchs_reach() {
     assert_eq!(plain.chart_cells(hd, 2_048), ChartCells::NONE);
 }
 
-/// A table draws only in a frame whose live key is its own: another
-/// renderer's, installation's, atlas's or generation's table, an unkeyed
-/// one, or any while the live key is unknown (a lost device) reads as
-/// unavailable while loading and absent in a play, whatever was set.
 #[test]
 fn only_a_table_of_the_live_array_draws() {
     let others = [
@@ -952,8 +848,6 @@ fn only_a_table_of_the_live_array_draws() {
     assert_eq!(h.field(field::CHART_BACKBMP), 1);
 }
 
-/// Placement is exact: a half-up decision is never moved by a float's
-/// error. 25 × 25 in 7 × 8: the importer's exact top is 1/2, so 1.
 #[test]
 fn placement_rounds_exactly() {
     let r = [0.0, 0.0, 7.0, 8.0];
@@ -967,14 +861,6 @@ fn placement_rounds_exactly() {
     );
 }
 
-/// An animated destination is stretched and rounded at each sample: at
-/// whole-pixel keys this is the importer's baked key; between keys the
-/// model's quad sits on whole pixels where the importer's interpolated
-/// baked keys sit on a fraction, and since a size animation changes the
-/// stretch's own centring, by up to the distance between the two baked
-/// keys' edges, not by half a pixel (design note D-chart-8). An `Inner`
-/// destination moving x from 0 to 1, sampled a quarter of the way: the
-/// model places it at 0, the baked keys at 0.25.
 #[test]
 fn an_animated_destination_rounds_at_each_sample() {
     let at_key = ChartStretch::Inner.place([1.0, 0.0, 7.0, 8.0], [25, 25]).0;
@@ -983,12 +869,6 @@ fn an_animated_destination_rounds_at_each_sample() {
     assert_eq!(quarter, [0.0, 1.0, 7.0, 7.0]);
 }
 
-/// A size animation: a 2 × 1 image, `Inner`, its destination growing from
-/// 2 × 2 at y = 0 to 3 × 2 (same top): at the keys the model places what
-/// the importer bakes (top 1 then 0.5 rounded to 1, so `[0, 1, 2, 1]` and
-/// `[0, 0, 3, 2]` after its own centring), and a quarter of the way it
-/// places the sampled `[0, 0, 2.25, 2]` with top 0, where the baked keys'
-/// interpolation would give 0.75. Today's behaviour, pinned (D-chart-8).
 #[test]
 fn a_size_animation_rounds_its_sample_not_its_keys() {
     let native = [2, 1];

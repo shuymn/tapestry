@@ -1,6 +1,3 @@
-//! The planning's asks (E16), one packing per build (E17) and the
-//! wrappers against [`Sheet::plan_atlas`] (E22).
-
 use std::cell::{Cell, RefCell};
 
 use proptest::prelude::*;
@@ -20,10 +17,8 @@ const LIMITS: AtlasLimits = AtlasLimits {
     reserved_layers: 0,
 };
 
-/// The cells E16 plans: three batches and seven more.
 const N: usize = 3 * PLAN_BATCH + 7;
 
-/// A sheet of generated cells of `sizes`, each its own colour.
 fn sheet(sizes: &[[u32; 2]]) -> Sheet {
     let dir = tempfile::tempdir().unwrap();
     let mut b = SheetBuilder::new(&Root::new(dir.path()).unwrap());
@@ -45,8 +40,6 @@ fn sheet(sizes: &[[u32; 2]]) -> Sheet {
     b.finish()
 }
 
-/// Mixed sizes: on the first sides several pages open, so a placement
-/// tries more than one page, and at least three sides are packed.
 fn mixed(n: usize) -> Vec<[u32; 2]> {
     (0..n)
         .map(|i| {
@@ -56,7 +49,6 @@ fn mixed(n: usize) -> Vec<[u32; 2]> {
         .collect()
 }
 
-/// One ask: its site and the counters then.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Ask {
     site: Site,
@@ -91,8 +83,6 @@ fn now(site: Site) -> Ask {
     }
 }
 
-/// Plans `s`, stopping at the `stop`th ask (1-based; 0 never), and
-/// records every ask.
 fn plan(s: &Sheet, stop: usize) -> (Result<u64, AtlasError>, Vec<Ask>) {
     reset();
     let asks = RefCell::new(Vec::new());
@@ -116,7 +106,6 @@ fn planning_asks_at_each_phase_and_every_batch_of_units() {
     let total = now(Site::PlanEnd);
     let units = |a: &Ask| a.rects + a.allocs;
 
-    // bound: never more than a batch of units between two asks.
     let mut last = 0;
     for a in &asks {
         assert!(
@@ -127,8 +116,6 @@ fn planning_asks_at_each_phase_and_every_batch_of_units() {
     }
     assert_eq!(units(&total), last, "bound: no unit after the last ask");
 
-    // rects: one PlanRects before the first unit, then a batch ask per
-    // PLAN_BATCH rectangles, and no placement ask among them.
     let first = asks[0];
     assert_eq!((first.site, first.rects), (Site::PlanRects, 0), "rects");
     let sort = asks.iter().position(|a| a.site == Site::PlanSort).unwrap();
@@ -139,15 +126,10 @@ fn planning_asks_at_each_phase_and_every_batch_of_units() {
         "rects: {pass:?}"
     );
 
-    // order: the sort after the pass's last unit, the scans after the
-    // sort with no unit between.
     assert_eq!(asks[sort].rects, N as u64, "order");
     assert_eq!(asks[sort + 1].site, Site::PlanScan, "order");
     assert_eq!(units(&asks[sort + 1]), units(&asks[sort]), "order");
 
-    // sides: one PlanSide per side begun, before its table setup, each
-    // followed by its PlanPlace with no unit between; every other ask of
-    // the placements is a batch ask.
     let placements = &asks[sort + 2..asks.len() - 1];
     let sides: Vec<usize> = (0..placements.len())
         .filter(|&i| placements[i].site == Site::PlanSide)
@@ -169,7 +151,6 @@ fn planning_asks_at_each_phase_and_every_batch_of_units() {
     );
     assert_eq!(asks.last().unwrap().site, Site::PlanEnd, "sides");
 
-    // attempts: page tries, not placements, are counted.
     assert!(total.attempts > total.placed, "attempts: {total:?}");
     let work: Vec<&Ask> = placements
         .iter()
@@ -181,7 +162,6 @@ fn planning_asks_at_each_phase_and_every_batch_of_units() {
         "attempts"
     );
 
-    // Positive control: the totals.
     assert_eq!(total.rects, N as u64, "control");
     assert_eq!(total.attempts, total.allocs, "control");
     assert_eq!(
@@ -191,7 +171,6 @@ fn planning_asks_at_each_phase_and_every_batch_of_units() {
         "control"
     );
 
-    // A stop at any ask ends the plan cancelled.
     for k in 1..=asks.len() {
         let (r, seen) = plan(&s, k);
         assert!(
@@ -215,7 +194,6 @@ fn a_build_packs_its_sheet_once() {
         .build(&|| false)
         .unwrap();
     assert_eq!(PACKINGS_HERE.with(Cell::get), 1, "plan then build");
-    // Positive control: a separate plan and build pack twice.
     reset();
     s.plan_keeping(Variant::Lo, LIMITS, KeptLayers::NONE)
         .unwrap();
@@ -239,7 +217,6 @@ fn a_cancel_that_says_stop_is_seen_before_a_refusal() {
     assert!(matches!(r, Err(AtlasError::Cancelled)), "{r:?}");
     let r = s.plan_keeping(Variant::Lo, small, KeptLayers::NONE);
     assert!(matches!(r, Err(AtlasError::CellTooLarge { .. })), "{r:?}");
-    // The limits are still decided first.
     let none = AtlasLimits {
         reserved_layers: 8,
         ..small
@@ -248,7 +225,6 @@ fn a_cancel_that_says_stop_is_seen_before_a_refusal() {
     assert!(matches!(r, Err(AtlasError::Limits)), "{r:?}");
 }
 
-/// What an atlas came to, for comparison.
 fn shape(r: &Result<Atlas, AtlasError>) -> Result<(u32, usize, String), String> {
     r.as_ref()
         .map(|a| {

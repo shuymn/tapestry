@@ -1,10 +1,3 @@
-//! LIFT's and HIDDEN+'s paint on the source player's lanes
-//! (`lanes_support::source`: the region 600 high from 280 to 880) at
-//! 1920×1080 with the author's layout: their motion, the trim line gating
-//! and clipping each paint by its unstretched rect, the clip never turned
-//! with the paint, the draw order, HIDDEN+'s switch, the logical coverage
-//! the paint never changes, and the load checks.
-
 mod lanes_support;
 mod play_support;
 
@@ -20,7 +13,6 @@ use skin_model::{
     Skin, Track, WidgetDefs,
 };
 
-/// A skin over `REGIONS` with `lanes`, `elements` and the paints `defs`.
 fn def(
     lanes: Option<LanesDef>,
     elements: Vec<ElementDef>,
@@ -33,14 +25,12 @@ fn def(
     skin_with_widgets(REGIONS, lanes, elements, widgets)
 }
 
-/// The source lanes, then `elements`, with the paints `defs`.
 fn skin(elements: Vec<ElementDef>, defs: Vec<CoverPaintDef>) -> Skin {
     let mut all = vec![lanes_element()];
     all.extend(elements);
     def(Some(source()), all, defs).unwrap()
 }
 
-/// The inline clip of every quad in the batch, in draw order.
 fn clips(h: &Harness) -> Vec<Option<[f32; 4]>> {
     h.batch
         .runs()
@@ -49,7 +39,6 @@ fn clips(h: &Harness) -> Vec<Option<[f32; 4]>> {
         .collect()
 }
 
-/// `image`'s quads with their inline clips, in draw order.
 fn clipped(h: &Harness, image: u32) -> Vec<([f32; 4], Option<[f32; 4]>)> {
     let ours = quads_of(h, image);
     h.batch
@@ -61,7 +50,6 @@ fn clipped(h: &Harness, image: u32) -> Vec<([f32; 4], Option<[f32; 4]>)> {
         .collect()
 }
 
-/// LIFT's paint over `r`, trimmed by `trim`, gated by `gate` if given.
 fn lift_def(trim: CoverTrim, gate: Option<[i32; 4]>) -> CoverPaintDef {
     CoverPaintDef {
         gate_track: gate.map(rect),
@@ -71,9 +59,6 @@ fn lift_def(trim: CoverTrim, gate: Option<[i32; 4]>) -> CoverPaintDef {
 
 #[test]
 fn lift_and_hidden_paint_move_by_their_covers() {
-    // H = 600: lift 300 ‰ is L = 180 and HIDDEN+ 500 ‰ of the 420 left is
-    // K = 210, so LIFT's paint rises 180 and HIDDEN+'s 390; LIFT's linked
-    // trim base 800 is 620 and cuts its paint, at 520, 100 down.
     let elements = vec![
         paint(0, [160, 700, 544, 200], Follow::NONE),
         paint(1, [160, 280, 544, 600], Follow::NONE),
@@ -91,7 +76,6 @@ fn lift_and_hidden_paint_move_by_their_covers() {
         )]
     );
     assert_eq!(clipped(&h, HIDDEN), [([160.0, -110.0, 544.0, 600.0], None)]);
-    // At rest they keep their authored rects; LIFT's line is 800.
     let h = shown(skin(elements, defs), [0, 0, 0]);
     assert_eq!(
         clipped(&h, LIFT),
@@ -105,9 +89,6 @@ fn lift_and_hidden_paint_move_by_their_covers() {
 
 #[test]
 fn following_the_cover_adds_its_motion_once() {
-    // Lift 300 ‰ (L = 180) and the cover 500 ‰ of the 420 left (C = 210):
-    // LIFT's paint following the cover moves −180 + 210, its gate alike,
-    // and its fixed line stays put.
     let elements = vec![paint(0, [160, 700, 544, 200], Follow::COVER)];
     let defs = vec![lift_def(CoverTrim::Fixed(800), None)];
     let h = shown(skin(elements, defs), [500, 300, 0]);
@@ -120,8 +101,6 @@ fn following_the_cover_adds_its_motion_once() {
     );
 }
 
-/// LIFT's paint fitted over `[160, 55, 544, 100]`, gated by the raw
-/// `[160, 100, 544, 10]` and trimmed at `trim`, without lanes.
 fn fitted(trim: i32) -> Harness {
     let elements = vec![paint(0, [160, 55, 544, 100], Follow::NONE)];
     let defs = vec![lift_def(CoverTrim::Fixed(trim), Some([160, 100, 544, 10]))];
@@ -133,17 +112,11 @@ fn fitted(trim: i32) -> Harness {
 
 #[test]
 fn the_raw_rect_gates_the_fitted_paint() {
-    // The line above the raw rect: nothing, though the fitted paint
-    // reaches above the line.
     assert!(rects(&fitted(90), LIFT).is_empty());
     assert!(rects(&fitted(100), LIFT).is_empty());
-    // The raw rect wholly above the line: the fitted paint is whole,
-    // reaching below the line.
     let whole = [([160.0, 55.0, 544.0, 100.0], None)];
     assert_eq!(clipped(&fitted(120), LIFT), whole);
     assert_eq!(clipped(&fitted(110), LIFT), whole);
-    // The line through the raw rect: the fitted paint clipped to the raw
-    // rect's part above it.
     assert_eq!(
         clipped(&fitted(105), LIFT),
         [(
@@ -153,8 +126,6 @@ fn the_raw_rect_gates_the_fitted_paint() {
     );
 }
 
-/// A 32×32 paint drawn at its native size over the empty `[0, 100, 0,
-/// 10]`, trimmed at `trim`.
 fn native_on_empty(trim: i32) -> Harness {
     let mut e = paint(0, [0, 100, 0, 10], Follow::NONE);
     e.place.native = Some(Native::Exact([32, 32]));
@@ -167,17 +138,13 @@ fn native_on_empty(trim: i32) -> Harness {
 
 #[test]
 fn an_empty_scissor_draws_nothing() {
-    // The line crosses the empty gate: its part above has no area, so
-    // nothing draws.
     assert!(native_on_empty(105).batch.quads().is_empty());
-    // The gate wholly above the line: the native paint is whole.
     assert_eq!(
         clipped(&native_on_empty(120), LIFT),
         [([-16.0, 89.0, 32.0, 32.0], None)]
     );
 }
 
-/// A track holding `[x, y, w, h]` turned `angle` degrees.
 fn turned([x, y, w, h]: [i32; 4], angle: i32) -> Track {
     still([
         Some(x),
@@ -192,8 +159,6 @@ fn turned([x, y, w, h]: [i32; 4], angle: i32) -> Track {
     ])
 }
 
-/// The author's layout, and the playfield moved, scaled and its lanes
-/// narrowed.
 fn layouts() -> [Layout; 2] {
     let mut moved = Layout::AUTHOR;
     moved
@@ -213,10 +178,6 @@ fn layouts() -> [Layout; 2] {
 
 #[test]
 fn a_turned_or_native_paint_keeps_its_quad_under_an_upright_clip() {
-    // Trimmed and untrimmed twins of a turned paint, natively sized or
-    // not, beside a plain image over the gate's part above the line, all
-    // bound alike: the trimmed quad is its twin's, uv and pivot whole, and
-    // its clip is the plain image's rect, never turned.
     let targets = [[1_920, 1_080], [3_840, 2_160], [1_366, 768]];
     for native in [None, Some(Native::Exact([12, 32]))] {
         for bind in [Bind::None, Bind::Lanes] {
@@ -270,8 +231,6 @@ fn a_turned_or_native_paint_keeps_its_quad_under_an_upright_clip() {
 
 #[test]
 fn every_clip_keeps_the_draw_order() {
-    // Two LIFT paints of one clip merge into a run; a third with another
-    // clip, an image between, or another blend each start one.
     let at = |index, y, blend| ElementDef {
         blend,
         ..paint(index, [160, y, 544, 200], Follow::NONE)
@@ -313,8 +272,6 @@ fn every_clip_keeps_the_draw_order() {
     );
 }
 
-/// The lanes' notes for `view`, with or without every kind of paint:
-/// transparent, timed off, hidden by its region's paint, gated away.
 fn notes(view: [u16; 3], with_paint: bool) -> Vec<[f32; 4]> {
     let mut elements = Vec::new();
     if with_paint {
@@ -362,8 +319,6 @@ fn paint_never_changes_the_logical_coverage() {
     }
 }
 
-/// HIDDEN+'s paint over `[160, 280, 544, 600]` fading from 255 to 0 over a
-/// second with `ease`, at `ms` with HIDDEN+ `enabled` at `amount`.
 fn fading(ease: Ease, ms: i64, enabled: bool, amount: u16) -> Vec<[f32; 4]> {
     let key = |at: i64, a: i32| KeyDef {
         at: TimeUs(at * MS),
@@ -395,8 +350,6 @@ fn fading(ease: Ease, ms: i64, enabled: bool, amount: u16) -> Vec<[f32; 4]> {
 
 #[test]
 fn hidden_paint_shows_only_while_hidden_is_on() {
-    // At a key, while fading and on a step, with any stored amount: off,
-    // nothing; on, the paint, at 0 ‰ at its authored rect.
     let h = h_ready_ms();
     for ease in [Ease::Linear, Ease::Step] {
         for ms in [h, h + 500, h + 1_000] {
@@ -413,7 +366,6 @@ fn hidden_paint_shows_only_while_hidden_is_on() {
     }
 }
 
-/// When `ready` starts, in ms.
 fn h_ready_ms() -> i64 {
     let mut h = Harness::new(
         def(None, Vec::new(), Vec::new()).unwrap(),
@@ -456,8 +408,6 @@ fn a_hidden_gate_track_draws_nothing() {
 
 #[test]
 fn neither_gates_nor_trims_change_the_layout() {
-    // A far, vast gate and line: the same variant at every target and
-    // the same controls.
     let at = |defs| {
         def(
             Some(source()),
@@ -485,7 +435,6 @@ fn neither_gates_nor_trims_change_the_layout() {
     }
 }
 
-/// A load error, comparable.
 fn dbg(e: LoadError) -> String {
     format!("{e:?}")
 }
@@ -508,7 +457,6 @@ fn paints_are_checked_at_load() {
         slider: Some(skin_model::Slider::sudden(100)),
         ..d
     };
-    // A slider moves SUDDEN+ alone.
     for d in [
         moving(LIFT, CoverMotion::Lift, CoverTrim::None),
         moving(LIFT, CoverMotion::None, CoverTrim::Fixed(0)),
@@ -575,7 +523,6 @@ fn trimmed_paint_elements_are_checked_at_load() {
     let load = |e: ElementDef, d: CoverPaintDef| {
         def(Some(source()), vec![lanes_element(), e], vec![d]).map_err(dbg)
     };
-    // Gated by its own track, a trimmed paint has no negative size.
     for r in [[0, 0, -1, 10], [0, 0, 10, -1]] {
         let e = paint(0, r, Follow::NONE);
         assert_eq!(
@@ -583,11 +530,8 @@ fn trimmed_paint_elements_are_checked_at_load() {
             dbg(LoadError::CoverGate { element: 1 }),
             "{r:?}"
         );
-        // Its own gate track lifts that.
         assert!(load(e, lift_def(CoverTrim::Fixed(0), Some([0, 0, 1, 1]))).is_ok());
     }
-    // A moving paint never follows the lift, which it already rises by,
-    // and HIDDEN+'s never HIDDEN+.
     let both = Follow {
         cover: true,
         ..Follow::HIDDEN
@@ -623,8 +567,6 @@ fn trimmed_paint_elements_are_checked_at_load() {
             "{follow:?} {motion:?}"
         );
     }
-    // Moved the lanes' length, a moving paint's keys, its gate's and its
-    // linked line stay within ±MAX_COORD.
     let low = MAX_COORD - 600 + 1;
     assert_eq!(
         load(

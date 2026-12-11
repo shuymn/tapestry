@@ -1,10 +1,3 @@
-//! Name resolution, type checking and range checking, in one bottom-up pass
-//! over the unfolded tree.
-//!
-//! Every branch is checked, including the ones options will fold away, so
-//! an expression that compiles is valid under every option configuration.
-//! Every integer node's interval must lie in `i32`.
-
 use super::error::{CompileError, ErrorKind};
 use super::interval::Iv;
 use super::parse::{Ast, BinOp, Func, Id, Kind, UnOp};
@@ -13,20 +6,15 @@ use super::{MAX_ELAPSED_MS, OptionDef, Scope, TIMER_OFF};
 use crate::output::OutTy;
 use crate::schema::{FieldTy, SchemaError, Ty};
 
-/// A checked tree, ready to fold and emit.
 #[derive(Clone, Debug)]
 pub(super) enum T {
     Const(i32),
-    /// A load, elapsed or on.
     Read(Op),
     Un(Unary, Box<T>),
     Bin(Binary, Box<T>, Box<T>),
-    /// Condition, then, else.
     Select(Box<T>, Box<T>, Box<T>),
 }
 
-/// A checked node: its tree, type and interval (for a bool or an enum, the
-/// range of its encoding).
 struct Typed {
     t: T,
     ty: Ty,
@@ -47,7 +35,6 @@ impl Checker<'_, '_> {
         CompileError::new(self.ast.span(id), kind)
     }
 
-    /// `iv` as the interval of integer node `id`, refused outside `i32`.
     fn int(&self, id: Id, t: T, iv: Iv) -> Result<Typed, CompileError> {
         if !iv.in_i32() {
             return Err(self.err(
@@ -69,7 +56,6 @@ impl Checker<'_, '_> {
         }
     }
 
-    /// Checks node `id` and requires type `ty`.
     fn want(&self, id: Id, ty: Ty) -> Result<Typed, CompileError> {
         let n = self.node(id)?;
         if n.ty != ty {
@@ -84,7 +70,6 @@ impl Checker<'_, '_> {
         Ok(n)
     }
 
-    /// Checks node `id` and requires an integer.
     fn ordered(&self, id: Id) -> Result<Typed, CompileError> {
         let n = self.node(id)?;
         if n.ty != Ty::Int {
@@ -123,7 +108,6 @@ impl Checker<'_, '_> {
         }
     }
 
-    /// A field read.
     fn field(&self, id: Id) -> Result<Typed, CompileError> {
         let name = self.ast.text(id);
         let output = self.scope.output(name);
@@ -137,8 +121,6 @@ impl Checker<'_, '_> {
                     };
                     self.int(id, T::Read(op), Iv::new(i32::MIN, i32::MAX))
                 }
-                // A timer output is read only as an element's timer, and
-                // a float output's value only by its slider.
                 Some((_, OutTy::Timer, _) | (_, OutTy::Float, false)) | None => {
                     Err(self.err(id, ErrorKind::UnknownName { name: name.into() }))
                 }
@@ -175,8 +157,6 @@ impl Checker<'_, '_> {
         }
     }
 
-    /// Whether node `id` can be an enum variant literal: a bare
-    /// single-segment name that is not a field.
     fn variant_candidate(&self, id: Id) -> bool {
         let name = self.ast.text(id);
         matches!(self.ast.node(id).kind, Kind::Name(_))
@@ -184,8 +164,6 @@ impl Checker<'_, '_> {
             && self.scope.schema.field(name).is_none()
     }
 
-    /// The operands of `==` or `!=`: a variant literal on one side takes
-    /// the enum of the other.
     fn equality_operands(&self, a: Id, b: Id) -> Result<(Typed, Typed), CompileError> {
         let literal_a = self.variant_candidate(a);
         let literal_b = self.variant_candidate(b);
@@ -202,7 +180,6 @@ impl Checker<'_, '_> {
         Ok((ta, tb))
     }
 
-    /// Name `id` as a variant of `ty`, which must be an enum.
     fn variant(&self, id: Id, ty: Ty) -> Result<Typed, CompileError> {
         let name = self.ast.text(id);
         let Ty::Enum(e) = ty else {
@@ -293,7 +270,6 @@ impl Checker<'_, '_> {
                 };
                 self.int(id, T::Bin(op, Box::new(tx.t), Box::new(ty.t)), iv)
             }
-            // `clamp(x, l, h)` is `min(max(x, l), h)`: total when `l > h`.
             Func::Clamp => {
                 let tx = self.ordered(x)?;
                 let tl = self.ordered(y)?;
@@ -318,7 +294,6 @@ impl Checker<'_, '_> {
         }
     }
 
-    /// The slot of the timer named by argument `id`.
     fn timer(&self, id: Id) -> Result<u16, CompileError> {
         let name = self.name_arg(id, "a timer name")?;
         if let Some((slot, _)) = self.scope.schema.timer(name) {
@@ -332,7 +307,6 @@ impl Checker<'_, '_> {
         Err(self.err(id, kind))
     }
 
-    /// The text of argument `id`, which must be a bare name.
     fn name_arg(&self, id: Id, what: &'static str) -> Result<&str, CompileError> {
         if matches!(self.ast.node(id).kind, Kind::Name(_)) {
             Ok(self.ast.text(id))
@@ -341,7 +315,6 @@ impl Checker<'_, '_> {
         }
     }
 
-    /// `option(name)` or `option(name, choice)`, as a bool constant.
     fn option(&self, id: Id, n: u8, name_id: Id, choice_id: Id) -> Result<Typed, CompileError> {
         let name = self.name_arg(name_id, "an option name")?;
         let def = self

@@ -1,6 +1,3 @@
-//! The `text` widget: its load checks, the lines a skin asks to
-//! rasterize, and the quad a build lays out from an attached line.
-
 mod lanes_support;
 mod play_support;
 mod widget_support;
@@ -18,17 +15,13 @@ use skin_model::{
 use play_support::{Harness, MS, REGIONS, full};
 use widget_support::{boolean, chart, element};
 
-/// Where every test line lies in the atlas.
 const UV: FrameUv = FrameUv {
     uv: [0.125, 0.25, 0.375, 0.5],
     layer: 3,
 };
 
-/// The geometry tests' line: advance 2 em, ink 2 em wide from the pen,
-/// 1.25 em tall from 0.125 em below the box top.
 const INK: [f32; 4] = [0.0, 0.125, 2.0, 1.25];
 
-/// The geometry tests' box: 300 wide, an em of 40.
 const BOX: [i32; 4] = [100, 50, 300, 40];
 
 fn line(ink: [f32; 4], advance: f32) -> TextImage {
@@ -52,17 +45,14 @@ fn field(f: TextField) -> TextValue {
     TextValue::Field(f)
 }
 
-/// A left-aligned spilling literal "X".
 fn plain() -> TextDef {
     def(literal("X"), Align::Left, Overflow::Spill)
 }
 
-/// An element on `ready` drawing text `i` over `r` in `screen`.
 fn text(i: u32, r: [i32; 4]) -> ElementDef {
     element(Source::Text(i), r, Place::SCREEN)
 }
 
-/// A track through `rects`, 100 ms apart, linear, holding.
 fn keys(rects: &[[i32; 4]]) -> Track {
     let keys: Vec<_> = (0_i64..)
         .zip(rects)
@@ -103,7 +93,6 @@ fn skin_def(
     }
 }
 
-/// An adapted skin without images of `elements` over `texts`.
 fn load(elements: Vec<ElementDef>, texts: Vec<TextDef>) -> Result<Skin, LoadError> {
     Skin::new(skin_def(
         Fit::Adapt,
@@ -114,7 +103,6 @@ fn load(elements: Vec<ElementDef>, texts: Vec<TextDef>) -> Result<Skin, LoadErro
     ))
 }
 
-/// The text error of element `element`, or a panic.
 fn text_error(r: Result<Skin, LoadError>) -> (usize, TextError) {
     match r {
         Err(LoadError::Text { element, error }) => (element, error),
@@ -122,7 +110,6 @@ fn text_error(r: Result<Skin, LoadError>) -> (usize, TextError) {
     }
 }
 
-/// A harness over `skin` with `lines` attached, after a frame at 100 ms.
 fn drawn(skin: Skin, lines: Vec<Option<TextImage>>) -> Harness {
     let mut h = widget_support::harness(skin);
     h.skin
@@ -132,7 +119,6 @@ fn drawn(skin: Skin, lines: Vec<Option<TextImage>>) -> Harness {
     h
 }
 
-/// The quad of one text element drawing `d` with `image` over `r`.
 fn quad(d: TextDef, r: [i32; 4], image: TextImage) -> Option<Quad> {
     let h = drawn(load(vec![text(0, r)], vec![d]).unwrap(), vec![Some(image)]);
     assert!(h.batch.quads().len() <= 1);
@@ -154,8 +140,6 @@ const NO_CHART: ChartText<'static> = ChartText {
 fn requests(skin: &Skin, chart: &ChartText<'_>) -> Vec<TextRequest> {
     skin.text_requests(chart, [1_920, 1_080], &Layout::AUTHOR)
 }
-
-// Load checks.
 
 #[test]
 fn a_skin_holds_at_most_64_text_elements() {
@@ -202,9 +186,6 @@ fn a_fields_string_for_when_it_is_empty_is_held_as_a_literal() {
     }
 }
 
-/// The string shows only where its field's string is empty as written: a
-/// full field after joining, so a subtitle alone keeps it, and one of
-/// control characters alone draws nothing.
 #[test]
 fn a_fields_string_shows_only_for_an_empty_field() {
     let or = |field| TextValue::FieldOr {
@@ -255,7 +236,6 @@ fn text_is_unbound_unfilled_and_positive_in_height() {
         ..Place::SCREEN
     };
     assert_eq!(text_error(one(placed(cover, BOX))), (0, TextError::Fill));
-    // Every key: h > 0 and w ≥ 0, at the bounds.
     let sized = |rects: &[[i32; 4]]| ElementDef {
         track: keys(rects),
         ..text(0, BOX)
@@ -269,7 +249,6 @@ fn text_is_unbound_unfilled_and_positive_in_height() {
     ] {
         assert_eq!(text_error(one(sized(bad))), (0, TextError::Size), "{bad:?}");
     }
-    // The lower element is reported, though its check comes later.
     let err = load(
         vec![sized(&[[0, 0, -1, 1]]), placed(playfield, BOX)],
         vec![plain()],
@@ -309,7 +288,6 @@ fn a_text_font_exists_in_the_sheet() {
         ))
     };
     assert_eq!(text_error(one(0, 0)), (0, TextError::UnknownFont));
-    // The request carries the element's font.
     let fonts: Vec<_> = requests(&one(0, 1).unwrap(), &NO_CHART)
         .into_iter()
         .map(|r| r.font)
@@ -327,8 +305,6 @@ fn an_element_without_its_text_is_unknown() {
     );
 }
 
-// Requests.
-
 #[test]
 fn requests_join_the_full_fields_and_skip_empty_strings() {
     let texts = vec![
@@ -341,7 +317,6 @@ fn requests_join_the_full_fields_and_skip_empty_strings() {
         def(field(TextField::Artist), Align::Left, Overflow::Spill),
         def(field(TextField::Subartist), Align::Left, Overflow::Spill),
     ];
-    // An image between them takes no slot.
     let mut elements: Vec<_> = (0..8).map(|i| text(i, BOX)).collect();
     elements.insert(2, element(Source::Image(0), BOX, Place::SCREEN));
     let skin = Skin::new(skin_def(
@@ -395,7 +370,6 @@ fn requests_join_the_full_fields_and_skip_empty_strings() {
             s(7, "B")
         ]
     );
-    // An empty title with a subtitle keeps the joining space.
     let chart = ChartText { title: "", ..chart };
     assert_eq!(got(chart)[0], s(0, " S"));
 }
@@ -417,14 +391,10 @@ fn chart_strings_lose_controls_and_are_cut_at_a_character() {
     let a256 = "a".repeat(256);
     assert_eq!(title(&a256), [a256.as_str()]);
     assert_eq!(title(&format!("{a256}b")), [a256]);
-    // Controls are dropped before the cut.
     assert_eq!(title(&format!("\n{a255}b")), [format!("{a255}b")]);
-    // Nothing left: no request.
     assert!(title("\t\r\n").is_empty());
 }
 
-/// The em of one text element in `region` with `rects` under `fit`, at
-/// `target` with `layout`.
 fn em(fit: Fit, region: Region, rects: &[[i32; 4]], target: [u32; 2], layout: &Layout) -> f32 {
     let e = ElementDef {
         track: keys(rects),
@@ -482,7 +452,6 @@ fn the_em_follows_the_target_the_region_and_the_tallest_key() {
     let fixed = |target| em(Fit::Fixed, Region::Screen, &h23, target, &author);
     assert_eq!(fixed([2_560, 1_080]), 23.0);
     assert_eq!(fixed([3_840, 2_160]), 46.0);
-    // A narrow target scales by its width.
     assert_eq!(screen(&h23, [960, 1_080]), 11.5);
 }
 
@@ -532,8 +501,6 @@ fn hidden_regions_ask_and_folded_visibilities_do_not() {
     assert_eq!(slots, [0, 2]);
 }
 
-// Build.
-
 #[test]
 fn lines_sit_by_their_alignment_and_shrink_only_when_wider() {
     let image = line(INK, 2.0);
@@ -543,7 +510,6 @@ fn lines_sit_by_their_alignment_and_shrink_only_when_wider() {
     assert_eq!(at(Left, Spill, BOX), [100.0, 55.0, 80.0, 50.0]);
     assert_eq!(at(Center, Spill, BOX)[0], 210.0);
     assert_eq!(at(Right, Spill, BOX)[0], 320.0);
-    // Shrink never enlarges: 80 of 300.
     assert_eq!(at(Left, Shrink, BOX), [100.0, 55.0, 80.0, 50.0]);
     assert_eq!(at(Center, Shrink, BOX), [210.0, 55.0, 80.0, 50.0]);
     assert_eq!(at(Right, Shrink, BOX), [320.0, 55.0, 80.0, 50.0]);
@@ -561,16 +527,11 @@ fn lines_sit_by_their_alignment_and_shrink_only_when_wider() {
 
 #[test]
 fn ink_left_of_the_pen_widens_the_line() {
-    // Ink from −0.0625 em: the line spans [−0.0625, 2] em, so its left
-    // edge, not the pen, sits on the box's.
     let image = line([-0.0625, 0.125, 2.0, 1.25], 2.0);
     assert_eq!(image.width(), 2.0625);
     let spill = |align| rect(def(literal("X"), align, Overflow::Spill), BOX, image);
     assert_eq!(spill(Align::Left), [100.0, 55.0, 80.0, 50.0]);
     assert_eq!(spill(Align::Right)[0], 400.0 - 82.5);
-    // Overhanging ink on both sides: advance 2, ink [−0.25, 2.25] em, a
-    // line 2.5 em wide. Squeezed into 50 at an em of 40 (100 → 50), the
-    // ink fills the box exactly; x would be 95 measured from the pen.
     let image = line([-0.25, 0.125, 2.5, 1.25], 2.0);
     assert_eq!(image.width(), 2.5);
     let shrink = |align| {
@@ -583,7 +544,6 @@ fn ink_left_of_the_pen_widens_the_line() {
     for align in [Align::Left, Align::Center, Align::Right] {
         assert_eq!(shrink(align), [100.0, 55.0, 50.0, 50.0], "{align:?}");
     }
-    // Ink right of the advance: the line ends at the ink.
     let image = line([0.5, 0.0, 3.0, 1.0], 2.0);
     assert_eq!(image.width(), 3.5);
     let right = rect(def(literal("X"), Align::Right, Overflow::Spill), BOX, image);
@@ -592,7 +552,6 @@ fn ink_left_of_the_pen_widens_the_line() {
 
 #[test]
 fn a_line_turns_about_the_box() {
-    // Turned 90° about the pivot.
     let mut props = [None; 9];
     for (p, v) in props.iter_mut().zip([100, 50, 300, 40]) {
         *p = Some(v);
@@ -624,8 +583,6 @@ fn a_line_turns_about_the_box() {
     }
 }
 
-/// A text following the turntable keeps its own angle and takes none of
-/// the turntable's, as the source draws text; an image following it turns.
 #[test]
 fn a_line_keeps_its_angle_under_the_turntable() {
     let mut props = [None; 9];
@@ -646,7 +603,6 @@ fn a_line_keeps_its_angle_under_the_turntable() {
     h.skin
         .attach_text(&mut h.play, TextTable::new(vec![Some(line(INK, 2.0))]))
         .unwrap();
-    // 100° in the frame's units.
     h.turntable = 100 * skin_model::TURNTABLE_UNITS_PER_DEGREE;
     h.frame(100, &[]);
     let quarter = 90_f64.to_radians() as f32;
@@ -659,9 +615,6 @@ fn a_line_keeps_its_angle_under_the_turntable() {
 
 #[test]
 fn a_following_line_moves_without_changing_its_request() {
-    // The simple lanes are 800 long; a cover of 500 ‰ travels C = 400. A
-    // line following the cover moves 400 down with its pivot; its
-    // request, from its keys, is that of a line following nothing.
     let skin = |follow| {
         let lanes = ElementDef {
             timer: skin_model::TimerRef::Builtin(skin_model::timer::FULL_COMBO),
@@ -779,7 +732,6 @@ fn each_attempt_draws_text_only_once_its_table_is_attached() {
     let skin = load(vec![text(0, BOX), text(0, BOX)], vec![plain()]).unwrap();
     let mut h = drawn(skin, vec![Some(line(INK, 2.0)); 2]);
     assert_eq!(h.batch.quads().len(), 2);
-    // A new attempt starts without a table.
     h.play = h.skin.prepare(&chart(), &full(0)).unwrap();
     h.frame(100, &[]);
     assert!(h.batch.quads().is_empty());
@@ -803,14 +755,11 @@ fn each_attempt_draws_text_only_once_its_table_is_attached() {
         )
         .unwrap();
     h.frame(300, &[]);
-    // A slot without a line draws nothing; the others draw.
     assert_eq!(h.batch.quads().len(), 1);
 }
 
 #[test]
 fn a_table_of_another_length_draws_no_text() {
-    // Two skins over one sheet, one text element apart: a play prepared
-    // and attached by the first is built by the second.
     let sheet = Sheet::empty();
     let skin = |n: usize| {
         let elements = (0..n).map(|_| text(0, BOX)).collect();
@@ -910,7 +859,6 @@ fn text_images_refuse_bad_metrics() {
         ([0.0, 0.0, 1.0, 1.0], above),
         ([0.0, -above, 1.0, 1.0], 1.0),
         ([0.0, 0.0, 1.0, above], 1.0),
-        // Each value fits, the derived extent does not.
         ([-max, 0.0, 1.0, 1.0], max),
         ([max, 0.0, 1.0, 1.0], 1.0),
     ] {
@@ -926,8 +874,6 @@ fn text_images_refuse_bad_metrics() {
     assert!(TextImage::new(bad_uv, INK, 2.0).is_none());
 }
 
-// Properties.
-
 fn any_align() -> impl Strategy<Value = Align> {
     prop_oneof![Just(Align::Left), Just(Align::Center), Just(Align::Right)]
 }
@@ -939,9 +885,6 @@ fn any_overflow() -> impl Strategy<Value = Overflow> {
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(128))]
 
-    /// Every valid line: a squeezed line stays inside its box, a spilled
-    /// one keeps its width, and the line's left edge, centre or right
-    /// edge sits on the box's.
     #[test]
     fn lines_stay_on_their_box(
         ink_x in -8.0_f32..8.0,
@@ -980,7 +923,6 @@ proptest! {
         if !squeezed {
             prop_assert_eq!(sx, 1.0);
         }
-        // The line's left edge, from the ink's place on it.
         let left = ink_x.min(0.0);
         let start = q[0] - (ink_x - left) * h * sx;
         let (at, want) = match align {

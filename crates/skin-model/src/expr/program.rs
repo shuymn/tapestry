@@ -1,10 +1,3 @@
-//! Compiled programs and their evaluator, which runs every frame.
-//!
-//! A program is a postfix list of pure, total operations on a fixed array
-//! stack. Compilation bounds its stack depth and proves that no integer
-//! leaves `i32` while every read lies in its declared range; reads are
-//! clamped into that range, so the proof holds whatever the caller passes.
-
 #![deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
 
 use super::arith::{floor_div, floor_mod};
@@ -16,7 +9,6 @@ use crate::schema::Ty;
 pub(crate) enum Unary {
     Neg,
     Abs,
-    /// On a bool (0 or 1).
     Not,
 }
 
@@ -25,9 +17,7 @@ pub(crate) enum Binary {
     Add,
     Sub,
     Mul,
-    /// Floor division; 0 for a zero divisor.
     Div,
-    /// Floor modulo; 0 for a zero divisor.
     Rem,
     Min,
     Max,
@@ -35,43 +25,22 @@ pub(crate) enum Binary {
     Ne,
     Lt,
     Le,
-    /// On bools (0 or 1).
     And,
-    /// On bools (0 or 1).
     Or,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Op {
     Const(i32),
-    /// Reads field `slot`, clamped into `[lo, hi]`; a missing slot reads
-    /// `lo`.
-    Load {
-        slot: u16,
-        lo: i32,
-        hi: i32,
-    },
-    /// Reads presentation output `slot`, resolved by name to the program's
-    /// output of type `ty` (its `ok` flag with `ok`): a boolean clamped
-    /// into `[0, 1]`, an integer as it is; a missing slot reads 0.
-    Output {
-        slot: u16,
-        ty: OutTy,
-        ok: bool,
-    },
-    /// Timer `slot`'s elapsed ms, clamped into `[-1, MAX_ELAPSED_MS]`;
-    /// negative or missing reads as off (-1).
+    Load { slot: u16, lo: i32, hi: i32 },
+    Output { slot: u16, ty: OutTy, ok: bool },
     Elapsed(u16),
-    /// Whether timer `slot` is on.
     On(u16),
     Un(Unary),
     Bin(Binary),
-    /// Pops `b`, `a`, `c`; pushes `a` if `c != 0`, else `b`.
     Select,
 }
 
-/// One operator applied to a value; the evaluator and constant folding
-/// share it, so folding cannot diverge from evaluation.
 pub(crate) fn unary(op: Unary, a: i32) -> i32 {
     match op {
         Unary::Neg => a.wrapping_neg(),
@@ -80,8 +49,6 @@ pub(crate) fn unary(op: Unary, a: i32) -> i32 {
     }
 }
 
-/// One operator applied to two values; see [`unary`]. The wrapping forms
-/// never wrap on a compiled program; they keep this function total.
 pub(crate) fn binary(op: Binary, a: i32, b: i32) -> i32 {
     match op {
         Binary::Add => a.wrapping_add(b),
@@ -100,7 +67,6 @@ pub(crate) fn binary(op: Binary, a: i32, b: i32) -> i32 {
     }
 }
 
-/// A compiled expression. Only [`compile`](super::compile) makes one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Program {
     ops: Box<[Op]>,
@@ -108,13 +74,9 @@ pub struct Program {
     stack: u8,
 }
 
-/// The state a program reads, indexed by slot.
 #[derive(Clone, Copy, Debug)]
 pub struct State<'a> {
-    /// Per field slot: 0 or 1 for a bool, the variant index for an enum.
     pub fields: &'a [i32],
-    /// Per timer slot: elapsed ms (`>= 0`) while on, [`TIMER_OFF`] while
-    /// off.
     pub timers: &'a [i32],
 }
 
@@ -123,19 +85,16 @@ impl Program {
         Self { ops, ty, stack }
     }
 
-    /// The result type.
     #[must_use]
     pub fn ty(&self) -> Ty {
         self.ty
     }
 
-    /// The operations run per evaluation: the per-frame cost.
     #[must_use]
     pub fn op_count(&self) -> usize {
         self.ops.len()
     }
 
-    /// The value of a program folded to one constant at compile time.
     #[must_use]
     pub fn constant(&self) -> Option<i32> {
         match *self.ops {
@@ -144,17 +103,10 @@ impl Program {
         }
     }
 
-    /// The field slots the program reads: its read set. Evaluation runs
-    /// every operation, so both arms of a conditional that survived
-    /// folding are read.
     pub(crate) fn fields(&self) -> impl Iterator<Item = u16> + '_ {
         self.loads().map(|(slot, _)| slot)
     }
 
-    /// Whether every read the program performs is a load of a field
-    /// `allowed` accepts: any output and any timer operand gives false,
-    /// whatever `allowed` says. A positive witness over every operation,
-    /// so an operation added later must be classified here.
     #[must_use]
     pub fn loads_only(&self, allowed: &dyn Fn(u16) -> bool) -> bool {
         self.ops.iter().all(|op| match *op {
@@ -164,8 +116,6 @@ impl Program {
         })
     }
 
-    /// The slot reads: each field read's slot with `None`, each output
-    /// read's with its resolved type and whether it is the `ok` flag.
     pub(crate) fn loads(&self) -> impl Iterator<Item = (u16, Option<(OutTy, bool)>)> + '_ {
         self.ops.iter().filter_map(|op| match *op {
             Op::Load { slot, .. } => Some((slot, None)),
@@ -205,14 +155,11 @@ impl Program {
         st.pop().is_some_and(|p| p.pos)
     }
 
-    /// The stack slots evaluation uses.
     #[must_use]
     pub fn stack_depth(&self) -> usize {
         usize::from(self.stack)
     }
 
-    /// Evaluates the program: a bool is 0 or 1, an enum its variant index.
-    /// Allocates nothing and never panics.
     #[must_use]
     pub fn eval(&self, state: &State<'_>) -> i32 {
         #[cfg(feature = "dev-tools")]
@@ -258,7 +205,6 @@ impl Program {
         st.pop()
     }
 
-    /// [`eval`](Self::eval) as a bool: whether it is not 0.
     #[must_use]
     pub fn eval_bool(&self, state: &State<'_>) -> bool {
         self.eval(state) != 0
@@ -270,8 +216,6 @@ thread_local! {
     static EVALUATIONS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-/// How many programs this thread has evaluated (dev-tools): what a test
-/// reads to tell how often a frame runs a condition.
 #[cfg(feature = "dev-tools")]
 #[must_use]
 pub fn evaluations() -> u64 {
@@ -314,7 +258,6 @@ impl Polarity {
     }
 }
 
-/// Timer `t`'s reading: clamped elapsed ms, or [`TIMER_OFF`].
 fn timer(state: &State<'_>, t: u16) -> i32 {
     match state.timers.get(usize::from(t)) {
         Some(&v) if v >= 0 => v.min(MAX_ELAPSED_MS),
@@ -385,8 +328,6 @@ mod tests {
         }
     }
 
-    /// An allowed field passes; a field it refuses, an output and either
-    /// timer operand fail whatever `allowed` says.
     #[test]
     fn loads_only_refuses_timers_and_outputs() {
         let all = |_| true;

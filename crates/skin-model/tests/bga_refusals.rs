@@ -1,10 +1,3 @@
-//! A BGA picture's allocations under an allocator that refuses them
-//! (design.md "Rendering and Skins", BGA; "Memory Budget"): every buffer
-//! the read and the cell make themselves is allocated fallibly, so a
-//! refusal of any of them leaves the picture absent as refused, with no
-//! panic and no abort; and a decoder whose own buffers would pass the
-//! limit by their bound is never built.
-
 mod image_support;
 
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -19,35 +12,25 @@ use image_support::dir;
 use skin_model::bga::{BgaBinding, CELL_GUTTER, probe, read_picture, resolve};
 use skin_model::chart_image::{Absent, ChartDir, FileIdentity};
 
-/// The size of the allocation to refuse (0: none), how many of that size
-/// to let through first, and whether one was refused.
 static SIZE: AtomicUsize = AtomicUsize::new(0);
 static SKIP: AtomicUsize = AtomicUsize::new(0);
 static REFUSED: AtomicBool = AtomicBool::new(false);
-/// The largest allocation made on a watching thread since the last reset.
 static LARGEST: AtomicUsize = AtomicUsize::new(0);
-/// The sizes of the first allocations of at least [`LOGGED`] bytes made on
-/// a watching thread since the last reset, in order, and their count.
 static LOG: [AtomicUsize; 32] = [const { AtomicUsize::new(0) }; 32];
 static LOG_LEN: AtomicUsize = AtomicUsize::new(0);
 const LOGGED: usize = 4 << 10;
-/// The bytes a watching thread has live (its allocations less its frees
-/// while watched), and their high-water mark since the last reset.
 static LIVE: AtomicIsize = AtomicIsize::new(0);
 static PEAK: AtomicIsize = AtomicIsize::new(0);
 
 thread_local! {
-    /// Whether this thread's allocations are watched: the test's own.
     static WATCHED: Cell<bool> = const { Cell::new(false) };
 }
 
-/// One test at a time: the allocator's state is the process's.
 static SERIAL: Mutex<()> = Mutex::new(());
 
 struct Refusing;
 
 impl Refusing {
-    /// Whether an allocation of `size` bytes on this thread is refused.
     fn refuses(size: usize) -> bool {
         if !WATCHED.with(Cell::get) {
             return false;
@@ -71,7 +54,6 @@ impl Refusing {
         true
     }
 
-    /// `by` bytes made live (or freed, negative) on this thread, if watched.
     fn live(by: isize) {
         if WATCHED.with(Cell::get) {
             let now = LIVE.fetch_add(by, Ordering::SeqCst) + by;
@@ -80,7 +62,6 @@ impl Refusing {
     }
 }
 
-/// `n` bytes as a change of the live count.
 fn signed(n: usize) -> isize {
     isize::try_from(n).unwrap_or(isize::MAX)
 }
@@ -111,7 +92,6 @@ unsafe impl GlobalAlloc for Refusing {
         if Self::refuses(new_size) {
             return std::ptr::null_mut();
         }
-        // The old and the new block both live while the bytes move.
         Self::live(signed(new_size));
         Self::live(-signed(layout.size()));
         // SAFETY: as the caller's contract for `realloc`.
@@ -136,34 +116,20 @@ fn never() -> bool {
     false
 }
 
-/// The low byte of `v`.
 fn byte(v: u32) -> u8 {
     u8::try_from(v % 256).unwrap()
 }
 
-/// The production limit of each of a BGA job's allocations: one picture's
-/// whole-decode bound.
 const LIMIT: u64 = 161 << 20;
 
-/// What reading a picture into a cell did.
 struct Made {
-    /// The cell's padded size, or why the picture is absent.
     out: Result<[u32; 2], Absent>,
-    /// Whether the allocation asked to be refused was.
     refused: bool,
-    /// The largest allocation made while the cell was made (after the
-    /// file's read).
     largest: usize,
-    /// The allocations of at least [`LOGGED`] bytes, in order, from the
-    /// file's read on.
     log: Vec<usize>,
-    /// The most bytes live at once from the file's read on.
     peak: usize,
 }
 
-/// `name` in `root` read into a cell of `content` through the production
-/// reader, with the allocation of `size` bytes after `skip` of that size
-/// refused (none for 0), on this thread only.
 fn cell(root: &Path, name: &str, content: [u32; 2], limit: u64, size: usize, skip: usize) -> Made {
     let dir = ChartDir::new(root).unwrap();
     let BgaBinding::Resolved { path, key, .. } = resolve(&dir, name, &fixed) else {
@@ -198,15 +164,6 @@ fn cell(root: &Path, name: &str, content: [u32; 2], limit: u64, size: usize, ski
     }
 }
 
-/// Each buffer the read and the cell allocate, refused on its own, leaves
-/// the picture refused, without a panic: the header's and the whole file's
-/// reads, the native image, its RGBA8 copy, the canvas of a small picture,
-/// the downscale's output and row sums, and the cell with its gutter. Each
-/// refusal is checked to have happened. A 24-bit BMP, whose decoder
-/// allocates nothing of its own, so no other allocation has these sizes;
-/// and from the file's read to its cell, these are its only buffers of
-/// 4 KiB or more, so no other copy of the file or the picture is made where
-/// a refusal would abort.
 // Covers: T08
 #[test]
 fn each_buffer_of_a_bga_picture_refused_leaves_it_absent() {
@@ -266,10 +223,6 @@ fn each_buffer_of_a_bga_picture_refused_leaves_it_absent() {
     }
 }
 
-/// A JPEG whose decoder's own buffers could pass the limit by their bound
-/// is refused before its decoder is built: nothing near the picture's size
-/// is allocated while its cell is made, where under a limit its bound
-/// fits, the decode allocates its native image.
 // Covers: T08
 #[test]
 fn a_picture_whose_decoder_could_pass_the_limit_is_refused_before_it_decodes() {
@@ -281,8 +234,6 @@ fn a_picture_whose_decoder_could_pass_the_limit_is_refused_before_it_decodes() {
     rgb.save_with_format(d.path().join("big.jpg"), ImageFormat::Jpeg)
         .unwrap();
     let native = 640 * 480 * 3;
-    // The native image and its RGBA8 copy fit (2 150 400 bytes); the
-    // envelope beside the native image does not (over 5 MB).
     let refused = cell(d.path(), "big.jpg", [64, 48], 3_000_000, 0, 0);
     assert_eq!(refused.out, Err(Absent::Refused));
     assert!(
@@ -295,17 +246,6 @@ fn a_picture_whose_decoder_could_pass_the_limit_is_refused_before_it_decodes() {
     assert!(read.largest >= native, "the decode made its native image");
 }
 
-/// Under a limit, each phase of a picture's cell holds at most the limit at
-/// once, checked before its first buffer: at the edge of the phase that
-/// holds the most the picture is read, holding no more than that edge live
-/// at once, and one byte below it the picture is refused with no buffer
-/// near its size allocated. Decoding (a JPEG: its
-/// envelope beside the native image), converting (a BMP's native image at
-/// its largest beside the RGBA8 copy), placing a small picture on its
-/// canvas (the picture beside the canvas, for a picture larger than the
-/// downscale it is fitted to), downscaling (a small picture's canvas beside
-/// the downscale and its row sums) and the cell (the content beside the
-/// cell).
 // Covers: T08
 #[test]
 fn each_phase_of_a_bga_picture_is_held_to_the_limit_at_its_edge() {
@@ -332,8 +272,6 @@ fn each_phase_of_a_bga_picture_is_held_to_the_limit_at_its_edge() {
     let len = |name: &str| fs_len(&d.path().join(name));
     let gutter = u64::from(CELL_GUTTER);
     let padded = |w: u64, h: u64| (w + 2 * gutter) * (h + 2 * gutter) * 4;
-    // A JPEG's envelope: 8 times the file, 64 KiB, 8 (w + 31)(h + 31) and
-    // 3 410 (w + 31), beside its native image of 3 bytes a texel.
     let jpeg = 8 * len("big.jpg") + (64 << 10) + 8 * 671 * 511 + 3_410 * 671 + 640 * 480 * 3;
     let cases = [
         ("decoding", "big.jpg", [64, 48], jpeg, 640 * 480 * 3),
@@ -369,8 +307,6 @@ fn each_phase_of_a_bga_picture_is_held_to_the_limit_at_its_edge() {
     for (what, name, content, edge, native) in cases {
         let read = cell(d.path(), name, content, edge, 0, 0);
         assert!(read.out.is_ok(), "{what}: read at {edge}: {:?}", read.out);
-        // What the phase was checked against is what it held: no buffer
-        // the check left out was live beside the others.
         let edge_bytes = usize::try_from(edge).unwrap();
         assert!(
             read.peak <= edge_bytes,

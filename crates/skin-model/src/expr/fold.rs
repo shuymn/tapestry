@@ -1,12 +1,3 @@
-//! Option and constant folding, after the check (so it never hides a range
-//! error).
-//!
-//! A node whose operands are all constants becomes the constant the
-//! evaluator would compute, through the evaluator's own operator functions.
-//! `if` on a constant becomes its chosen branch, and `&&` and `||` with a
-//! constant operand reduce, either side (operations are pure). Nothing else
-//! is rewritten.
-
 use super::check::T;
 use super::program::{Binary, binary, unary};
 

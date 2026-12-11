@@ -1,25 +1,3 @@
-//! A selection skin's per-frame build allocates nothing (docs/stage3.md
-//! S10-09d): the song list's slots with every part and its row text, the
-//! ratio bars and a slider's travel and press, numbers and
-//! text over the selection fields, and every timer, frame after frame as
-//! the timers move, over views that change between frames; and the
-//! settings applied every frame (docs/stage3.md S10-09e), the volume's
-//! number and ratio bar drawing them, and the application's readouts
-//! changing every frame, numbers drawing them; the cursor's chart's
-//! stage file and banner with an element under `selected.stagefile`, over
-//! tables that change between frames (one of the live array, none, and
-//! one of another array), their fields written every frame; and pointer
-//! input (docs/stage3.md S10-09e): frames whose pointer moves across hover
-//! rects, presses hitting chart and folder rows whose paths are long, an
-//! action, and drags on a slider; and the cursor's chart's notes and BPM
-//! graphs (design.md "Rendering and Skins", the selection graphs), their
-//! pixmaps prepared at the view. Nor does it free anything.
-//!
-//! A counting global allocator counts allocations and frees made on
-//! threads that opt in (a thread-local flag), so the test harness's own
-//! threads do not disturb the count. This file holds a single test for the
-//! same reason.
-
 mod selection_support;
 
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -84,7 +62,6 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static GLOBAL: Counting = Counting;
 
-/// The allocations and frees `f` makes on this thread, together.
 fn counted(f: impl FnOnce()) -> u64 {
     let [allocs, frees] = [&ALLOCS, &FREES].map(|c| c.load(Ordering::Relaxed));
     TRACK.with(|t| t.set(true));
@@ -93,7 +70,6 @@ fn counted(f: impl FnOnce()) -> u64 {
     ALLOCS.load(Ordering::Relaxed) - allocs + FREES.load(Ordering::Relaxed) - frees
 }
 
-/// The frees `f` makes on this thread.
 fn freed(f: impl FnOnce()) -> u64 {
     let before = FREES.load(Ordering::Relaxed);
     TRACK.with(|t| t.set(true));
@@ -102,8 +78,6 @@ fn freed(f: impl FnOnce()) -> u64 {
     FREES.load(Ordering::Relaxed) - before
 }
 
-/// The graphs of a chart at 150 BPM, `fast` (in thousandths) from 1 s,
-/// its notes before and after: rows at 150 (MAIN) and `fast`.
 fn graphs(fast: i64) -> Arc<ChartGraphs> {
     let lane = |l| Lane::new(l).unwrap();
     let mut b = ChartBuilder::new(150_000).bpm(TimeUs(1_000_000), fast);
@@ -122,8 +96,6 @@ fn graphs(fast: i64) -> Arc<ChartGraphs> {
     })
 }
 
-/// The graphs' places, each 300 × 60 from its left top, clear of every
-/// other element: the notes graph's and the BPM graph's.
 const NOTES_AT: [i32; 2] = [1_500, 1_000];
 const BPM_AT: [i32; 2] = [1_500, 820];
 
@@ -149,16 +121,13 @@ fn skin() -> Fx {
         element(Source::RatioBar(2), [1000, 0, 200, 20]),
         element(Source::Number(2), [500, 140, 10, 10]),
         element(Source::Number(3), [500, 160, 10, 10]),
-        // An action shown only under the pointer; the first number is too.
         element(Source::Image(5), [1_300, 0, 100, 40]),
-        // The best play's numbers and bars.
         element(Source::Number(4), [500, 180, 10, 10]),
         element(Source::Number(5), [500, 200, 10, 10]),
         element(Source::Number(6), [500, 220, 10, 10]),
         element(Source::Number(7), [500, 240, 10, 10]),
         element(Source::RatioBar(3), [1_100, 0, 200, 20]),
         element(Source::RatioBar(4), [1_100, 40, 200, 20]),
-        // The cursor's chart's images, and an element under one.
         element(
             Source::ChartImage {
                 which: ChartImage::Stage,
@@ -180,10 +149,8 @@ fn skin() -> Fx {
             e.visible = Some(boolean("selected.stagefile"));
             e
         },
-        // The cursor's chart's notes and BPM graphs.
         element(Source::JudgeGraph(0), [NOTES_AT[0], NOTES_AT[1], 300, 60]),
         element(Source::BpmGraph(0), [BPM_AT[0], BPM_AT[1], 300, 60]),
-        // The tenth target before the chosen one (S10-44).
         element(Source::Text(2), [500, 110, 200, 20]),
     ];
     let hover = HoverRect {
@@ -253,8 +220,6 @@ fn skin() -> Fx {
                     }),
                     hover: Some(hover),
                     search: false,
-                    // Its region sampled each frame, as an imported
-                    // stretched image's.
                     region: Some(rect([1_300, 0, 100, 40])),
                 },
                 PointerDef {
@@ -320,8 +285,6 @@ fn skin() -> Fx {
     Fx::new(skin)
 }
 
-/// The application's readouts of the frame at `ms`: every one moving with
-/// it.
 fn app(ms: i64) -> AppReadouts {
     let k = u8::try_from(ms / 16 % 60).unwrap();
     AppReadouts {
@@ -338,7 +301,6 @@ fn app(ms: i64) -> AppReadouts {
     }
 }
 
-/// The settings of the frame at `ms`: every one moving with it.
 fn settings(ms: i64) -> SelectionSettings {
     let k = u32::try_from(ms / 16).unwrap();
     SelectionSettings {
@@ -384,7 +346,6 @@ fn settings(ms: i64) -> SelectionSettings {
     }
 }
 
-/// The array the chart tables describe.
 const KEY: ChartKey = ChartKey {
     renderer: 1,
     installation: 2,
@@ -392,8 +353,6 @@ const KEY: ChartKey = ChartKey {
     generation: 4,
 };
 
-/// The chart table of the frame at `ms`: in turn one of the live array, none,
-/// and one of another array.
 fn chart_table(ms: i64) -> Option<ChartTable> {
     let uv = |native| ChartUv {
         uv: FrameUv {
@@ -459,7 +418,6 @@ fn a_selection_build_allocates_nothing() {
     for cursor in [0_usize, 5, 20, 39] {
         let mut v = view(rows.clone(), Some(cursor));
         v.position = ratio(u64::try_from(cursor).unwrap(), 39);
-        // The player's totals, filled with the view's fields.
         v.totals = skin_model::PlayerTotals {
             plays: 7 + u64::try_from(cursor).unwrap(),
             clears: 3,
@@ -480,17 +438,13 @@ fn a_selection_build_allocates_nothing() {
                 max_combo: 190,
                 play: skin_model::BestPlay { tally, notes: 230 },
             });
-            // Each cursor's chart its own graphs.
             c.graphs = Some(graphs(200_000 + 10_000 * i64::try_from(cursor).unwrap()));
         }
-        // The same view without a best, made before any count.
         let mut bare = v.clone();
         if let Some(c) = bare.selected.as_mut() {
             c.best = None;
             c.clears = 0;
         }
-        // The labels every view takes, the target names among them: the
-        // player's own, the same each view.
         let labels = skin_model::SelectionLabels {
             targets: skin_model::TargetNames {
                 chosen: "MAX".to_owned(),
@@ -505,14 +459,10 @@ fn a_selection_build_allocates_nothing() {
         fx.skin
             .attach_selection_text(&mut fx.sel, texts, row_texts)
             .unwrap();
-        // One build outside the count: the batch reaches its size, the
-        // chart images drawn.
         fx.sel.set_chart_images(chart_table(0));
         fx.sel.set_chart_live(Some(KEY));
         fx.frame(0);
         assert_eq!(fx.batch.quads().iter().filter(|q| q.layer == 9).count(), 2);
-        // A chart row draws both graphs; a folder or the all-charts row
-        // neither.
         let in_graphs = |fx: &Fx, [x, y]: [i32; 2]| {
             fx.batch
                 .quads()
@@ -529,9 +479,6 @@ fn a_selection_build_allocates_nothing() {
             "{cursor}: the notes graph"
         );
         assert_eq!(in_graphs(&fx, BPM_AT) > 0, drawn, "{cursor}: the BPM graph");
-        // A view change, its strings' capacity reached: the fields, the
-        // best play's numbers and the bars' ratios are filled in place.
-        // The labels are made before the count, as the player keeps its own.
         total += counted(|| {
             for view in [&bare, &v] {
                 fx.skin
@@ -556,8 +503,6 @@ fn a_selection_build_allocates_nothing() {
         }
     }
     assert_eq!(total, 0);
-    // Row text in a bitmap font: laid out at the view, drawn glyph by
-    // glyph without allocating.
     let (_dir, skin) = selection_support::bitmap_list(5, 2);
     let mut fx = Fx::new(skin);
     let mut bitmap_total = 0;
@@ -578,9 +523,6 @@ fn a_selection_build_allocates_nothing() {
         }
     }
     assert_eq!(bitmap_total, 0);
-    // Pointer input over 30 chart rows and 30 folder rows whose paths are
-    // 260 bytes: a press names a row by its fixed-size identity, never its
-    // path.
     let mut fx = crate::skin();
     let long = |i: usize| PathBuf::from(format!("{}{i:03}", "p".repeat(257)));
     let rows: Vec<_> = (0..60)
@@ -603,8 +545,6 @@ fn a_selection_build_allocates_nothing() {
     let mut pointer_total = 0;
     let (mut actions, mut drags) = (0, 0);
     let mut hits = [0_u32; 2];
-    // The cursor at 11 puts chart rows 0 to 23 in the slots, at 41 folder
-    // rows 30 to 53.
     for (cursor, kind, first) in [(11, RowRefKind::Chart, 0), (41, RowRefKind::Folder, 30)] {
         let mut v = view(rows.clone(), Some(cursor));
         v.position = ratio(u64::try_from(cursor).unwrap(), 59);
@@ -617,7 +557,6 @@ fn a_selection_build_allocates_nothing() {
             .unwrap();
         fx.frame(0);
         pointer_total += counted(|| {
-            // The pointer in and out of the hover rects, frame by frame.
             for k in 0..100_u16 {
                 let x = if k % 2 == 0 { 1_350.0 } else { 1_500.0 };
                 fx.pointer = Some([x, 20.0 + f32::from(k % 20)]);
@@ -629,7 +568,6 @@ fn a_selection_build_allocates_nothing() {
                     actions += 1;
                 }
             }
-            // 50 presses on the rows, slot by slot.
             for k in 0..50_u16 {
                 let slot = k % 24;
                 let want = PointerHit::Row {
@@ -645,7 +583,6 @@ fn a_selection_build_allocates_nothing() {
                     hits[usize::from(kind == RowRefKind::Folder)] += 1;
                 }
             }
-            // 25 drags along the list's slider.
             for k in 0..25_u16 {
                 let at = [910.0, 20.0 + 10.0 * f32::from(k)];
                 if fx.skin.drag_at(&fx.sel, at, fx.target).is_some() {
@@ -657,8 +594,6 @@ fn a_selection_build_allocates_nothing() {
     assert_eq!(pointer_total, 0);
     assert_eq!((actions, hits, drags), (100, [50, 50], 50));
     assert_eq!(size_of::<RowRef>(), 16);
-    // The positive controls: the counter sees an allocation on this thread
-    // (design.md "Scope of No Allocation"), and a free.
     assert!(
         counted(|| {
             std::hint::black_box(vec![0_u8; 1]);

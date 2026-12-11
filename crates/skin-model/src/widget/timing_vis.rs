@@ -19,60 +19,37 @@ use crate::pixmap::{Rgba8, over};
 use crate::play::{OFFSET_SLOTS, Offsets};
 use crate::quad::QuadBatch;
 
-/// The widest judge range either side of 0, in ms.
 pub const MAX_JUDGE_WIDTH: u32 = 1_000;
-/// The lines a visualizer draws at most: one per ring slot.
 const LINES: u32 = 100;
 const _: () = assert!(LINES as usize == OFFSET_SLOTS);
-/// The grid lines' colour: black at a quarter.
 const GRID: [f32; 4] = [0.0, 0.0, 0.0, 0.25];
 
-/// A timing visualizer as a front end builds it. Its element's track places
-/// the band and gives its colour, alpha and angle, which the lines ignore.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TimingVisualizerDef {
-    /// The ms either side of 0 the band spans, 1 to [`MAX_JUDGE_WIDTH`].
     pub judge_width: u32,
-    /// The source's `width`, in reference pixels: a ms moves a line
-    /// `width / (2·jw + 1)` of them.
     pub width: u32,
-    /// The lines' width in reference pixels, 1 to 4.
     pub line_width: u32,
     pub line: Rgba8,
     pub center: Rgba8,
-    /// PERFECT, GREAT, GOOD, BAD and the empty POOR range's colours; a
-    /// transparent one leaves its band clear.
     pub bands: [Rgba8; 5],
-    /// Lines shrink with age, centred.
     pub decay: bool,
-    /// A white image the band's runs and the lines tint.
     pub solid: u32,
 }
 
 impl TimingVisualizerDef {
-    /// The band's texels.
     const fn texels(&self) -> u32 {
         2 * self.judge_width + 1
     }
 
-    /// The grid lines: every 10th texel from `jw % 10`.
     const fn grid_lines(&self) -> u32 {
         (self.texels() - 1 - self.judge_width % 10) / 10 + 1
     }
 
-    /// The quads one frame pushes at worst: the band's runs (11 colour
-    /// intervals, each grid line cutting one in two and adding itself),
-    /// then a line per slot.
     #[must_use]
     pub const fn quads(&self) -> u32 {
         11 + 2 * self.grid_lines() + LINES
     }
 
-    /// The band's texel runs, each `[y0, y1)` texels across, for the key
-    /// judge areas `areas` (none draws
-    /// every band clear): the centre texel, each window's added texels
-    /// outward in turn, then the grid lines over them, each texel composed
-    /// over transparent.
     pub(crate) fn band(&self, areas: Option<[[i16; 2]; 5]>) -> Box<[Run]> {
         let jw = i64::from(self.judge_width);
         let n = self.texels();
@@ -123,24 +100,19 @@ impl TimingVisualizerDef {
     }
 }
 
-/// A timing visualizer as a build draws it.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct TimingVisualizer {
     pub(crate) def: TimingVisualizerDef,
     pub(crate) solid: ImageRef,
 }
 
-/// What one timing visualizer's frame reads besides its element's.
 pub(crate) struct TimingDraw<'a> {
     pub(crate) at: Frame<'a>,
-    /// The band's texel runs, prepared with the attempt.
     pub(crate) band: &'a [Run],
     pub(crate) offsets: Offsets<'a>,
 }
 
 impl TimingVisualizer {
-    /// Draws the band under the brush, unless its alpha is 0, then every
-    /// slot's offset within `±jw`, oldest first.
     pub(crate) fn draw(
         &self,
         d: &TimingDraw<'_>,
@@ -153,7 +125,6 @@ impl TimingVisualizer {
         };
         let def = &self.def;
         let filter = self.solid.filter;
-        // The source draws nothing of the band at alpha 0.
         if brush.color[3] > 0.0 {
             let region @ [px, py, pw, ph] = super::judge_graph::placed(rect, brush);
             let pivot = super::judge_graph::drawn_pivot(region, None, brush.pivot);
@@ -224,7 +195,6 @@ mod tests {
         }
     }
 
-    /// 31 grid lines at jw 150, from texel 0; 201 at jw 1 000.
     #[test]
     fn the_grid_counts_its_lines() {
         assert_eq!(def(150).grid_lines(), 31);

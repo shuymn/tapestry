@@ -1,8 +1,3 @@
-//! A [`Root`] reads and lists only inside the skin folder: names are
-//! checked before they are normalised, `..` may not step above the folder,
-//! links are followed and must stay inside, reads and listings are bounded
-//! before any content is read or any entry examined.
-
 mod image_support;
 
 use std::fs::{self, File};
@@ -41,7 +36,6 @@ fn names_resolve_inside_the_folder_after_normalising() {
         root.read("..", 16).unwrap_err(),
         RootError::Underflow
     ));
-    // A name that normalises to the folder itself is no file.
     assert!(matches!(
         root.read("play/..", 16).unwrap_err(),
         RootError::NotAFile
@@ -105,8 +99,6 @@ fn links_are_followed_and_must_stay_inside() {
         Err(RootError::Escapes)
     ));
     assert_eq!(root.read("in/real.json", 16).unwrap().0, b"in");
-    // An outward folder is refused before it is enumerated: a budget of
-    // zero entries would fail on its first entry.
     assert!(matches!(root.list("out", 0), Err(RootError::Escapes)));
     let inner = root.list("in", 16).unwrap();
     assert!(inner.entries.iter().any(|e| e.name == "real.json"));
@@ -117,7 +109,6 @@ fn links_are_followed_and_must_stay_inside() {
         std::os::unix::fs::symlink(skin.join("real.json"), skin.join("g.json")).unwrap();
         let (bytes, id) = root.read("g.json", 16).unwrap();
         assert_eq!(bytes, b"in");
-        // The identity is the canonical file, not the name.
         assert_eq!(id, root.read("real.json", 16).unwrap().1);
         assert_eq!(id.name(), "g.json");
     }
@@ -179,8 +170,6 @@ fn a_listing_counts_every_entry_before_examining_it() {
 fn reads_are_bounded_before_reading() {
     let d = dir();
     write(d.path(), "cap.json", &[b' '; 64]);
-    // Sparse files: their length, not their blocks. Zeros would read back
-    // as content, and reading a terabyte would not finish.
     File::create(d.path().join("over.json"))
         .unwrap()
         .set_len(65)
@@ -249,22 +238,12 @@ fn a_fifo_is_refused_without_opening_it() {
     }
 }
 
-/// What reading `name` gave: the bytes, or the refusal's variant.
 fn outcome(root: &Root, name: &str) -> Result<Vec<u8>, String> {
     root.read(name, 64)
         .map(|(bytes, _)| bytes)
         .map_err(|e| format!("{e:?}"))
 }
 
-/// A name is walked from the folder one component at a time, each link
-/// judged by its own target before anything below it is looked at
-/// (design.md "Threat Model" T08). An outward link refuses its name
-/// whatever lies beyond it: a way back inside, an absent entry, a
-/// dangling child outside, or nothing, also below nested folders; an
-/// inward link is followed; an unresolved one (missing target, a target
-/// asking for a child under a file, a chain over the hop cap, a loop)
-/// is `Dangling`; a name is `Missing` only when its own components run
-/// into an absent entry or a file.
 // Covers: T08
 #[test]
 fn a_name_is_walked_from_the_folder_and_stops_at_an_outward_link() {
@@ -274,13 +253,10 @@ fn a_name_is_walked_from_the_folder_and_stops_at_an_outward_link() {
     write(&skin, "real/x.lua", b"inside");
     fs::create_dir_all(skin.join("a/b")).unwrap();
     write(&ext, "x.lua", b"outside");
-    // O and N: outward links, at the top and below two real folders; the
-    // outside holds a way back in and a dangling child (D).
     link_dir(&skin.join("out"), &ext);
     link_dir(&skin.join("a").join("b").join("out"), &ext);
     link_dir(&ext.join("back"), &skin.join("real"));
     link_dir(&ext.join("gone"), &ext.join("nothing"));
-    // I, ID, R, F.
     link_dir(&skin.join("in"), &skin.join("real"));
     link_dir(&skin.join("gone"), &skin.join("nothing"));
     link_dir(&skin.join("return"), &skin.join("out").join("back"));
@@ -289,7 +265,6 @@ fn a_name_is_walked_from_the_folder_and_stops_at_an_outward_link() {
         &skin.join("real").join("x.lua").join("child"),
     );
     link_dir(&skin.join("tofile"), &skin.join("real").join("x.lua"));
-    // L: 32 links in a chain, 33, a self-loop and a two-link loop.
     for (prefix, n) in [("c", 32), ("d", 33)] {
         for i in 0..n {
             let target = if i + 1 == n {
@@ -363,8 +338,6 @@ fn a_name_is_walked_from_the_folder_and_stops_at_an_outward_link() {
     assert!(matches!(root.list("a/b/out", 16), Err(RootError::Escapes)));
 }
 
-/// A file link `link` to the target spelled `target` (`/` separators,
-/// written with `\` on Windows), relative or absolute as spelled.
 fn file_link(link: &Path, target: &str) {
     #[cfg(windows)]
     std::os::windows::fs::symlink_file(target.replace('/', "\\"), link).unwrap();
@@ -372,8 +345,6 @@ fn file_link(link: &Path, target: &str) {
     std::os::unix::fs::symlink(target, link).unwrap();
 }
 
-/// A folder link `link` to the relative target `target`, as
-/// [`file_link`] spells it.
 fn folder_link(link: &Path, target: &str) {
     #[cfg(windows)]
     std::os::windows::fs::symlink_dir(target.replace('/', "\\"), link).unwrap();
@@ -381,22 +352,6 @@ fn folder_link(link: &Path, target: &str) {
     std::os::unix::fs::symlink(target, link).unwrap();
 }
 
-/// A skin folder `skin` beside `ext`, whose link targets put a `..` after
-/// a component the walk must judge first:
-/// - `probe` -> `out/../x.lua`, `out` an outward link to `ext/sub`: on
-///   Unix the system reads `ext/x.lua` through it;
-/// - `miss` -> `missing/../x.lua`, `missing` absent;
-/// - `up` -> `../ext/x.lua`, above the folder;
-/// - `deep` -> `sub/../../ext/x.lua`, `sub` an inward link to `a/b`:
-///   the walk reaches the folder's own `ext/x.lua`, and so does Unix;
-///   Windows resolves the spelling, which leads to the outside `ext/x.lua`;
-/// - `a/rel` -> `../real`, an ordinary inward target;
-/// - on Unix, `bs` -> the literal `real\x.lua`, beside an entry named
-///   `real\x.lua` that links to the outside `ext/x.lua`: a name's `\` is a
-///   separator, so the walk reaches the inside `real/x.lua`, while the
-///   system follows the backslash-named entry out of the folder.
-///
-/// `outside` says whether the outside `ext/x.lua` exists.
 fn dot_dot_links(outside: bool) -> (TempDir, std::path::PathBuf) {
     let outer = dir();
     let skin = outer.path().join("skin");
@@ -424,11 +379,6 @@ fn dot_dot_links(outside: bool) -> (TempDir, std::path::PathBuf) {
     (outer, skin)
 }
 
-/// A link target's `..` steps up only once the components before it are
-/// walked, so an outward link before it refuses the name whatever lies
-/// outside, and a `..` above the folder leads out of it; an ordinary
-/// inward `../real` and a `..` after an inward link stay admitted
-/// (design.md "Threat Model" T08).
 // Covers: T08
 #[test]
 fn a_target_steps_up_only_after_the_link_before_it_is_judged() {
@@ -470,9 +420,6 @@ fn a_target_steps_up_only_after_the_link_before_it_is_judged() {
     }
 }
 
-/// An unresolved component before a target's `..` leaves the link
-/// unresolved, though the spelling would cancel it (design.md "Threat
-/// Model" T08).
 // Covers: T08
 #[test]
 fn an_unresolved_component_before_a_dot_dot_is_dangling() {
@@ -481,10 +428,6 @@ fn an_unresolved_component_before_a_dot_dot_is_dangling() {
     assert_eq!(outcome(&root, "miss"), Err("Dangling".to_owned()));
 }
 
-/// A listing keeps a link by its walk and describes it by the path the
-/// walk reached, so it is the same whether the outside file exists or
-/// not: the outward and unresolved `..` links are left out, the inward
-/// ones kept (design.md "Threat Model" T08).
 // Covers: T08
 #[test]
 fn a_listing_of_links_does_not_depend_on_what_lies_outside() {
@@ -511,8 +454,6 @@ fn a_listing_of_links_does_not_depend_on_what_lies_outside() {
         assert!(top.contains(&entry("deep", false)), "{top:?}");
         assert!(top.contains(&entry("sub", true)), "{top:?}");
         assert!(a.contains(&entry("rel", true)), "{a:?}");
-        // Kept by its walk, described by the inside file it reached; the
-        // backslash-named entry it shadows leads out and is left out.
         #[cfg(unix)]
         {
             assert!(top.contains(&entry("bs", false)), "{top:?}");
@@ -522,10 +463,6 @@ fn a_listing_of_links_does_not_depend_on_what_lies_outside() {
     assert_eq!(listings.first(), listings.last());
 }
 
-/// A skin movie's file is opened as a read checks a name (design.md
-/// "Rendering and Skins", skin movies): inside the folder after its links,
-/// a regular file, never `..`, an absolute name or a link out; the handle
-/// reads the file and the identity is its canonical path.
 #[test]
 fn a_movie_is_opened_inside_the_folder_as_a_read_checks_it() {
     use std::io::Read as _;

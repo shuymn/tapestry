@@ -1,11 +1,3 @@
-//! The cursor's chart's images on a selection frame (S10-12): a chart
-//! image element draws the stage file or banner of the table set, keyed to
-//! the selection installation's array (nothing with no table, an absent
-//! one, or another array's), its stretch met against the image's native
-//! size; `selected.stagefile` and `selected.banner` read the table set,
-//! written after the view's fields, which never move the settings or the
-//! application's readouts.
-
 mod selection_support;
 
 use skin_model::chart_image::{ChartImage, ChartKey, ChartStretch, ChartTable, ChartUv};
@@ -20,7 +12,6 @@ const KEY: ChartKey = ChartKey {
     generation: 4,
 };
 
-/// A 640×480 stage file and a 300×80 banner on chart layer 9.
 const STAGE: ChartUv = ChartUv {
     uv: FrameUv {
         uv: [0.0, 0.0, 0.156_25, 0.117_187_5],
@@ -50,9 +41,6 @@ fn chart_image(which: ChartImage, stretch: ChartStretch, r: [i32; 4]) -> skin_mo
     )
 }
 
-/// The stage file (stretch 4) and the banner (stretch 1), a mark at y 50
-/// while the stage file is not drawable (190) and one at y 60 while the
-/// banner is (193).
 fn skin() -> Fx {
     let mark = |y: i32, when: &str| {
         let mut e = element(Source::Image(0), [0, y, 8, 8]);
@@ -74,7 +62,6 @@ fn skin() -> Fx {
     )
 }
 
-/// The rects drawn from `uv` on layer 9.
 fn drawn(fx: &Fx, uv: ChartUv) -> Vec<[f32; 4]> {
     fx.batch
         .quads()
@@ -100,8 +87,6 @@ fn place(stretch: ChartStretch, r: [i32; 4], native: [u32; 2]) -> [f32; 4] {
     stretch.place(r.map(|v| v as f32), native).0
 }
 
-/// The table's images draw at their placements while it is of the live
-/// array; nothing with none set, an absent one or another array's.
 #[test]
 fn a_selection_frame_draws_the_cursors_chart_images() {
     let mut fx = skin();
@@ -123,7 +108,6 @@ fn a_selection_frame_draws_the_cursors_chart_images() {
         drawn(&fx, BANNER),
         [place(ChartStretch::Fill, BANNER_AT, BANNER.native)]
     );
-    // Another array's table draws nothing, and an unknown live key neither.
     for live in [
         Some(ChartKey {
             generation: 5,
@@ -136,13 +120,11 @@ fn a_selection_frame_draws_the_cursors_chart_images() {
         assert!(drawn(&fx, STAGE).is_empty(), "{live:?}");
         assert!(drawn(&fx, BANNER).is_empty(), "{live:?}");
     }
-    // An unkeyed table neither.
     fx.sel.set_chart_live(Some(KEY));
     fx.sel
         .set_chart_images(Some(ChartTable::new(Some(STAGE), None, Some(BANNER))));
     fx.frame(30);
     assert!(drawn(&fx, STAGE).is_empty());
-    // An absent entry draws nothing; the other still draws.
     fx.sel
         .set_chart_images(Some(ChartTable::new(None, None, Some(BANNER)).keyed(KEY)));
     fx.frame(40);
@@ -150,9 +132,6 @@ fn a_selection_frame_draws_the_cursors_chart_images() {
     assert_eq!(drawn(&fx, BANNER).len(), 1);
 }
 
-/// `selected.stagefile` and `selected.banner` read the table set: each
-/// image it holds, both false with none set, and a view update resets
-/// them until they are written again; conditions read them.
 #[test]
 fn the_image_fields_read_the_table_set() {
     let mut fx = skin();
@@ -189,9 +168,6 @@ fn the_image_fields_read_the_table_set() {
     assert_eq!(fields(&fx), [0, 0], "not current");
 }
 
-/// The image fields sit before the settings: a view update keeps the
-/// settings and the application's readouts at their own slots, and the
-/// fields written after it read the table, leaving both as they were.
 #[test]
 fn the_image_fields_read_before_the_settings() {
     let mut fx = skin();

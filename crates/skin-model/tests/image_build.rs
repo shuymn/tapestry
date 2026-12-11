@@ -1,7 +1,3 @@
-//! Images in a play: each element shows its image's frame at the image's
-//! own cycle timer, with the image's filter and the frame's layer, and a
-//! uv table of another sheet draws nothing.
-
 mod image_support;
 mod play_support;
 
@@ -26,7 +22,6 @@ fn chart() -> Chart {
         .unwrap()
 }
 
-/// Four 2×2 frames side by side, each its own colour.
 fn strip(d: &TempDir) {
     let img = RgbaImage::from_fn(8, 2, |x, _| Rgba([(x / 2) as u8 * 60, 0, 0, 255]));
     save(d.path(), "strip.png", &img);
@@ -50,7 +45,6 @@ fn shows(image: u32, timer: TimerRef) -> ElementDef {
     }
 }
 
-/// The frame each quad shows: the first frame with its uv.
 fn frames(h: &Harness) -> Vec<usize> {
     h.batch
         .quads()
@@ -59,8 +53,6 @@ fn frames(h: &Harness) -> Vec<usize> {
         .collect()
 }
 
-/// Images: a 400 ms cycle on `judge`, the same on `when` 0, and one frame
-/// sampled nearest; each drawn by an element on `ready`.
 fn skin(d: &TempDir) -> Skin {
     strip(d);
     let sheet = Sheet::new(
@@ -90,7 +82,6 @@ fn skin(d: &TempDir) -> Skin {
 fn a_cycle_runs_on_its_images_timer() {
     let d = dir();
     let mut h = Harness::new(skin(&d), &chart(), &full(1_000));
-    // Not started: frame 0, and the elements on `ready` are drawn.
     h.frame(500, &[]);
     assert_eq!(frames(&h), [0, 0, 8]);
     let first = [ev(1_000, judged(1, 0, Judgment::Perfect, Some(0), None, 1))];
@@ -108,7 +99,6 @@ fn a_cycle_runs_on_its_images_timer() {
         assert_eq!(frames(&h)[0], want, "{offset} µs after the judgment");
         assert_eq!(frames(&h)[1], 0, "the `when` cycle is off");
     }
-    // A judgment restarts it at 0.
     h.frame(
         3_000,
         &[ev(3_000, judged(1, 1, Judgment::Perfect, Some(0), None, 2))],
@@ -116,13 +106,11 @@ fn a_cycle_runs_on_its_images_timer() {
     assert_eq!(frames(&h)[0], 0);
     h.frame(3_150, &[]);
     assert_eq!(frames(&h)[0], 1);
-    // A judgment stamped after the frame shows as just started.
     h.frame(
         3_300,
         &[ev(3_350, judged(1, 1, Judgment::Great, Some(0), None, 2))],
     );
     assert_eq!(frames(&h)[0], 0);
-    // The `when` cycle starts on its condition's rising edge.
     h.tally = tally(2);
     h.frame(5_000, &[]);
     assert_eq!(frames(&h)[1], 0);
@@ -157,7 +145,6 @@ fn the_longest_period_at_the_latest_time_stays_in_range() {
     h.frame_us(i64::MIN + 1, &[]);
     assert_eq!(frames(&h), [0]);
     h.frame_us(i64::MAX, &[]);
-    // `ready` started at i64::MIN + 1; the elapsed time saturates.
     let t = i128::from(i64::MAX) % i128::from(MAX_KEY_US);
     let want = usize::try_from(t * 4 / i128::from(MAX_KEY_US)).unwrap();
     assert_eq!(frames(&h), [want]);
@@ -187,13 +174,11 @@ fn a_table_of_another_sheet_draws_nothing() {
     h.frame(0, &[]);
     assert_eq!(h.batch.quads().len(), 3);
     let own = h.uvs.clone();
-    // Another length.
     let one = Skin::new(def(Vec::new(), white_sheet(), Vec::new())).unwrap();
     h.uvs = uvs(&one);
     assert_eq!(h.uvs.frames().len(), 1);
     h.frame(10, &[]);
     assert!(h.batch.quads().is_empty());
-    // The same length from another sheet: the same files loaded again.
     let twin = skin(&d);
     assert_eq!(twin.frame_count(), own.frames().len());
     assert_ne!(twin.sheet().id(), h.skin.sheet().id());

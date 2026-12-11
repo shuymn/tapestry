@@ -1,7 +1,3 @@
-//! Selection skins for the selection tests: a sheet whose every frame has
-//! its own uv, so a quad tells its image and frame apart, the song list and
-//! ratio bar definitions the tests vary, and selection views built in code.
-
 #![allow(dead_code)]
 
 use std::path::{Path, PathBuf};
@@ -23,8 +19,6 @@ use skin_model::{
 #[path = "../shared_folder_support/mod.rs"]
 mod shared_folder;
 
-/// The images, by index: [`PLAIN`] images of one frame each, then a strip
-/// of ten glyphs.
 pub const PLAIN: u32 = 24;
 pub const DIGITS: u32 = PLAIN;
 pub const IMAGES: u32 = PLAIN + 1;
@@ -40,13 +34,10 @@ pub const REGIONS: [RegionDef; Region::COUNT] = [RegionDef {
     optional: false,
 }; Region::COUNT];
 
-/// Each image's frames.
 pub fn frames_of(i: u32) -> u16 {
     if i == DIGITS { 10 } else { 1 }
 }
 
-/// A folder of the images and a font under the target's test folder,
-/// shared by every test process ([`shared_folder`]).
 fn root() -> &'static Path {
     static ROOT: OnceLock<PathBuf> = OnceLock::new();
     ROOT.get_or_init(|| {
@@ -56,13 +47,11 @@ fn root() -> &'static Path {
                 (format!("{i}.png"), shared_folder::png(&image))
             })
             .collect();
-        // A font file the sheet admits by its header alone.
         files.push(("o.ttf".to_owned(), vec![0, 1, 0, 0]));
         shared_folder::folder("skin-model-selection", &files)
     })
 }
 
-/// [`sheet`] with the outline font file `o.ttf` as font 0.
 pub fn sheet_with_font() -> Sheet {
     sheet()
         .with_fonts(vec![skin_model::FontDef {
@@ -71,7 +60,6 @@ pub fn sheet_with_font() -> Sheet {
         .unwrap()
 }
 
-/// The sheet: image `i` is file `i`, cut into its frames.
 pub fn sheet() -> Sheet {
     Sheet::new(
         root(),
@@ -94,7 +82,6 @@ pub fn sheet() -> Sheet {
     .unwrap()
 }
 
-/// The image and frame of a quad by its uv; `None` for a text line.
 pub fn frame_of(uvs: &UvTable, q: &Quad) -> Option<(u32, u16)> {
     let mut first = 0;
     for i in 0..IMAGES {
@@ -111,12 +98,10 @@ pub fn frame_of(uvs: &UvTable, q: &Quad) -> Option<(u32, u16)> {
     None
 }
 
-/// A track of `keys`, each `(ms, [x, y, w, h])`, linear, holding after.
 pub fn keys(keys: &[(i64, [i32; 4])]) -> Track {
     keys_ending(keys, End::Hold)
 }
 
-/// A track of `keys` ending as `end`.
 pub fn keys_ending(keys: &[(i64, [i32; 4])], end: End) -> Track {
     let defs: Vec<KeyDef> = keys
         .iter()
@@ -132,7 +117,6 @@ pub fn keys_ending(keys: &[(i64, [i32; 4])], end: End) -> Track {
     Track::new(&defs, Ease::Linear, end).unwrap()
 }
 
-/// A still track over `r`.
 pub fn rect(r: [i32; 4]) -> Track {
     keys(&[(0, r)])
 }
@@ -145,7 +129,6 @@ pub fn int(src: &str) -> Program {
     compile(src, &Scope::new(&SELECTION), Ty::Int).unwrap()
 }
 
-/// A part over `r` on `screen`.
 pub fn part(r: [i32; 4]) -> PartDef {
     PartDef {
         track: rect(r),
@@ -156,7 +139,6 @@ pub fn part(r: [i32; 4]) -> PartDef {
     }
 }
 
-/// A placement over `r` showing `image` for every row style.
 pub fn placement(image: u32, r: [i32; 4]) -> PlacementDef {
     PlacementDef {
         part: part(r),
@@ -164,7 +146,6 @@ pub fn placement(image: u32, r: [i32; 4]) -> PlacementDef {
     }
 }
 
-/// An element drawing `source` over `r` on `screen`.
 pub fn element(source: Source, r: [i32; 4]) -> ElementDef {
     ElementDef {
         source,
@@ -177,12 +158,10 @@ pub fn element(source: Source, r: [i32; 4]) -> ElementDef {
     }
 }
 
-/// The song list element: its track only colors it.
 pub fn list_element() -> ElementDef {
     element(Source::SongList, [0, 0, 0, 0])
 }
 
-/// A digits strip of `cells` over the glyph image.
 pub fn digits(cells: u8) -> DigitsDef {
     DigitsDef {
         image: DIGITS,
@@ -195,9 +174,6 @@ pub fn digits(cells: u8) -> DigitsDef {
     }
 }
 
-/// A song list of `slots` placements 100 apart vertically, each 50 tall,
-/// the unselected on image 0 and the selected on image 1, its center at
-/// `center`, without styles.
 pub fn list(slots: usize, center: u8) -> SongListDef {
     SongListDef {
         placements: (0..slots)
@@ -218,7 +194,6 @@ pub fn list(slots: usize, center: u8) -> SongListDef {
     }
 }
 
-/// A lamp style per key, each on its own image (2 + key), over `r`.
 pub fn lamps(r: [i32; 4]) -> [Option<ImagePartDef>; LampKey::COUNT] {
     std::array::from_fn(|k| {
         Some(ImagePartDef {
@@ -228,7 +203,6 @@ pub fn lamps(r: [i32; 4]) -> [Option<ImagePartDef>; LampKey::COUNT] {
     })
 }
 
-/// A label style per label, each on its own image (10 + label), over `r`.
 pub fn labels(r: [i32; 4]) -> [Option<ImagePartDef>; RowLabel::COUNT] {
     std::array::from_fn(|l| {
         Some(ImagePartDef {
@@ -238,8 +212,6 @@ pub fn labels(r: [i32; 4]) -> [Option<ImagePartDef>; RowLabel::COUNT] {
     })
 }
 
-/// A level style per difficulty, each a strip of `cells`, over `r` moved
-/// 1 000 right per difficulty.
 pub fn levels(r: [i32; 4], cells: u8) -> [Option<LevelDef>; LEVEL_STYLES] {
     std::array::from_fn(|d| {
         let [x, y, w, h] = r;
@@ -250,7 +222,6 @@ pub fn levels(r: [i32; 4], cells: u8) -> [Option<LevelDef>; LEVEL_STYLES] {
     })
 }
 
-/// A row text style in the default font over `r`.
 pub fn row_text(r: [i32; 4]) -> RowTextDef {
     RowTextDef {
         part: part(r),
@@ -260,9 +231,6 @@ pub fn row_text(r: [i32; 4]) -> RowTextDef {
     }
 }
 
-/// A sheet of one 2×2 image (image 0) and a bitmap font (font 0: `A` and
-/// `B`, 4 wide and advancing 5, on one 16×16 page), its files in a new
-/// folder that must live while the sheet is read or drawn.
 pub fn bitmap_sheet() -> (tempfile::TempDir, Sheet) {
     use skin_model::{Root, SheetBuilder};
     let dir = tempfile::tempdir().unwrap();
@@ -301,10 +269,6 @@ pub fn bitmap_sheet() -> (tempfile::TempDir, Sheet) {
     (dir, b.finish())
 }
 
-/// A song list of `slots` placements centered at `center` over a sheet of
-/// one image and a bitmap font (`A` and `B`, 4 wide and advancing 5), its
-/// chart rows' text in that font 20 above each placement's bottom; the
-/// folder must live while the skin draws.
 pub fn bitmap_list(slots: usize, center: u8) -> (tempfile::TempDir, Skin) {
     let (dir, sheet) = bitmap_sheet();
     let image = 0;
@@ -330,7 +294,6 @@ pub fn bitmap_list(slots: usize, center: u8) -> (tempfile::TempDir, Skin) {
     (dir, skin)
 }
 
-/// A selection skin of `elements` with `widgets` and `sel`.
 pub fn load(
     elements: Vec<ElementDef>,
     widgets: WidgetDefs,
@@ -339,7 +302,6 @@ pub fn load(
     Skin::new_selection(skin_def(elements, widgets), sel)
 }
 
-/// A fixed-canvas definition of `elements` with `widgets` over [`sheet`].
 pub fn skin_def(elements: Vec<ElementDef>, widgets: WidgetDefs) -> SkinDef {
     SkinDef {
         fit: Fit::Fixed,
@@ -364,7 +326,6 @@ pub fn uvs(skin: &Skin) -> UvTable {
         .1
 }
 
-/// The player's labels the tests pass.
 pub fn labels_of() -> SelectionLabels {
     SelectionLabels {
         all_charts: "ALL".to_owned(),
@@ -373,11 +334,8 @@ pub fn labels_of() -> SelectionLabels {
     }
 }
 
-/// A drawn quad: its image and frame, `None` for a text line, and its
-/// rect.
 pub type Drawn = (Option<(u32, u16)>, [f32; 4]);
 
-/// A selection skin with its state, uv table and batch.
 pub struct Fx {
     pub skin: Skin,
     pub sel: Selection,
@@ -386,9 +344,7 @@ pub struct Fx {
     pub target: [u32; 2],
     pub layout: Layout,
     pub timers: SelectionTimers,
-    /// The application's readouts each frame gives.
     pub app: AppReadouts,
-    /// The pointer each frame gives, in target pixels.
     pub pointer: Option<[f32; 2]>,
 }
 
@@ -418,7 +374,6 @@ impl Fx {
             .unwrap();
     }
 
-    /// Builds the frame at `ms`.
     pub fn frame(&mut self, ms: i64) {
         self.batch.clear();
         let frame = SelectionFrame {
@@ -434,7 +389,6 @@ impl Fx {
             .unwrap();
     }
 
-    /// The quads drawn: image, frame and rect.
     pub fn drawn(&self) -> Vec<Drawn> {
         self.batch
             .quads()
@@ -443,7 +397,6 @@ impl Fx {
             .collect()
     }
 
-    /// The images drawn, in order.
     pub fn images(&self) -> Vec<u32> {
         self.drawn()
             .into_iter()
@@ -452,7 +405,6 @@ impl Fx {
     }
 }
 
-/// A chart row titled `title`.
 pub fn chart(title: &str) -> RowView {
     RowView {
         key: RowKey::Chart(PathBuf::from(format!("{title}.bms"))),
@@ -470,7 +422,6 @@ pub fn chart(title: &str) -> RowView {
     }
 }
 
-/// A folder row named `name` holding `charts`.
 pub fn folder(name: &str, charts: u32) -> RowView {
     RowView {
         key: RowKey::Folder(skin_model::FolderId::new(PathBuf::from(name))),
@@ -480,7 +431,6 @@ pub fn folder(name: &str, charts: u32) -> RowView {
     }
 }
 
-/// The "all charts" row of `charts`.
 pub fn all(charts: u32) -> RowView {
     RowView {
         key: RowKey::All,
@@ -489,8 +439,6 @@ pub fn all(charts: u32) -> RowView {
     }
 }
 
-/// A summary of `taps`, `longs` and `mines` lasting `length_s`, its
-/// tempos `min` to `max` BPM.
 pub fn summary(
     taps: u32,
     longs: u32,
@@ -512,8 +460,6 @@ pub fn summary(
     }
 }
 
-/// A view of `rows`, the cursor on `cursor`, the selected chart from that
-/// row when it is a chart, with `max_ex` and `summary`.
 pub fn view(rows: Vec<RowView>, cursor: Option<usize>) -> SelectionView {
     let selected = cursor
         .and_then(|c| rows.get(c))
@@ -555,7 +501,6 @@ pub fn view(rows: Vec<RowView>, cursor: Option<usize>) -> SelectionView {
     }
 }
 
-/// [`RowFeatures`] with long notes and mines as given, under LN.
 pub fn features(long_notes: bool, mines: bool) -> Option<RowFeatures> {
     Some(RowFeatures {
         long_notes,
@@ -564,7 +509,6 @@ pub fn features(long_notes: bool, mines: bool) -> Option<RowFeatures> {
     })
 }
 
-/// An exact ratio.
 pub fn ratio(n: u64, d: u64) -> Option<Ratio> {
     Ratio::new(n, d)
 }

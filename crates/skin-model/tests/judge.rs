@@ -1,11 +1,3 @@
-//! The `judge` widget: what drives it, the combo and the shift, the slots
-//! and their fallbacks, the parts' timers, edges, blends and visibility,
-//! its region and logical box, and its load errors.
-//!
-//! Unless stated: the grade key `(800, 500, 200, 80)` on `judge`, a combo
-//! of 4 ten-glyph cells, centred, blank-padded, space 0, at the relative
-//! key `(210, 10, 20, 60)`, with the shift.
-
 mod lanes_support;
 mod play_support;
 mod widget_support;
@@ -35,7 +27,6 @@ fn strip() -> DigitsDef {
     }
 }
 
-/// Every grade image, and a combo on GREAT.
 fn judge() -> JudgeDef {
     let mut j = judge_all(GRADE_KEY);
     j.combos[JudgeSlot::Great.index()] = Some(combo(strip(), COMBO_KEY));
@@ -53,7 +44,6 @@ fn skin_of(j: JudgeDef) -> Skin {
     .unwrap()
 }
 
-/// What a frame drew: per quad its image, frame and rect.
 fn quads(h: &Harness) -> Vec<(u32, u16, [f32; 4])> {
     drawn(h)
         .into_iter()
@@ -79,12 +69,8 @@ fn nothing_shows_before_the_first_judgment() {
 #[test]
 fn the_grade_moves_left_by_half_the_drawn_combo() {
     let mut h = harness(skin_of(judge()));
-    // The snapshot's combo, not the event's.
     h.tally = tally(123);
     h.frame(0, &[judgment(0, Judgment::Great, 10)]);
-    // One blank cell, centred: cells 1–3 at 1010 + 20·j − 10. The drawn
-    // width is 60, so the grade moves 30; the full cells' 80 would give
-    // 760.
     let y = 510.0;
     assert_eq!(
         quads(&h),
@@ -105,8 +91,6 @@ fn the_grade_moves_left_by_half_the_drawn_combo() {
 
 #[test]
 fn moved_combo_glyphs_keep_the_baseline_shift() {
-    // Rows 1–3 move and grow the drawn cells 1–3; the grade still moves
-    // by half the 60 px baseline width.
     let grow = |j: i32| DigitOffset {
         dx: 5 * j,
         dy: -j,
@@ -137,7 +121,6 @@ fn moved_combo_glyphs_keep_the_baseline_shift() {
 
 #[test]
 fn a_full_gauge_combo_falls_back_with_its_offsets() {
-    // PERFECT's combo stands in for the full-gauge slot, its rows with it.
     let mut j = judge_all(GRADE_KEY);
     j.combos[0] = Some(combo(
         DigitsDef {
@@ -151,7 +134,6 @@ fn a_full_gauge_combo_falls_back_with_its_offsets() {
     h.gauges[0].value = GaugeValue::FULL;
     h.frame(0, &[ev(0, gauge_effect(0, GaugeValue::FULL))]);
     h.frame(10, &[judgment(10, Judgment::Perfect, 7)]);
-    // One digit of four cells, centred: cell 3 at 1010 + 60 − 30.
     assert_eq!(
         quads(&h),
         [
@@ -166,7 +148,6 @@ fn a_combo_of_0_shows_nothing_and_shifts_nothing() {
     let mut h = harness(skin_of(judge()));
     h.tally = tally(11);
     h.frame(0, &[judgment(0, Judgment::Great, 10)]);
-    // The slot shows its combo above 0.
     assert_eq!(quads(&h).len(), 3);
     assert_eq!(
         quads(&h)[..2].iter().map(|q| q.1).collect::<Vec<_>>(),
@@ -188,12 +169,10 @@ fn perfect_at_a_full_gauge_uses_its_own_slot() {
     full(&mut h);
     h.frame(10, &[judgment(10, Judgment::Perfect, 1)]);
     assert_eq!(quads(&h)[0].0, GRADE + 6);
-    // Without the full gauge, PERFECT's own.
     h.gauges[0].value = GaugeValue(0);
     h.frame(20, &[ev(20, gauge_effect(0, GaugeValue(0)))]);
     assert_eq!(h.start(timer::GAUGE_MAX), None);
     assert_eq!(quads(&h)[0].0, GRADE);
-    // Without the slot, PERFECT's.
     let mut j = judge();
     j.grades[JudgeSlot::PerfectAtMax.index()] = None;
     let mut h = harness(skin_of(j));
@@ -221,11 +200,9 @@ fn the_grade_and_the_combo_fall_back_independently() {
         h.frame(10, &[judgment(10, Judgment::Perfect, 7)]);
         quads(&h).into_iter().map(|(i, ..)| i).collect::<Vec<_>>()
     };
-    // Image 6, combo 0.
     let mut j = judge_all(GRADE_KEY);
     j.combos[0] = Some(ten.clone());
     assert_eq!(shown(j), [TEN, GRADE + 6]);
-    // Image 0, combo 6.
     let mut j = judge_all(GRADE_KEY);
     j.grades[6] = None;
     j.combos[0] = Some(ten);
@@ -237,12 +214,10 @@ fn the_grade_and_the_combo_fall_back_independently() {
 fn each_judgment_uses_its_own_slot() {
     let mut h = harness(skin_of(judge()));
     h.tally = tally(50);
-    // POOR has no combo part: only its grade.
     h.frame(0, &[judgment(0, Judgment::Poor, 0)]);
     assert_eq!(quads(&h), [(GRADE + 4, 0, [800.0, 500.0, 200.0, 80.0])]);
     h.frame(10, &[ev(10, empty_poor(1))]);
     assert_eq!(quads(&h)[0].0, GRADE + 5);
-    // An empty slot draws nothing.
     let mut j = empty_judge();
     j.grades[JudgeSlot::Great.index()] = Some(grade(GRADE, GRADE_KEY));
     let mut h = harness(skin_of(j));
@@ -252,7 +227,6 @@ fn each_judgment_uses_its_own_slot() {
     assert_eq!(h.batch.quads().len(), 1);
 }
 
-/// A rect track `[x, y, w, h]` from 0 to `to` under `end`.
 fn timed(from: [i32; 4], to: [i32; 4], at: i64, end: End) -> Track {
     let key = |at, r: [i32; 4]| {
         let mut props = [None; 9];
@@ -286,12 +260,10 @@ fn a_part_s_track_runs_on_its_timer() {
     assert_eq!(h.batch.quads().len(), 1);
     h.frame_us(t0 + 499_999, &[]);
     assert_eq!(h.batch.quads().len(), 1);
-    // `Hide` draws while t ≤ the last key.
     h.frame_us(t0 + 500_000, &[]);
     assert_eq!(h.batch.quads().len(), 1);
     h.frame_us(t0 + 500_001, &[]);
     assert!(h.batch.quads().is_empty());
-    // A second GREAT restarts it.
     h.frame(2_000, &[judgment(2_000, Judgment::Great, 2)]);
     assert_eq!(h.batch.quads().len(), 1);
     h.frame_us(2_000 * MS + 500_001, &[]);
@@ -300,11 +272,6 @@ fn a_part_s_track_runs_on_its_timer() {
 
 #[test]
 fn the_combo_follows_its_attach_edge() {
-    // The grade grows from 80 to 100 tall over 400 ms on `judge`, which
-    // starts at the judgment at 1 000 ms, its bottom fixed at 580. The
-    // combo moves its relative y from −70 to −50 over 2 000 ms on `ready`,
-    // which starts at 0: −60 at 1 000 ms and −56 at 1 400 ms, where the
-    // grade's clock would give −70 and −66.
     let shown = |attach: Attach| {
         let mut j = empty_judge();
         j.grades[1] = Some(GradePart {
@@ -330,7 +297,6 @@ fn the_combo_follows_its_attach_edge() {
         let after = quads(&h)[0].2[1];
         (before, after)
     };
-    // Bottom: 580 − 60 and 580 − 56. Top: 500 − 60 and 480 − 56.
     assert_eq!(shown(Attach::Bottom), (520.0, 524.0));
     assert_eq!(shown(Attach::Top), (440.0, 424.0));
 }
@@ -352,7 +318,6 @@ fn each_part_draws_with_its_own_blend_and_visibility() {
         .map(|r| (r.key.blend, r.end - r.start))
         .collect();
     assert_eq!(runs, [(Blend::Alpha, 1), (Blend::Add, 1)]);
-    // A hidden combo neither draws nor shifts.
     j.combos[1] = Some(ComboPart {
         visible: Some(boolean("combo > 100")),
         ..combo(strip(), COMBO_KEY)
@@ -393,7 +358,6 @@ fn the_element_color_multiplies_the_parts() {
     assert_eq!(alpha, (85.0_f32 / 255.0) * (51.0_f32 / 255.0));
 }
 
-/// A playfield image and the judge, for the region tests.
 fn placed(j: JudgeDef) -> Skin {
     let field = Place {
         region: Region::Playfield,
@@ -454,12 +418,7 @@ fn judge_bounds(skin: &Skin) -> [f32; 4] {
 
 #[test]
 fn the_judge_box_holds_every_effective_state() {
-    // The grade's keys [800, 1000] widened by half the 4 cells' 80 on
-    // each side, and the combo's strip [210, 290] × [10, 70] from the
-    // corner (800, 500).
     assert_eq!(judge_bounds(&placed(judge())), [760.0, 500.0, 330.0, 80.0]);
-    // A negative pitch moves the grade right: space −40 gives pitch −20,
-    // so 123 is drawn −60 wide and the grade at 830..1030.
     let mut j = judge_all(GRADE_KEY);
     j.combos[1] = Some(combo(
         DigitsDef {
@@ -474,8 +433,6 @@ fn the_judge_box_holds_every_effective_state() {
     assert_eq!(quads(&h)[3].2, [830.0, 500.0, 200.0, 80.0]);
     let [x, _, w, _] = judge_bounds(&placed(j));
     assert!(x + w >= 1_030.0, "{}", x + w);
-    // The full-gauge state resolves grade 0 with combo 6: 800 + 500 + 3·20
-    // + 20.
     let mut j = empty_judge();
     j.grades[0] = Some(grade(GRADE, [800, 500, 100, 80]));
     j.combos[6] = Some(combo(
@@ -504,8 +461,6 @@ fn capacity_counts_the_largest_resolved_state() {
         COMBO_KEY,
     ));
     assert_eq!(skin_of(j).quad_capacity(), 12);
-    // The other way round: only the full-gauge PERFECT has a grade, and
-    // its combo falls back to PERFECT's eleven cells.
     let mut j = empty_judge();
     j.grades[6] = Some(grade(GRADE + 6, GRADE_KEY));
     j.combos[0] = Some(combo(
@@ -568,7 +523,6 @@ fn judges_sit_unbound_in_their_region() {
         ..judge_element(0)
     };
     assert!(fixed(screen.clone(), false).is_ok());
-    // Bound, beside lanes in the same region.
     let bound = ElementDef {
         place: Place {
             bind: Bind::Lanes,
@@ -680,7 +634,6 @@ fn judge_parts_are_checked() {
     );
 }
 
-/// A track of `n` keys, 1 µs apart, all at the grade key.
 fn keys(n: usize) -> Track {
     let mut props = [None; 9];
     props[0] = Some(800);
@@ -695,9 +648,6 @@ fn keys(n: usize) -> Track {
 
 #[test]
 fn judge_part_keys_count_toward_the_skin_s_keys() {
-    // One 1-key element; 255 full grade parts over judges of seven grade
-    // parts each, and a combo part of `last` keys on the last judge, every
-    // stored part counted once.
     let judges = |last: usize| -> Vec<JudgeDef> {
         let tracks: Vec<Track> = (0..255).map(|_| keys(MAX_TRACK_KEYS)).collect();
         let mut judges: Vec<JudgeDef> = tracks
@@ -730,8 +680,6 @@ fn judge_part_keys_count_toward_the_skin_s_keys() {
             },
         )
     };
-    // The element alone is far below the cap; with the parts, exactly at
-    // it.
     assert_eq!(255 * MAX_TRACK_KEYS + 255 + 1, MAX_SKIN_KEYS);
     assert!(with(255).is_ok());
     assert!(matches!(
@@ -760,7 +708,6 @@ fn a_judge_part_s_pivot_turns_it() {
     assert_eq!(q.angle, std::f32::consts::PI);
 }
 
-/// Three ten-glyph cells, centred, blank-padded, space 0.
 fn three() -> DigitsDef {
     DigitsDef {
         space: 0,
@@ -768,8 +715,6 @@ fn three() -> DigitsDef {
     }
 }
 
-/// GREAT's grade painting `paint`, its combo of [`three`] attached to the
-/// bottom of `attachment` at the relative key `(−5, −20, 10, 20)`.
 fn attached(paint: [i32; 4], attachment: Option<[i32; 4]>) -> JudgeDef {
     let mut j = empty_judge();
     j.grades[1] = Some(GradePart {
@@ -783,7 +728,6 @@ fn attached(paint: [i32; 4], attachment: Option<[i32; 4]>) -> JudgeDef {
     j
 }
 
-/// What `j` draws on a GREAT at 0 ms with combo 12.
 fn great_12(j: JudgeDef) -> Vec<(u32, u16, [f32; 4])> {
     let mut h = harness(skin_of(j));
     h.tally = tally(12);
@@ -793,11 +737,6 @@ fn great_12(j: JudgeDef) -> Vec<(u32, u16, [f32; 4])> {
 
 #[test]
 fn a_combo_attaches_to_the_attachment_rect() {
-    // A square image fitted inside [100, 500, 80, 20] paints
-    // [130, 500, 20, 20]; the combo attaches to the unfitted rect's
-    // bottom-left: "12" centred in three 10 px cells from 95 draws at 100
-    // and 110, 520 − 20 = 500. The baseline width 20 shifts the paint
-    // alone, by 10.
     let cells = [
         (TEN, 1, [100.0, 500.0, 10.0, 20.0]),
         (TEN, 2, [110.0, 500.0, 10.0, 20.0]),
@@ -812,11 +751,8 @@ fn a_combo_attaches_to_the_attachment_rect() {
     let shown = great_12(j);
     assert_eq!(shown[..2], cells);
     assert_eq!(shown[2], (great(), 0, [130.0, 500.0, 20.0, 20.0]));
-    // Without an attachment, the combo attaches to the paint: from 130.
     let shown = great_12(attached(paint, None));
     assert_eq!(shown[0].2, [130.0, 500.0, 10.0, 20.0]);
-    // The grade's native size and rotation change its paint alone: an
-    // 8×8 frame centred in the shifted paint, turned 90°.
     let mut j = attached(paint, raw);
     let mut props = [None; 9];
     for (p, v) in props.iter_mut().zip(paint) {
@@ -839,8 +775,6 @@ fn a_combo_attaches_to_the_attachment_rect() {
 
 #[test]
 fn an_attached_judge_scales_with_its_region() {
-    // At a judge scale of 200 % every offset between the parts doubles:
-    // the attachment and the shift are placed before the region's map.
     let frame = |scale: u16| {
         let mut layout = Layout::AUTHOR;
         layout
@@ -867,14 +801,11 @@ fn an_attached_judge_scales_with_its_region() {
     };
     let (one, two) = (frame(100), frame(200));
     assert_eq!(one.len(), 3);
-    // Each quad from the grade's corner.
     let from_grade = |r: &[[f32; 4]]| -> Vec<[f32; 4]> {
         r.iter()
             .map(|q| [q[0] - r[2][0], q[1] - r[2][1], q[2], q[3]])
             .collect()
     };
-    // The cells at 100 and 110 from the shifted paint at 120 (from the
-    // paint, they would be 10 and 20 right of it), then the same doubled.
     let at_100 = [
         [-20.0, 0.0, 10.0, 20.0],
         [-10.0, 0.0, 10.0, 20.0],
@@ -884,8 +815,6 @@ fn an_attached_judge_scales_with_its_region() {
     assert_eq!(from_grade(&two), at_100.map(|q| q.map(|v| 2.0 * v)));
 }
 
-/// A rect track over `rects`, the i-th key at `times[i]`, under `ease`
-/// and `end`.
 fn keyed(times: &[i64], rects: &[[i32; 4]], ease: Ease, end: End) -> Track {
     let keys: Vec<KeyDef> = times
         .iter()
@@ -906,12 +835,6 @@ fn keyed(times: &[i64], rects: &[[i32; 4]], ease: Ease, end: End) -> Track {
 
 #[test]
 fn the_attachment_runs_on_the_grade_s_clock_and_the_combo_on_its_own() {
-    // The grade on `judge` from the GREAT at 1 000 ms; its paint and its
-    // attachment move over 300 ms, the combo on `ready` over 2 000 ms.
-    // Each frame the attachment is sampled at the grade's elapsed time and
-    // the combo's relative key at its own, through every ease and end:
-    // across the hold, the hide after the last key and the loop from
-    // 100 ms.
     let times = [0, 100 * MS, 300 * MS];
     let combo_track = keyed(
         &[0, 2_000 * MS],
@@ -963,9 +886,6 @@ fn the_attachment_runs_on_the_grade_s_clock_and_the_combo_on_its_own() {
                 };
                 let a = raw.sample(gt).unwrap().rect;
                 let c = combo_track.sample(now - ready).unwrap().rect;
-                // "12" in three cells of width c[2], centred: one blank
-                // cell, halved. The baseline width 2·c[2] shifts the
-                // paint by c[2].
                 let x0 = a[0] + c[0] + c[2] / 2.0;
                 let y = a[1] + a[3] + c[1];
                 let want = [
@@ -1002,8 +922,6 @@ fn attachments_fall_back_with_their_grades() {
         attach,
         ..combo(three(), [-5, -20, 10, 20])
     };
-    // The full-gauge grade with PERFECT's combo: the chosen grade's
-    // attachment places it.
     let mut j = empty_judge();
     j.grades[0] = Some(with(GRADE, [0, 0, 10, 10]));
     j.grades[6] = Some(with(GRADE + 6, [300, 600, 80, 20]));
@@ -1011,7 +929,6 @@ fn attachments_fall_back_with_their_grades() {
     let q = shown(j);
     assert_eq!(q[0].2, [300.0, 600.0, 10.0, 20.0]);
     assert_eq!(q[2].0, GRADE + 6);
-    // PERFECT's grade standing in, with the full-gauge combo.
     let mut j = empty_judge();
     j.grades[0] = Some(with(GRADE, [300, 600, 80, 20]));
     j.combos[0] = Some(three_at(Attach::Top));
@@ -1023,17 +940,12 @@ fn attachments_fall_back_with_their_grades() {
 
 #[test]
 fn an_attachment_moves_the_judge_box_through_its_combo() {
-    // The grade's paint [800, 1000] widened by 40 each side; the combo's
-    // strip [210, 290] from the attachment's corner at 400, not the
-    // paint's at 800; the attachment's own box [400, 600] is not drawn,
-    // so not included.
     let mut j = judge();
     j.grades[1] = Some(GradePart {
         attachment: Some(rect([400, 500, 200, 80])),
         ..grade(great(), GRADE_KEY)
     });
     assert_eq!(judge_bounds(&placed(j)), [610.0, 500.0, 430.0, 80.0]);
-    // From the bottom edge of a taller attachment: 500 + 100 + 70.
     let mut j = judge();
     j.grades[1] = Some(GradePart {
         attachment: Some(rect([800, 500, 200, 100])),
@@ -1066,9 +978,7 @@ fn attachments_are_checked_on_the_judges_drawn() {
         });
         j
     };
-    // The grade's own timing with other geometry loads.
     assert!(loads(vec![with(rect([0, 0, 10, 10]))]));
-    // Other key times, ease or end refuse.
     let times = [0, 100 * MS];
     let two = [GRADE_KEY, GRADE_KEY];
     let timed_grade = keyed(&times, &two, Ease::Linear, End::Hold);
@@ -1088,10 +998,8 @@ fn attachments_are_checked_on_the_judges_drawn() {
                 slot: JudgeSlot::Good
             }
         );
-        // An unreferenced judge is not checked.
         assert!(loads(vec![judge(), j]));
     }
-    // Its coordinates stay within ±MAX_COORD.
     for (v, ok) in [
         (MAX_COORD, true),
         (MAX_COORD + 1, false),
@@ -1113,10 +1021,6 @@ fn attachments_are_checked_on_the_judges_drawn() {
 
 #[test]
 fn attachment_keys_count_toward_the_skin_s_keys_referenced_or_not() {
-    // One 1-key element and its judge's 1-key grade; 127 unreferenced
-    // judges whose grade and attachment have 256 keys each, and one whose
-    // grade has 255 and attachment `last`, unchecked though its timing
-    // differs when `last` is 256.
     let judges = |last: usize| -> Vec<JudgeDef> {
         let part = |grade_keys: usize, attachment_keys: usize| {
             let mut j = empty_judge();

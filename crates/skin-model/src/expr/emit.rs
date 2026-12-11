@@ -1,15 +1,9 @@
-//! Postfix emission, with no jumps: every operation is pure and total, so
-//! both sides of `&&`, `||` and `if` are evaluated, and the per-frame cost
-//! is exactly the operation count.
-
 use super::check::T;
 use super::error::{CompileError, ErrorKind, Span};
 use super::program::{Op, Program};
 use super::{MAX_OPS, MAX_STACK};
 use crate::schema::Ty;
 
-/// Emits `t`, then refuses it past [`MAX_OPS`] operations or
-/// [`MAX_STACK`] stack slots; both errors carry the root span.
 pub(super) fn emit(t: &T, ty: Ty, root: Span) -> Result<Program, CompileError> {
     let mut e = Emitter {
         ops: Vec::new(),
@@ -37,7 +31,6 @@ struct Emitter {
 }
 
 impl Emitter {
-    /// Pushes `op`, which pops `arity` values and pushes one.
     fn op(&mut self, op: Op, arity: usize) {
         self.ops.push(op);
         self.depth = self.depth + 1 - arity;

@@ -1,10 +1,3 @@
-//! Composition of a pixmap's fills into disjoint runs: the play graphs and
-//! the hit-error visualizer paint their fills, in order, source-over onto
-//! a transparent pixmap the source then draws once under its destination's
-//! state. Here each pixel column is cut at its fills' edges and each piece's
-//! colour composed by straight-alpha over ([`over`]), so the runs never
-//! overlap and the destination's alpha applies once per pixel.
-
 #![deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
 
 use super::{Brush, tint};
@@ -13,7 +6,6 @@ use crate::canvas::f32_of;
 use crate::pixmap::over;
 use crate::quad::{Filter, QuadBatch};
 
-/// One fill of a column: rows `[y0, y1)` in a colour, straight RGBA.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Fill {
     pub(crate) y0: u32,
@@ -21,8 +13,6 @@ pub(crate) struct Fill {
     pub(crate) color: [f32; 4],
 }
 
-/// A composed run: rows `[y0, y1)` of column `col`, its colour straight
-/// RGBA with alpha above 0.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Run {
     pub(crate) col: u32,
@@ -31,11 +21,6 @@ pub(crate) struct Run {
     pub(crate) color: [f32; 4],
 }
 
-/// Composes column `col`'s `fills`, in paint order, into `out`: the
-/// column cut at every fill's edge, each piece the fills over it composed
-/// over transparent, transparent pieces left out and equal neighbours
-/// joined. `edges` is scratch for the edges, cleared first; nothing grows
-/// while it holds `2 · fills.len()` and `out` the runs' room.
 pub(crate) fn column(col: u32, fills: &[Fill], edges: &mut Vec<u32>, out: &mut Vec<Run>) {
     edges.clear();
     for f in fills.iter().filter(|f| f.y1 > f.y0) {
@@ -74,9 +59,6 @@ pub(crate) fn column(col: u32, fills: &[Fill], edges: &mut Vec<u32>, out: &mut V
     }
 }
 
-/// Where a pixmap of `cols` × `rows` texels is drawn: the canvas rect
-/// `region`, row 0 at its top, or at its bottom when `from_bottom`, turned
-/// with the brush's angle about the canvas point `pivot`.
 #[derive(Clone, Copy)]
 pub(crate) struct Raster {
     pub(crate) region: [f32; 4],
@@ -87,9 +69,6 @@ pub(crate) struct Raster {
 }
 
 impl Raster {
-    /// Pushes `runs` of columns below `upto` as quads of the white `f`,
-    /// each tinted by its colour under the brush's; `false` when the batch
-    /// refused one.
     pub(crate) fn draw(
         &self,
         runs: &[Run],
@@ -135,8 +114,6 @@ mod tests {
     const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
     const HALF_BLUE: [f32; 4] = [0.0, 0.0, 1.0, 0.5];
 
-    /// Overlapping fills compose source-over into disjoint runs; a
-    /// transparent gap is no run, and equal neighbours join.
     #[test]
     fn fills_compose_into_disjoint_runs() {
         let fills = [

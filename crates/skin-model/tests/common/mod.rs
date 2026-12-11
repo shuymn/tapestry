@@ -1,5 +1,3 @@
-//! The test schema shared by the integration tests.
-
 use skin_model::{EnumDef, EnumId, Export, Field, FieldTy, OptionDef, Schema, TimerDef};
 
 pub const GRADES: &[&str] = &["perfect", "great", "good", "bad", "poor"];
@@ -14,8 +12,6 @@ const fn field(name: &'static str, ty: FieldTy) -> Field {
     }
 }
 
-/// Fields by slot: `full` (all of `i32`), `small` (`[-10, 10]`), `ms`
-/// (`[0, 1000]`), `zero` (`[0, 0]`), `flag`, `grade` and `gauge` (enums).
 pub static FIELDS: &[Field] = &[
     field(
         "full",
@@ -32,7 +28,6 @@ pub static FIELDS: &[Field] = &[
     field("gauge", FieldTy::Enum(EnumId(1))),
 ];
 
-/// Timers by slot.
 pub static TIMERS: &[TimerDef] = &[
     TimerDef {
         name: "play",
@@ -59,7 +54,6 @@ pub static SCHEMA: Schema = Schema {
     ],
 };
 
-/// The skin's options: the toggle `cover` and the one-of `style`.
 pub fn options(cover: bool, style: usize) -> [OptionDef<'static>; 2] {
     [
         OptionDef::Toggle {

@@ -21,11 +21,8 @@ use skin_model::{
 };
 use widget_support::{element, harness};
 
-/// The paint's rect: x 100, y 500, 20×20.
 const AT: [i32; 4] = [100, 500, 20, 20];
 
-/// A paint of image 0 moved by callback `k`'s value times `range` whole
-/// reference pixels toward `direction`.
 fn paint(k: u16, range: u32, direction: SliderDirection) -> CoverPaintDef {
     exact_paint(
         k,
@@ -37,8 +34,6 @@ fn paint(k: u16, range: u32, direction: SliderDirection) -> CoverPaintDef {
     )
 }
 
-/// A paint of image 0 moved by callback `k`'s value times `range` toward
-/// `direction`.
 fn exact_paint(k: u16, range: Ratio, direction: SliderDirection) -> CoverPaintDef {
     CoverPaintDef {
         image: CoverImage::Image(0),
@@ -53,7 +48,6 @@ fn exact_paint(k: u16, range: Ratio, direction: SliderDirection) -> CoverPaintDe
     }
 }
 
-/// A skin of `b`'s program with one paint element per paint of `paints`.
 fn skin(b: Builder, paints: Vec<CoverPaintDef>) -> Result<Skin, LoadError> {
     let elements: Vec<ElementDef> = (0..paints.len())
         .map(|p| {
@@ -71,7 +65,6 @@ fn skin(b: Builder, paints: Vec<CoverPaintDef>) -> Result<Skin, LoadError> {
     load(Some(b.0), Vec::new(), elements, widgets)
 }
 
-/// The quads of one frame of a down slider of range 100 moved by `cb`.
 fn frame(cb: Cb) -> Vec<Quad> {
     let mut b = Builder::default();
     let k = b.push(cb);
@@ -98,7 +91,6 @@ fn the_value_moves_the_paint_by_its_range_unclamped() {
     assert_eq!(y(float(-0.4)), Some(460.0));
     assert_eq!(y(float(3.0)), Some(800.0));
     assert_eq!(y(Cb::ret(Val::Int(2), Conv::Float)), Some(700.0));
-    // Nil and booleans are 0.
     for v in [Val::Nil, Val::Bool(true), Val::Bool(false)] {
         assert_eq!(y(Cb::ret(v, Conv::Float)), Some(500.0), "{v:?}");
     }
@@ -130,7 +122,6 @@ fn a_non_finite_value_draws_at_zero() {
 
 #[test]
 fn a_caught_lua_error_draws_at_zero() {
-    // `nil + 1`: a Lua error, which the source catches as `0f`.
     let code = vec![
         Insn::Const { dst: 0, k: 0 },
         Insn::Const { dst: 1, k: 1 },
@@ -156,14 +147,11 @@ fn a_caught_lua_error_draws_at_zero() {
 
 #[test]
 fn no_value_is_not_drawn() {
-    // A read whose guard is false: unavailable.
     let code = vec![Insn::Read { dst: 0, read: 0 }, Insn::Ret { src: 0 }];
     let r = read("combo", Ty::Int, Some("false"));
     assert_eq!(y(Cb::code(code, Vec::new(), vec![r], Conv::Float)), None);
 }
 
-/// The y of a down slider of `n / d` moved by `value`, `None` when not
-/// drawn.
 fn exact_y(n: u64, d: u64, value: f64) -> Option<f32> {
     let mut b = Builder::default();
     let k = b.push(float(value));
@@ -179,11 +167,8 @@ fn exact_y(n: u64, d: u64, value: f64) -> Option<f32> {
 
 #[test]
 fn a_fractional_range_moves_the_paint_exactly() {
-    // 15/2 · ±1/2 = ±3.75: not a floored 7's 3.5 nor the numerator's 7.5.
     assert_eq!(exact_y(15, 2, 0.5), Some(503.75));
     assert_eq!(exact_y(15, 2, -0.5), Some(496.25));
-    // The bound applies after the division: 1/2 of 1.5 · 2^40 is drawn,
-    // 1/2 of 2.5 · 2^40 is past it.
     assert!(exact_y(1, 2, MAX_SLIDE * 1.5).is_some());
     assert_eq!(exact_y(1, 2, MAX_SLIDE * 2.5), None);
 }
@@ -240,7 +225,6 @@ fn an_expression_reads_a_float_output_s_ok_but_not_its_value() {
 
 #[test]
 fn each_float_output_has_at_most_one_slider() {
-    // Two sliders on one output.
     let mut b = Builder::default();
     let k = b.push(float(0.5));
     let two = vec![
@@ -251,7 +235,6 @@ fn each_float_output_has_at_most_one_slider() {
         skin(b, two),
         Err(LoadError::SliderOutput { paint: 1 })
     ));
-    // A slider on an integer output.
     let mut b = Builder::default();
     let k = b.push(Cb::ret(Val::Int(1), Conv::Int));
     let on_int = vec![paint(k, 100, SliderDirection::Down)];
@@ -259,14 +242,12 @@ fn each_float_output_has_at_most_one_slider() {
         skin(b, on_int),
         Err(LoadError::SliderOutput { paint: 0 })
     ));
-    // A slider on no output.
     let b = Builder::default();
     let none = vec![paint(0, 100, SliderDirection::Down)];
     assert!(matches!(
         skin(b, none),
         Err(LoadError::SliderOutput { paint: 0 })
     ));
-    // A float output no slider reads is accepted.
     let mut b = Builder::default();
     b.push(float(0.5));
     assert!(skin(b, Vec::new()).is_ok());

@@ -1,37 +1,25 @@
-//! The reference interpreter: walks a generated tree in `i128`, without
-//! folding, and records every node's value.
-//!
-//! Its floor division is written independently of the crate's: for `b > 0`
-//! it is `a.div_euclid(b)`, for `b < 0` `(-a).div_euclid(-b)`, for `b == 0`
-//! 0; modulo is `a - b * q`, with its own zero-divisor case. Values that
-//! leave `i128` saturate; they are far outside `i32` either way.
-
 use skin_model::TIMER_OFF;
 
 use crate::strategy::{Arith, Cmp, E, InRange};
 
-/// The option configuration a tree is evaluated under.
 #[derive(Clone, Copy, Debug)]
 pub struct Options {
     pub cover: bool,
     pub style: usize,
 }
 
-/// What evaluation passed through, for the generator checks.
 #[derive(Clone, Debug, Default)]
 pub struct Seen {
     pub zero_divisor: bool,
     pub negative_divisor: bool,
     pub off_timer: bool,
     pub cover: [bool; 2],
-    /// A choice test that was true, and one that was false.
     pub choice: [bool; 2],
 }
 
 pub struct Reference<'a> {
     pub state: &'a InRange,
     pub options: Options,
-    /// Every node's value, in evaluation order.
     pub values: Vec<i128>,
     pub seen: Seen,
 }
@@ -61,7 +49,6 @@ impl<'a> Reference<'a> {
         }
     }
 
-    /// Whether every recorded value lies in `i32`.
     pub fn all_in_i32(&self) -> bool {
         self.values
             .iter()

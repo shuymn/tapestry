@@ -1,29 +1,3 @@
-//! CPU benchmarks of a skin's build (design.md "Measurement").
-//!
-//! `skin_model_build_dense_frame` is `Skin::build` of a skin of just the
-//! lanes, laid out as the simple skin's, on the render benchmark's dense
-//! chart and frame (crates/render/benches/skin.rs), so the two compare.
-//! The chart is built here; the skin and the frame helpers are the lanes
-//! tests'. `skin_model_build_dense_frame_timeline` is the same frame
-//! with the eight lanes' notes merged under the source's timeline order
-//! (`NoteOrder::SOURCE`), reported apart.
-//!
-//! `skin_model_build_widgets` is `Skin::build` of a skin of widgets only:
-//! four 11-cell numbers, a 50-segment flicker gauge, a judgment display
-//! with every grade and 4-cell combos, and two lines of text (one
-//! squeezed, one spilling), all drawn. The skin helpers are the widget
-//! tests'.
-//!
-//! `skin_model_build_bitmap_text` is `Skin::build` of 64 lines of 256
-//! kerned glyphs in a bitmap font, the widget quad cap.
-//!
-//! `skin_model_build_program` is `Skin::build` of a skin of a presentation
-//! program at the per-frame cap: 256 callbacks of 256 float instructions,
-//! `MAX_SKIN_OPS` in all, each converted for a number's value: `_mul_add`
-//! multiplies and adds normal floats, `_mod_div` alternates `%` and `/`
-//! over widely separated exponents, `_subnormal` keeps every operand and
-//! result subnormal, the slowest floats.
-
 #[path = "../tests/lanes_support/mod.rs"]
 mod lanes_support;
 #[path = "../tests/play_support/mod.rs"]
@@ -47,8 +21,6 @@ use widget_support::{
     TEN, combo, digits, element, gauge, harness, judge_all, judge_element, judgment, load, number,
 };
 
-/// Notes on every lane every 6 ms for 30 s, with a long note on lane 3
-/// every 20th step: a frame shows the whole visible window full.
 fn bench_build(c: &mut Criterion) {
     let mut builder = ChartBuilder::new(150_000);
     for step in 0..5_000_i64 {
@@ -56,15 +28,12 @@ fn bench_build(c: &mut Criterion) {
         for l in 0..8_u8 {
             builder = match (l, step % 20) {
                 (3, 0) => builder.long(lane(l), at, TimeUs(at.0 + 100 * MS)),
-                // Lane 3 is inside its long note.
                 (3, 1..=16) => builder,
                 _ => builder.tap(lane(l), at),
             };
         }
     }
     let chart = builder.build().expect("valid chart");
-    // The comparable workload, lane by lane, and the same chart over the
-    // eight lanes merged under the source's timeline order.
     let mut timeline = simple();
     timeline.note_order = skin_model::NoteOrder::SOURCE;
     for (name, def) in [
@@ -86,8 +55,6 @@ fn bench_build(c: &mut Criterion) {
     }
 }
 
-/// 4 · 11 cells, 50 segments and the flicker's tip, a grade with a 4-cell
-/// combo, and two lines: 44 + 51 + 5 + 2 quads a frame.
 fn bench_widgets(c: &mut Criterion) {
     let mut j = judge_all([800, 500, 200, 80]);
     let strip = DigitsDef {
@@ -106,7 +73,6 @@ fn bench_widgets(c: &mut Criterion) {
         .collect();
     elements.push(element(Source::Gauge(0), [0, 200, 500, 20], Place::SCREEN));
     elements.push(judge_element(0));
-    // A line 100 wide at an em of 40: squeezed into 60, spilling from 300.
     elements.push(element(Source::Text(0), [600, 0, 60, 40], Place::SCREEN));
     elements.push(element(Source::Text(1), [600, 50, 300, 40], Place::SCREEN));
     let text = |overflow| TextDef {
@@ -157,8 +123,6 @@ fn bench_widgets(c: &mut Criterion) {
     });
 }
 
-/// 64 bitmap texts of 256 kerned glyphs, at the text caps: every
-/// glyph's uv found in the atlas each frame.
 fn bench_bitmap_text(c: &mut Criterion) {
     let dir = tempfile::tempdir().expect("a font folder");
     let fnt = "info face=\"b\" size=10 padding=0,0,0,0\n\
@@ -230,9 +194,6 @@ fn bench_bitmap_text(c: &mut Criterion) {
     });
 }
 
-/// A skin of 256 callbacks sharing one span: `start` loaded, then 127
-/// pairs of a constant and `op` (its second operand alternating between
-/// `ks`), then returned: `MAX_SKIN_OPS` operations a frame.
 fn program_skin(
     ops: [skin_model::present::Arith; 2],
     consts: Vec<skin_model::present::Val>,
@@ -288,7 +249,6 @@ fn program_skin(
     skin
 }
 
-/// The program at the cap with three instruction mixes.
 fn bench_program(c: &mut Criterion) {
     use skin_model::present::{Arith, Val};
     for (name, ops, consts) in [

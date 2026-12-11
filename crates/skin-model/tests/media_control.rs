@@ -1,14 +1,8 @@
-//! The media worker's control pipe: every message survives its encoding,
-//! and the decoder refuses whatever is not exactly one message, since the
-//! game reads the worker's replies as untrusted (design.md "Threat Model"
-//! T02).
-
 use skin_model::media::control::{
     Command, Failure, MAX_FRAME, MAX_TEXT, Malformed, Matrix, PROTOCOL, Range, Refusal, Reply,
     SeekTo, frame, frame_len,
 };
 
-/// Commands, each with an id of its own.
 fn commands() -> Vec<(u32, Command)> {
     let all = vec![
         Command::Open {
@@ -89,7 +83,6 @@ fn replies() -> Vec<Reply> {
             attempts: 2,
             open_end: false,
         },
-        // A landing on a last frame whose end nothing proves.
         Reply::Sought {
             id: 11,
             player: 6,
@@ -98,7 +91,6 @@ fn replies() -> Vec<Reply> {
             attempts: 4,
             open_end: true,
         },
-        // An empty seek's answer: no landing.
         Reply::Sought {
             id: 10,
             player: 6,
@@ -178,16 +170,11 @@ fn control_messages_round_trip() {
         match r {
             Reply::Refused { .. } => codes.insert((bytes[0], bytes[6])),
             Reply::Failed { .. } => codes.insert((bytes[0], bytes[2])),
-            // The matrix and the range, after the tag, id, player, sizes
-            // and duration.
             Reply::Probed { .. } => codes.insert((bytes[22], bytes[23])),
             _ => false,
         };
     }
-    // Each reason, and each colour pair, has a code of its own.
     assert_eq!(codes.len(), 13);
-    // A string longer than the cap is cut at the character boundary before
-    // the cap, which falls inside the two bytes of an "é".
     let long = format!("a{}", "é".repeat(MAX_TEXT));
     let bytes = Reply::Hello {
         protocol: PROTOCOL,
@@ -200,8 +187,6 @@ fn control_messages_round_trip() {
     };
     assert_eq!(version.len(), MAX_TEXT - 1);
     assert!(long.starts_with(&version));
-    // Two strings at the cap would overrun a frame: the second is cut to
-    // the room the first leaves, and the reply still frames.
     let (first, second) = ("v".repeat(MAX_TEXT), "c".repeat(MAX_TEXT));
     for reply in [
         Reply::Hello {
@@ -243,7 +228,6 @@ fn control_messages_round_trip() {
 // Covers: T02
 #[test]
 fn control_refuses_malformed_messages() {
-    // Every message cut short, and with a byte after it.
     for (id, c) in commands() {
         let bytes = c.encode(id);
         for n in 1..bytes.len() {
@@ -270,13 +254,11 @@ fn control_refuses_malformed_messages() {
         more.extend_from_slice(&[0, 0]);
         assert_eq!(Reply::decode(&more), Err(Malformed::Trailing(2)), "{r:?}");
     }
-    // No message, and one longer than a frame.
     assert_eq!(Command::decode(&[]), Err(Malformed::Length(0)));
     assert_eq!(Reply::decode(&[]), Err(Malformed::Length(0)));
     let mut big = Command::Quit.encode(1);
     big.resize(MAX_FRAME + 1, 0);
     assert_eq!(Command::decode(&big), Err(Malformed::Length(MAX_FRAME + 1)));
-    // A command's tag is no reply, and a reply's no command.
     assert_eq!(
         Reply::decode(&Command::Quit.encode(1)),
         Err(Malformed::Tag(5))
@@ -286,7 +268,6 @@ fn control_refuses_malformed_messages() {
         Err(Malformed::Tag(67))
     );
     assert_eq!(Command::decode(&[0]), Err(Malformed::Tag(0)));
-    // A reason the protocol does not have.
     let mut refused = Reply::Refused {
         id: 1,
         player: 1,
@@ -306,7 +287,6 @@ fn control_refuses_malformed_messages() {
     assert_eq!(Reply::decode(&failed), Err(Malformed::Reason(5)));
     failed[2] = 200;
     assert_eq!(Reply::decode(&failed), Err(Malformed::Reason(200)));
-    // A colour and a loop flag the protocol does not have.
     let probed = Reply::Probed {
         id: 1,
         player: 1,
@@ -334,8 +314,6 @@ fn control_refuses_malformed_messages() {
     let last = play.len() - 1;
     play[last] = 2;
     assert_eq!(Command::decode(&play), Err(Malformed::Reason(2)));
-    // A seek's landing flag the protocol does not have: after the tag, id,
-    // player and run.
     let mut sought = Reply::Sought {
         id: 1,
         player: 1,
@@ -348,8 +326,6 @@ fn control_refuses_malformed_messages() {
     assert_eq!(sought[14], 0);
     sought[14] = 2;
     assert_eq!(Reply::decode(&sought), Err(Malformed::Reason(2)));
-    // A string that is not UTF-8, and one longer than the cap though it
-    // fits in a frame.
     let mut hello = Reply::Hello {
         protocol: PROTOCOL,
         version: "ab".to_owned(),
@@ -366,7 +342,6 @@ fn control_refuses_malformed_messages() {
     over.extend_from_slice(&0_u16.to_le_bytes());
     assert!(over.len() <= MAX_FRAME);
     assert_eq!(Reply::decode(&over), Err(Malformed::Text));
-    // Frames of no bytes or more than the cap.
     assert_eq!(frame_len([0, 0]), Err(Malformed::Length(0)));
     let over = u16::try_from(MAX_FRAME + 1).unwrap().to_le_bytes();
     assert_eq!(frame_len(over), Err(Malformed::Length(MAX_FRAME + 1)));

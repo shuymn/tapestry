@@ -1,15 +1,3 @@
-//! Reading a video's frame ring allocates nothing (design.md "Scope of No
-//! Allocation"; "Rendering and Skins", video frames): setting the ring up, a
-//! peek that finds nothing due, a peek and the take that copies a frame of
-//! two chunks into a sink at a pitch, one that frees the frames of an
-//! earlier run unread, starting a run, a first peek and its take (a
-//! movie's oldest frame), a peek that fails the player and the peeks and
-//! takes after it.
-//!
-//! A counting global allocator counts allocations made on threads that opt
-//! in (a thread-local flag), so the test harness's own threads do not
-//! disturb the count. This file holds a single test for the same reason.
-
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -55,7 +43,6 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static GLOBAL: Counting = Counting;
 
-/// The allocations `f` makes on this thread.
 fn counted<T>(f: impl FnOnce() -> T) -> (u64, T) {
     let before = ALLOCS.load(Ordering::Relaxed);
     TRACK.with(|t| t.set(true));
@@ -66,13 +53,11 @@ fn counted<T>(f: impl FnOnce() -> T) -> (u64, T) {
 
 #[test]
 fn ring_reads_do_not_allocate() {
-    // The positive control: the counter sees an allocation on this thread.
     let (n, ()) = counted(|| {
         std::hint::black_box(Vec::<u8>::with_capacity(64));
     });
     assert!(n > 0, "the counter missed an allocation");
 
-    // Two chunks a frame.
     let g = Geometry::new(255, 193).unwrap();
     let mem: Vec<AtomicU64> = (0..g.words()).map(|_| AtomicU64::new(0)).collect();
     let ring = &*mem;
@@ -83,8 +68,6 @@ fn ring_reads_do_not_allocate() {
     let (n, reader) = counted(|| Reader::new(ring, g, window).unwrap());
     assert_eq!(n, 0, "setting the ring up");
     let mut reader = reader;
-    // The sink: a buffer at a pitch wider than the rows, as an upload
-    // buffer's, allocated before.
     let pitch = [256, 128];
     let mut out = vec![0_u8; reader.pitched_bytes(pitch)];
     let mut written = 0;

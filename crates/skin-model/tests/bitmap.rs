@@ -1,8 +1,3 @@
-//! Bitmap text: a `.fnt` font's line laid out as the source's runtime
-//! lays out one run without tight bounds, its missing-glyph chain, and
-//! the quads a build draws from it, with uvs found in the atlas each
-//! frame.
-
 mod lanes_support;
 mod play_support;
 mod widget_support;
@@ -28,12 +23,8 @@ const CHART: ChartText<'static> = ChartText {
     genre: "",
 };
 
-/// A glyph: its code, its rectangle's left and size, and its x offset,
-/// raw y offset and advance.
 type Ch = (i64, [u32; 3], [i32; 3]);
 
-/// A one-page `.fnt` file `name` of size 10 with `padding` and `base`,
-/// its page `name.png` 64×16.
 fn fnt(dir: &Path, name: &str, base: i32, padding: [i32; 4], chars: &[Ch], kernings: &[[i64; 3]]) {
     let [t, r, b, l] = padding;
     let mut s = format!(
@@ -60,13 +51,10 @@ fn fnt(dir: &Path, name: &str, base: i32, padding: [i32; 4], chars: &[Ch], kerni
         .unwrap();
 }
 
-/// `M`, 9 tall: with base 10 and no padding the ascent is 1.
 fn m() -> Ch {
     (77, [60, 2, 9], [0, 0, 2])
 }
 
-/// A sheet of the bitmap fonts `chains`, each a primary file and its
-/// fallbacks, all in `dir`.
 fn sheet(dir: &Path, chains: &[&[&str]]) -> Sheet {
     let mut b = SheetBuilder::new(&Root::new(dir).unwrap());
     let mut files = Vec::new();
@@ -123,7 +111,6 @@ fn load(sheet: Sheet, texts: Vec<(TextDef, [i32; 4])>) -> Result<Skin, LoadError
     })
 }
 
-/// The quads of one frame with the bitmap lines laid out.
 fn drawn(skin: Skin) -> (Harness, Vec<Quad>) {
     let mut h = widget_support::harness(skin);
     h.skin.attach_bitmap_text(&mut h.play, &CHART);
@@ -143,7 +130,6 @@ fn close(a: [f32; 4], b: [f32; 4]) {
     );
 }
 
-/// One font `f.fnt` of `chars` (with `M`), one text of `s` in `r`.
 fn one(
     chars: &[Ch],
     kernings: &[[i64; 3]],
@@ -159,17 +145,13 @@ fn one(
     rects(load(sheet, vec![(text(literal(s), 0, def.0, def.1), r)]).unwrap())
 }
 
-/// `A`: x offset 3, 7 wide, advance 14.
 const A: Ch = (65, [0, 7, 8], [3, 1, 14]);
 
 #[test]
 fn the_line_is_its_advances_without_tight_bounds() {
     let spill = (Align::Left, Overflow::Spill);
-    // Left in a 20-wide box at scale 1: the ink from x 3, the line 14.
     let r = one(&[A], &[], "A", spill, [0, 100, 20, 10]);
     close(r[0], [3.0, 100.0, 7.0, 8.0]);
-    // Shrunk into 10: by 10/14, the ink at 3·10/14 and 5 wide. A
-    // tight-bounds line (7 wide from 0) would not shrink.
     let r = one(
         &[A],
         &[],
@@ -178,7 +160,6 @@ fn the_line_is_its_advances_without_tight_bounds() {
         [0, 100, 10, 10],
     );
     close(r[0], [30.0 / 14.0, 100.0, 5.0, 8.0]);
-    // Centre and right place the 14-wide line, not the ink.
     let r = one(
         &[A],
         &[],
@@ -208,7 +189,6 @@ fn kerning_moves_the_pen() {
         [0, 100, 40, 10],
     );
     close(r[1], [12.0, 100.0, 4.0, 8.0]);
-    // A supplementary glyph kerns as any other, before and after.
     let smile: Ch = (0x1_F600, [10, 4, 8], [0, 1, 6]);
     let r = one(
         &[A, b, smile],
@@ -223,8 +203,6 @@ fn kerning_moves_the_pen() {
 
 #[test]
 fn padding_moves_only_the_ascent() {
-    // `M` 9 tall, padding 2 above and 1 below: cap height 6, ascent 4. A
-    // glyph 8 tall at raw offset 2 has its top 2 above the box's top.
     let dir = tempfile::tempdir().unwrap();
     let g: Ch = (65, [0, 7, 8], [3, 2, 14]);
     fnt(dir.path(), "f.fnt", 10, [2, 5, 1, 5], &[g, m()], &[]);
@@ -237,7 +215,6 @@ fn padding_moves_only_the_ascent() {
         rects(load(s.clone(), vec![d.clone()]).unwrap())[0],
         [3.0, 98.0, 7.0, 8.0],
     );
-    // At 2.5 times the size.
     let big = (d.0, [0, 100, 100, 25]);
     close(
         rects(load(s, vec![big]).unwrap())[0],
@@ -247,7 +224,6 @@ fn padding_moves_only_the_ascent() {
 
 #[test]
 fn a_fallback_glyph_moves_by_the_representative_offsets() {
-    // The primary's `S` sits at raw 3; the fallback's at 5.
     let dir = tempfile::tempdir().unwrap();
     let p_s: Ch = (83, [20, 2, 9], [0, 3, 2]);
     let f_s: Ch = (83, [20, 2, 9], [0, 5, 2]);
@@ -263,7 +239,6 @@ fn a_fallback_glyph_moves_by_the_representative_offsets() {
         )
     };
     let r = rects(load(s, vec![d(0), d(1)]).unwrap());
-    // Ascent 4: 100 − 4 + 2 − (5 − 3); with equal offsets, 98.
     close(r[0], [0.0, 96.0, 7.0, 8.0]);
     close(r[1], [0.0, 98.0, 7.0, 8.0]);
 }
@@ -303,9 +278,6 @@ fn missing_glyphs_follow_the_chain() {
         );
         (d.0, d.1)
     };
-    // The primary, a fallback, the other tilde, and for `Z` and a
-    // supplementary character alike the missing glyph (no `□` in either
-    // file).
     let r = rects(load(s.clone(), vec![line(0, "AB\u{301C}Z\u{1F601}A")]).unwrap());
     assert_eq!(
         r.iter().map(width).collect::<Vec<_>>(),
@@ -313,8 +285,6 @@ fn missing_glyphs_follow_the_chain() {
     );
     close(r[4], [40.0, 100.0, 4.0, 8.0]);
     close(r[5], [50.0, 100.0, 1.0, 8.0]);
-    // `□` comes before the missing glyph; the supplementary glyph is the
-    // file's own.
     let r = rects(load(s, vec![line(1, "Z\u{1F600}\u{1F601}")]).unwrap());
     assert_eq!(r.iter().map(width).collect::<Vec<_>>(), [3.0, 6.0, 3.0]);
 }
@@ -325,10 +295,8 @@ fn a_substituted_glyph_keeps_no_kerning() {
     let square: Ch = (0x25A1, [6, 3, 8], [0, 1, 10]);
     let kern = [[65, 90, -4], [0x25A1, 65, -3]];
     let spill = (Align::Left, Overflow::Spill);
-    // The kerning before `Z` is looked up by `Z` itself.
     let r = one(&[a, square], &kern, "AZ", spill, [0, 100, 200, 10]);
     close(r[1], [6.0, 100.0, 3.0, 8.0]);
-    // After the substituted `□` there is none; after a real one there is.
     let r = one(&[a, square], &kern, "ZA", spill, [0, 100, 200, 10]);
     close(r[1], [10.0, 100.0, 1.0, 8.0]);
     let r = one(&[a, square], &kern, "\u{25A1}A", spill, [0, 100, 200, 10]);
@@ -343,7 +311,6 @@ fn empty_glyphs_advance_and_a_negative_line_still_draws() {
     let r = one(&[A, gap], &[], "BA", spill, [0, 100, 40, 10]);
     assert_eq!(r.len(), 1);
     close(r[0], [9.0, 100.0, 7.0, 8.0]);
-    // A line −30 wide is drawn unsqueezed, placed by its alignment.
     let r = one(
         &[back, (108, [0, 1, 1], [0, 0, 1])],
         &[],
@@ -419,7 +386,6 @@ fn bitmap_text_is_laid_out_only_when_asked() {
         [0, 100, 40, 10],
     );
     let skin = load(s.clone(), vec![def.clone()]).unwrap();
-    // No raster request for a bitmap slot.
     assert!(
         skin.text_requests(&CHART, [1_920, 1_080], &skin_model::Layout::AUTHOR)
             .is_empty()
@@ -429,9 +395,7 @@ fn bitmap_text_is_laid_out_only_when_asked() {
     assert!(h.batch.quads().is_empty());
     h.skin.attach_bitmap_text(&mut h.play, &CHART);
     h.frame(100, &[]);
-    // "AB": `B` is missing and the font has no missing glyph.
     assert_eq!(h.batch.quads().len(), 1);
-    // A visibility folded to false draws nothing.
     let mut e = element(Source::Text(0), def.1, Place::SCREEN);
     e.visible = Some(boolean("false"));
     let skin = Skin::new(SkinDef {
@@ -558,12 +522,9 @@ fn bitmap_texts_fill_the_widget_quads() {
         Skin::new(def(elements, numbers)),
         Err(LoadError::TooManyWidgetQuads { n }) if n == u64::from(MAX_WIDGET_QUADS) + 1
     ));
-    // A literal reserves a quad per character, not per byte.
     let accented = text(literal("AÀA"), 0, Align::Left, Overflow::Spill);
     let skin = load(s.clone(), vec![(accented, [0, 0, 10, 10])]).unwrap();
     assert_eq!(skin.quad_capacity(), 3);
-    // A field reserves its cap, with or without its string for when it is
-    // empty.
     let or = TextValue::FieldOr {
         field: TextField::Title,
         empty: "A".to_owned(),
@@ -574,7 +535,6 @@ fn bitmap_texts_fill_the_widget_quads() {
     )
     .unwrap();
     assert_eq!(skin.quad_capacity(), u32::try_from(MAX_TEXT_BYTES).unwrap());
-    // An unknown bitmap font.
     let bad = text(literal("A"), 1, Align::Left, Overflow::Spill);
     assert!(matches!(
         load(s, vec![(bad, [0, 0, 10, 10])]),

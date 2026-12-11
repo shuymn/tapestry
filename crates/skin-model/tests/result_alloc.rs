@@ -1,15 +1,3 @@
-//! A result skin's per-frame build allocates nothing (docs/stage3.md
-//! S10-09g, S10-09h): numbers over shown and hidden values and their
-//! guards, an image choice over the clear type, chart text, the fade-out
-//! and a `when` timer, both judge graphs with their background and reveal,
-//! the gauge graph with its reveal and no-input mark, and the timing
-//! distribution with its bars, lines and areas, frame after frame as the timers move, over views that change between
-//! frames, unavailable ones among them.
-//!
-//! A counting global allocator counts allocations made on threads that opt
-//! in (a thread-local flag), so the test harness's own threads do not
-//! disturb the count. This file holds a single test for the same reason.
-
 mod result_support;
 mod selection_support;
 
@@ -65,7 +53,6 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static GLOBAL: Counting = Counting;
 
-/// The allocations `f` makes on this thread.
 fn counted(f: impl FnOnce()) -> u64 {
     let before = ALLOCS.load(Ordering::Relaxed);
     TRACK.with(|t| t.set(true));
@@ -74,8 +61,6 @@ fn counted(f: impl FnOnce()) -> u64 {
     ALLOCS.load(Ordering::Relaxed) - before
 }
 
-/// The tops of the target's three numbers: T, its rate, and the EX score
-/// less T, which only a view with a result draws.
 const TARGET_AT: [i32; 3] = [200, 220, 240];
 
 fn skin() -> Skin {
@@ -130,7 +115,6 @@ fn skin() -> Skin {
             },
             relement(Source::JudgeGraph(0), [0, 200, 520, 82], None),
             relement(Source::JudgeGraph(1), [0, 300, 520, 82], None),
-            // The chart's stage file (S10-12), drawn from a table.
             relement(
                 Source::ChartImage {
                     which: skin_model::chart_image::ChartImage::Stage,
@@ -142,15 +126,11 @@ fn skin() -> Skin {
             ),
             relement(Source::GaugeGraph(0), [0, 400, 519, 259], None),
             relement(Source::TimingGraph(0), [600, 0, 520, 82], None),
-            // The application's readouts: the clock and the uptime.
             relement(Source::Number(4), [600, 100, 10, 10], None),
             relement(Source::Number(5), [600, 120, 10, 10], None),
             relement(Source::Number(6), [600, 140, 10, 10], None),
-            // The best max combo before the play and the play's less it
-            // (173 and 175), shown, hidden or negative by the view.
             relement(Source::Number(7), [600, 160, 10, 10], Some("best.known")),
             relement(Source::Number(8), [600, 180, 10, 10], Some("best.known")),
-            // The play's target, its rate and the EX score less it.
             relement(Source::Number(9), [600, TARGET_AT[0], 10, 10], None),
             relement(Source::Number(10), [600, TARGET_AT[1], 10, 10], None),
             relement(
@@ -158,7 +138,6 @@ fn skin() -> Skin {
                 [600, TARGET_AT[2], 10, 10],
                 Some("result.valid"),
             ),
-            // The play's target's name (S10-44).
             relement(Source::Text(1), [600, 300, 200, 20], None),
         ],
         WidgetDefs {
@@ -232,8 +211,6 @@ fn skin() -> Skin {
     .unwrap()
 }
 
-/// `v` with a gauge history crossing the border every few columns and a
-/// what-if's mark, deviations in every slot, and judge areas.
 fn with_graphs(mut v: ResultView) -> ResultView {
     let g = |p: i64| GaugeValue(p * GaugeValue::PERCENT);
     let mut columns = [GaugeColumn {
@@ -280,26 +257,20 @@ fn a_result_build_allocates_nothing() {
     );
     let mut unavailable = ready(10, BestView::Unavailable, 512);
     unavailable.status = ResultStatus::Unavailable(Unavailable::Failed);
-    // The best max combo 100 against a play of 80: a negative difference.
     let mut fewer = ready(1_100, best(ResultNumber::Shown(2)), 200);
     if let BestView::Known(b) = &mut fewer.best {
         b.max_combo_diff = ResultNumber::Shown(-20);
     }
     let views = [
-        // The best max combo shown, 100 and +20.
         with_graphs(ready(1_000, best(ResultNumber::Shown(-3)), 512)),
         fewer,
-        // Hidden, as with no play counted for the best.
         ready(1_200, best(ResultNumber::Hidden), 300),
         unavailable,
         with_graphs(ready(1_400, BestView::Unavailable, 1)),
     ]
     .map(|mut v| {
-        // The play's target over 900 notes, the same in every view.
         v.chart.target = 1_234;
         v.chart.notes = Some(900);
-        // The player's totals, the same in every view, filled with the
-        // view's fields.
         v.totals = skin_model::PlayerTotals {
             plays: 7,
             clears: 3,
@@ -308,9 +279,6 @@ fn a_result_build_allocates_nothing() {
         };
         v
     });
-    // The fields' conversion, where the target and its rate are
-    // computed, for a ready and an unavailable view: no allocation, and
-    // the values it gives.
     for v in [&views[0], &views[3]] {
         let mut f = None;
         let n = counted(|| {
@@ -331,11 +299,7 @@ fn a_result_build_allocates_nothing() {
         ResultStatus::Unavailable(Unavailable::Failed)
     );
     let mut total = 0;
-    // The first build after preparation, before any view, on the batch
-    // reserved at the skin's capacity.
     total += counted(|| fx.frame(0));
-    // The chart's images: a table installed for every other view, absent
-    // for the rest.
     let key = skin_model::chart_image::ChartKey {
         renderer: 1,
         installation: 2,
@@ -361,7 +325,6 @@ fn a_result_build_allocates_nothing() {
         });
         fx.view(v);
         if let BestView::Known(b) = v.best {
-            // The view's values reach the fields the two numbers read.
             let f = |slot: u16| fx.res.state().fields[usize::from(slot)];
             let shown = |n| match n {
                 ResultNumber::Shown(v) => v,
@@ -379,17 +342,12 @@ fn a_result_build_allocates_nothing() {
         fx.skin
             .attach_result_text(&mut fx.res, TextTable::new(vec![line; 2]))
             .unwrap();
-        // The first build after each view change counts too.
         total += counted(|| fx.frame(0));
         assert!(!fx.batch.quads().is_empty());
-        // Past the reveal, a ready view's graphs draw their backgrounds
-        // and chips, the gauge's line and the distribution's bars.
         total += counted(|| fx.frame(1_600));
         if v.status == ResultStatus::Ready {
             assert!(fx.batch.quads().len() > 2 * 6, "{}", fx.batch.quads().len());
         }
-        // The target's numbers draw in the measured build: all three
-        // with a result, T and its rate without one.
         let ready = v.status == ResultStatus::Ready;
         for (k, top) in TARGET_AT.into_iter().enumerate() {
             let drawn = fx
@@ -410,7 +368,6 @@ fn a_result_build_allocates_nothing() {
         assert_eq!(fx.batch.dropped(), 0);
         for ms in (16..2_000).step_by(16) {
             fx.timers.fadeout = (ms > 1_000).then_some(TimeUs(1_000_000));
-            // The readouts change every frame.
             fx.app.uptime_us = ms * 1_000;
             fx.app.fps = u16::try_from(ms % 1_000).unwrap();
             fx.app.local.second = u8::try_from(ms / 16 % 60).unwrap();
@@ -418,8 +375,6 @@ fn a_result_build_allocates_nothing() {
         }
     }
     assert_eq!(total, 0);
-    // The positive control: the counter sees an allocation on this thread
-    // (design.md "Scope of No Allocation").
     assert!(
         counted(|| {
             std::hint::black_box(vec![0_u8; 1]);

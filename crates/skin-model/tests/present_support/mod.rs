@@ -1,7 +1,3 @@
-//! Play skins with a presentation program, built by hand: callbacks
-//! appended with their own constants, reads and gating, and consumers
-//! compiled against the program's outputs.
-
 #![allow(dead_code)]
 
 use skin_model::present::{CallbackDef, Conv, Insn, OutTy, PresentDef, ReadDef, Val};
@@ -9,12 +5,10 @@ use skin_model::{
     ElementDef, LoadError, PLAY, Program, Scope, Skin, SkinDef, Ty, WidgetDefs, compile, field,
 };
 
-/// An expression over the play schema and `sig`'s outputs.
 pub fn expr(src: &str, sig: &[OutTy], ty: Ty) -> Program {
     compile(src, &Scope::new(&PLAY).outputs(sig), ty).unwrap()
 }
 
-/// A read of `src`, of type `ty`, under `guard`.
 pub fn read(src: &str, ty: Ty, guard: Option<&str>) -> ReadDef {
     ReadDef {
         value: expr(src, &[], ty),
@@ -22,12 +16,10 @@ pub fn read(src: &str, ty: Ty, guard: Option<&str>) -> ReadDef {
     }
 }
 
-/// Output `k`'s slot in the play's fields.
 pub fn slot(k: usize) -> usize {
     field::COUNT + 2 * k
 }
 
-/// One callback for [`Builder::push`].
 pub struct Cb {
     pub code: Vec<Insn>,
     pub consts: Vec<Val>,
@@ -38,7 +30,6 @@ pub struct Cb {
 }
 
 impl Cb {
-    /// A callback returning constant `v`.
     pub fn ret(v: Val, conv: Conv) -> Self {
         Self {
             code: vec![Insn::Const { dst: 0, k: 0 }, Insn::Ret { src: 0 }],
@@ -50,7 +41,6 @@ impl Cb {
         }
     }
 
-    /// A callback running `code` over `consts` and `reads`.
     pub fn code(code: Vec<Insn>, consts: Vec<Val>, reads: Vec<ReadDef>, conv: Conv) -> Self {
         Self {
             code,
@@ -77,12 +67,10 @@ impl Cb {
     }
 }
 
-/// A program built callback by callback.
 #[derive(Default)]
 pub struct Builder(pub PresentDef);
 
 impl Builder {
-    /// Appends `cb`, its indices shifted past what came before; its index.
     pub fn push(&mut self, cb: Cb) -> u16 {
         let d = &mut self.0;
         let (k_off, r_off) = (d.consts.len() as u16, d.reads.len() as u16);
@@ -114,8 +102,6 @@ impl Builder {
         (d.callbacks.len() - 1) as u16
     }
 
-    /// Callback `k` sharing callback `of`'s span: another object of the
-    /// same closure.
     pub fn share(&mut self, of: u16) -> u16 {
         let d = &mut self.0;
         let c = d.callbacks[usize::from(of)];
@@ -129,8 +115,6 @@ impl Builder {
     }
 }
 
-/// A play skin of `elements` and `widgets` over the widget sheet with
-/// program `present`.
 pub fn load(
     present: Option<PresentDef>,
     whens: Vec<Program>,

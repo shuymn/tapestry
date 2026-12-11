@@ -1,10 +1,3 @@
-//! The presentation program through `Skin::new` and the play frame build
-//! (design.md "beatoraja Lua Skins", the program): the verifier refuses
-//! each rule it breaks (V1 to V6), the callbacks run in the source's
-//! schedule (`SkinObject.java:587-596`, `SkinNumber.java:134-150` at
-//! `0.8.9`), and each consumer receives the source's conversion
-//! (`SkinLuaAccessor.java:612-651`).
-
 mod lanes_support;
 mod play_support;
 mod present_support;
@@ -21,7 +14,6 @@ use skin_model::{
 };
 use widget_support::{TEN, digits, drawn, element, harness};
 
-/// An image element drawn while `visible`, on `ready` unless `timer`.
 fn image(visible: &str, sig: &[OutTy], timer: Option<u16>) -> ElementDef {
     let mut e = element(Source::Image(0), [0, 0, 10, 10], Place::SCREEN);
     e.visible = Some(expr(visible, sig, Ty::Bool));
@@ -31,8 +23,6 @@ fn image(visible: &str, sig: &[OutTy], timer: Option<u16>) -> ElementDef {
     e
 }
 
-/// A number widget showing `value`, and its element, drawn while
-/// `visible`.
 fn number(value: &str, visible: Option<&str>, sig: &[OutTy]) -> (ElementDef, NumberDef) {
     let mut e = element(Source::Number(0), [100, 100, 20, 30], Place::SCREEN);
     e.visible = visible.map(|v| expr(v, sig, Ty::Bool));
@@ -43,7 +33,6 @@ fn number(value: &str, visible: Option<&str>, sig: &[OutTy]) -> (ElementDef, Num
     (e, n)
 }
 
-/// A skin of `b`'s program with `elements` and the number `n`.
 fn skin(b: Builder, elements: Vec<ElementDef>, n: Option<NumberDef>) -> Result<Skin, LoadError> {
     let widgets = WidgetDefs {
         numbers: n.into_iter().collect(),
@@ -52,7 +41,6 @@ fn skin(b: Builder, elements: Vec<ElementDef>, n: Option<NumberDef>) -> Result<S
     load(Some(b.0), Vec::new(), elements, widgets)
 }
 
-/// Program `b` whose every output is read by one image, loaded.
 fn plain(b: Builder) -> Result<Skin, LoadError> {
     let sig = b.signature();
     let elements = (0..sig.len())
@@ -61,7 +49,6 @@ fn plain(b: Builder) -> Result<Skin, LoadError> {
     skin(b, elements, None)
 }
 
-/// The outputs, `[value, ok]` per callback, after one frame of `combo`.
 fn outputs(skin: Skin, n: usize, combo: u32) -> Vec<[i32; 2]> {
     let mut h = harness(skin);
     h.tally.combo = combo;
@@ -77,23 +64,16 @@ fn refused(r: Result<Skin, LoadError>) -> PresentError {
     }
 }
 
-/// A minimal program a callback long, accepted.
 fn one() -> Builder {
     let mut b = Builder::default();
     b.push(Cb::ret(Val::Bool(true), Conv::Truthy));
     b
 }
 
-/// V5's cost written out by hand (design.md "beatoraja Lua Skins", V5):
-/// every instruction, each read's value and guard at every `Read` of it,
-/// and the gate's. One callback reads one guarded entry twice, under a
-/// gate, and the program is the skin's only work.
 #[test]
 fn the_program_cost_counts_each_read_at_every_use() {
     let combo = read("combo", Ty::Int, Some("combo > 0"));
     let gate = read("combo > 1", Ty::Bool, None);
-    // `combo` is one load; each comparison a load, a constant and the
-    // comparison.
     assert_eq!(combo.value.op_count(), 1);
     assert_eq!(
         combo.guard.as_ref().map(skin_model::Program::op_count),
@@ -113,7 +93,6 @@ fn the_program_cost_counts_each_read_at_every_use() {
     ];
     let mut b = Builder::default();
     b.push(Cb::code(code, vec![], vec![combo], Conv::Int).gate(gate));
-    // 4 instructions, 2 × (1 + 3) at the two reads, 3 for the gate.
     let want = 4 + 2 * (1 + 3) + 3;
     let d = &b.0;
     let cb = d.callbacks[0];
@@ -134,8 +113,6 @@ fn a_minimal_program_is_accepted() {
 // Covers: T08
 #[test]
 fn the_verifier_refuses_each_rule() {
-    // V1: too many callbacks, a signature that does not match, too many
-    // constants, too much code.
     let mut b = one();
     for _ in 0..MAX_CALLBACKS {
         b.share(0);
@@ -156,8 +133,6 @@ fn the_verifier_refuses_each_rule() {
         refused(plain_raw(b.0)),
         PresentError::TooLong { .. }
     ));
-    // V2: an empty span, one past the code, one too long, too many
-    // registers.
     for (start, len) in [(0, 0), (1, 2), (0, MAX_CALLBACK_OPS as u16 + 1)] {
         let mut b = one();
         b.0.code.resize(MAX_CALLBACK_OPS + 1, Insn::Ret { src: 0 });
@@ -174,8 +149,6 @@ fn the_verifier_refuses_each_rule() {
         refused(plain_raw(b.0)),
         PresentError::Registers { callback: 0 }
     );
-    // V3: a register past the count, a constant and a read that do not
-    // exist, a backward jump, one past the end, a jump to itself.
     for code in [
         vec![Insn::Ret { src: 8 }],
         vec![Insn::Const { dst: 0, k: 1 }, Insn::Ret { src: 0 }],
@@ -202,9 +175,6 @@ fn the_verifier_refuses_each_rule() {
         b.push(Cb::code(code, vec![Val::Nil], vec![], Conv::Truthy));
         assert!(matches!(refused(plain_raw(b.0)), PresentError::Jump { .. }));
     }
-    // V4: a read of another type, a guard that is not a boolean, a read
-    // of an output, a gate that is not a boolean, an `after` that points
-    // forward or at a draw.
     let mut b = Builder::default();
     let skin_model::FieldTy::Enum(kind) = skin_model::PLAY.field("gauge.kind").unwrap().1.ty else {
         panic!("the gauge's kind is an enum");
@@ -252,7 +222,6 @@ fn the_verifier_refuses_each_rule() {
     let mut b = one();
     b.push(Cb::ret(Val::Bool(true), Conv::Truthy).after(0));
     assert_eq!(refused(plain_raw(b.0)), PresentError::After { callback: 1 });
-    // A slider's value follows a draw, never a timer or another value.
     let mut b = one();
     b.push(Cb::ret(Val::Int(1), Conv::Float).after(0));
     assert!(plain_raw(b.0).is_ok());
@@ -264,7 +233,6 @@ fn the_verifier_refuses_each_rule() {
     b.push(Cb::ret(Val::Int(1), Conv::Float));
     b.push(Cb::ret(Val::Int(1), Conv::Float).after(0));
     assert_eq!(refused(plain_raw(b.0)), PresentError::After { callback: 1 });
-    // V5: callbacks whose per-frame cost passes the skin's total.
     let mut b = Builder::default();
     let mut code = vec![Insn::Const { dst: 0, k: 0 }; MAX_CALLBACK_OPS - 1];
     code.push(Insn::Ret { src: 0 });
@@ -273,8 +241,6 @@ fn the_verifier_refuses_each_rule() {
         b.share(k);
     }
     assert_eq!(refused(plain_raw(b.0)), PresentError::Cost);
-    // V6: a consumer reading an output the program lacks, one at another
-    // type, and a `when` timer reading one.
     let b = one();
     let wide = [OutTy::Bool, OutTy::Int];
     let e = image("lua.1 > 0", &wide, None);
@@ -289,7 +255,6 @@ fn the_verifier_refuses_each_rule() {
         load(Some(b.0), vec![when], vec![], WidgetDefs::default()),
         Err(LoadError::OutputRead)
     ));
-    // Without a program, an output read is refused too.
     let e = image("lua.0", &[OutTy::Bool], None);
     assert!(matches!(
         load(None, vec![], vec![e], WidgetDefs::default()),
@@ -297,13 +262,10 @@ fn the_verifier_refuses_each_rule() {
     ));
 }
 
-/// `def` loaded with no consumer.
 fn plain_raw(def: PresentDef) -> Result<Skin, LoadError> {
     load(Some(def), vec![], vec![], WidgetDefs::default())
 }
 
-/// An object whose timer is off still runs its draw callback: the source
-/// evaluates `dstdraw` before it checks the timer.
 #[test]
 fn a_timer_that_is_off_does_not_gate_a_draw() {
     let b = one();
@@ -316,8 +278,6 @@ fn a_timer_that_is_off_does_not_gate_a_draw() {
     assert!(drawn(&h).is_empty());
 }
 
-/// A number's value of `i32::MIN` or `i32::MAX` draws nothing and skips
-/// the draw callbacks after it; any other value runs them.
 #[test]
 fn a_sentinel_value_skips_its_draws() {
     for (v, want) in [
@@ -343,7 +303,6 @@ fn a_sentinel_value_skips_its_draws() {
     }
 }
 
-/// A false condition before a draw callback skips it.
 #[test]
 fn a_false_condition_before_skips_the_callback() {
     for (combo, want) in [(0, [0, 0]), (5, [1, 1])] {
@@ -353,7 +312,6 @@ fn a_false_condition_before_skips_the_callback() {
     }
 }
 
-/// Two objects sharing one closure are two callbacks, each invoked.
 #[test]
 fn a_shared_closure_runs_once_per_object() {
     let mut b = Builder::default();
@@ -372,11 +330,8 @@ fn a_shared_closure_runs_once_per_object() {
     assert_eq!(skin_model::present::invocations() - before, 2);
 }
 
-/// An expression value with a program draw, and a program value with an
-/// expression draw: each consumer shows what the source's would.
 #[test]
 fn mixed_backends_give_the_source_results() {
-    // An expression value (the combo) whose draw is the program's.
     for (combo, shown) in [(2, false), (9, true)] {
         let mut b = Builder::default();
         b.push(Cb::code(
@@ -402,7 +357,6 @@ fn mixed_backends_give_the_source_results() {
         h.frame(1_000, &[]);
         assert_eq!(!drawn(&h).is_empty(), shown, "{combo}");
     }
-    // A program value (the combo times 3) under an expression condition.
     for (combo, digits) in [(0, 0), (4, 2)] {
         let mut b = Builder::default();
         b.push(Cb::code(
@@ -430,10 +384,6 @@ fn mixed_backends_give_the_source_results() {
     }
 }
 
-/// Each result reaches its consumer converted: a draw by truthiness, a
-/// value truncated and saturated to `i32`; a caught error gives false or 0;
-/// an unavailable read, or a value at or past either end of `i32` (a
-/// sentinel), gives no value.
 #[test]
 fn results_convert() {
     let nan = Val::Float(f64::NAN);
@@ -463,7 +413,6 @@ fn results_convert() {
             conv,
         )
     };
-    // 2^53 + 7 rounds to 2^53 + 8; less 2^53, 8.
     let promoted = Cb::code(
         vec![
             Insn::Const { dst: 0, k: 0 },
@@ -527,7 +476,6 @@ fn results_convert() {
         (unavailable(Conv::Truthy), [0, 0]),
         (promoted, [8, 1]),
         (floor, [-3, 1]),
-        // The end of a span with no `Ret` returns nil.
         (
             Cb::code(
                 vec![Insn::Const { dst: 0, k: 0 }],
@@ -548,9 +496,6 @@ fn results_convert() {
     assert_eq!(outputs(plain(b).unwrap(), n, 0), want);
 }
 
-/// V6 keeps a read's type: a schema field at the first output's slot,
-/// an integer of range 0 to 1, read where the program's boolean output is,
-/// is refused, though its range is a boolean's.
 #[test]
 fn an_output_slot_read_as_a_field_is_refused() {
     let mut fields = skin_model::PLAY.fields.to_vec();
@@ -570,14 +515,11 @@ fn an_output_slot_read_as_a_field_is_refused() {
         skin(one(), vec![e], None),
         Err(LoadError::OutputRead)
     ));
-    // The same slot read by its output name loads.
     let b = one();
     let sig = b.signature();
     assert!(skin(b, vec![image("lua.0", &sig, None)], None).is_ok());
 }
 
-/// A number whose value is `i32::MIN` or `i32::MAX` draws nothing, on play
-/// too, as the source's number does.
 #[test]
 fn a_reserved_value_draws_no_number() {
     for (value, shown) in [
@@ -602,23 +544,15 @@ fn a_reserved_value_draws_no_number() {
     }
 }
 
-/// One `Arith` of registers `a` and `b` into `dst`.
 fn op(op: Arith, dst: u8, a: u8, b: u8) -> Insn {
     Insn::Arith { op, dst, a, b }
 }
 
-/// A chain over reads of non-default values, each operation rounding its
-/// exact result once, as the source's does (design.md "beatoraja Lua
-/// Skins", numbers; the source's values from its interpreter). The reads
-/// are of the combo, so the operands are built in the frame.
 #[test]
 fn a_chain_of_reads_rounds_at_each_operation() {
-    // The combo at its largest, so the read of 2^31 - 1 stays within `i32`.
     let combo = 9_999_999;
     let plus = |n: i64| read(&format!("combo + {}", n - combo), Ty::Int, None);
     let two = |x: i64, y: i64| vec![plus(x), plus(y)];
-    // Each result less a float near it, so the double it is shows within
-    // `i32`. (a * b) * 3 - 27 021 604 194 090 000.
     let a = Cb::code(
         vec![
             Insn::Read { dst: 0, read: 0 },
@@ -634,7 +568,6 @@ fn a_chain_of_reads_rounds_at_each_operation() {
         two(2_147_483_647, 4_194_305),
         Conv::Int,
     );
-    // n = 2^27 * 2^26 = 2^53; (n + 1) + k - 2^53.
     let b = |k: i64| {
         Cb::code(
             vec![
@@ -654,7 +587,6 @@ fn a_chain_of_reads_rounds_at_each_operation() {
             Conv::Int,
         )
     };
-    // floor(2^60) + 1 - 2^60, the float kept past 2^53.
     let floor = Cb::code(
         vec![
             Insn::Const { dst: 0, k: 0 },
@@ -680,14 +612,10 @@ fn a_chain_of_reads_rounds_at_each_operation() {
     p.push(floor);
     assert_eq!(
         outputs(plain(p).unwrap(), 4, 9_999_999),
-        // Rounded once at the end: 1 004, 2, 4 and 1.
         [[1_008, 1], [0, 1], [2, 1], [0, 1]]
     );
 }
 
-/// V3: a `Const` loading an integer past ±2^53 is refused, at either
-/// sign; ±2^53 itself, and such an integer in the pool that no `Const`
-/// loads, are accepted.
 #[test]
 fn a_constant_past_2_53_is_refused() {
     let ret = |k: i64| plain(one_ret(Val::Int(k)));
@@ -698,7 +626,6 @@ fn a_constant_past_2_53_is_refused() {
             "{k}"
         );
     }
-    // Past `i32`, each saturates to its end, which gives no value.
     for (k, end) in [(1 << 53, i32::MAX), (-(1 << 53), i32::MIN)] {
         assert_eq!(outputs(ret(k).unwrap(), 1, 0), [[end, 0]], "{k}");
     }
@@ -712,17 +639,12 @@ fn a_constant_past_2_53_is_refused() {
     assert_eq!(outputs(plain(b).unwrap(), 1, 0), [[5, 1]]);
 }
 
-/// A program of one callback returning `v` as a number's value.
 fn one_ret(v: Val) -> Builder {
     let mut b = Builder::default();
     b.push(Cb::ret(v, Conv::Int));
     b
 }
 
-/// The state clock is the source's `main_state.time()`: an integer within
-/// ±2^53 and past it the double the source holds (2^53 + 1 rounding to
-/// 2^53, 2^53 + 2 exact), negative values kept: the clock, and the clock
-/// less 2^53, which shows a clock past 2^53 within `i32`.
 #[test]
 fn the_state_clock_reads_as_the_source_s_double() {
     let mut b = Builder::default();

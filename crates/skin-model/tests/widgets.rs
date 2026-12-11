@@ -1,7 +1,3 @@
-//! What widgets cost and how they pick assets: `variant` counts widget
-//! elements like images of their region, `quad_capacity` holds each
-//! widget's worst case, and the skin-wide widget quad cap.
-
 mod lanes_support;
 mod play_support;
 mod widget_support;
@@ -29,7 +25,6 @@ fn adjust(scale: u16) -> Adjust {
 
 #[test]
 fn widgets_pick_the_variant_like_images_of_their_region() {
-    // A skin whose only images are a judge's.
     let skin = load(
         vec![judge_element(0)],
         WidgetDefs {
@@ -42,8 +37,6 @@ fn widgets_pick_the_variant_like_images_of_their_region() {
     assert_eq!(skin.variant([1_920, 1_080], &layout), Variant::Lo);
     layout.set(Region::Judge, adjust(120)).unwrap();
     assert_eq!(skin.variant([1_920, 1_080], &layout), Variant::Hi);
-    // A bound gauge at 50 % lane width on 3840×2160: 2 · 0.5 is not a
-    // magnification; unbound it is.
     let gauge_skin = |bind: Bind| {
         load_fit(
             Fit::Adapt,
@@ -80,8 +73,6 @@ fn widgets_pick_the_variant_like_images_of_their_region() {
     );
 }
 
-/// An image, an 11-cell number, a 50-segment flicker gauge and a judge
-/// with every grade and 4-cell combos on three slots.
 fn worst() -> skin_model::Skin {
     let mut j = judge_all([800, 500, 200, 80]);
     let strip = DigitsDef {
@@ -120,8 +111,6 @@ fn worst() -> skin_model::Skin {
 
 #[test]
 fn capacity_holds_each_widget_s_worst_case() {
-    // 1 + 11 + 51 + (1 + 4): a judge counts its largest slot, not the
-    // sum of its slots (7 + 3·4).
     let skin = worst();
     assert_eq!(skin.quad_capacity(), 68);
     assert_eq!(skin.run_capacity(), 68);
@@ -136,8 +125,6 @@ fn capacity_holds_each_widget_s_worst_case() {
 
 #[test]
 fn widget_quads_are_capped_per_skin() {
-    // 32 flicker gauges of 1 000 segments push 32 032; numbers of 736
-    // cells reach the cap exactly.
     let numbers = |last: u8| {
         let mut cells = vec![11; 66];
         cells.push(last);
@@ -176,9 +163,6 @@ fn widget_quads_are_capped_per_skin() {
 
 #[test]
 fn large_gauges_share_the_widget_budget_per_element() {
-    // One definition of 16 383 flickering segments drawn by two elements,
-    // the second never visible, reserves 2 · 16 384: the whole budget. A
-    // number of one cell more refuses.
     let flicker = gauge(
         16_383,
         Motion::Flicker {
@@ -214,15 +198,11 @@ fn large_gauges_share_the_widget_budget_per_element() {
         with(true),
         Err(LoadError::TooManyWidgetQuads { n: 32_769 })
     ));
-    // Both draw in element order, each its own segments, the tip right
-    // after the last lit one.
     let mut h = harness(with(false).unwrap());
     h.gauges[0].value = play_support::pct(50);
     h.frame(500, &[]);
     assert_eq!(h.batch.quads().len(), 16_384);
     assert_eq!(h.batch.dropped(), 0);
-    // A third element of the same definition, though the parameter
-    // allows it, does not fit.
     let three = load(
         (0..3)
             .map(|_| element(Source::Gauge(0), [0, 0, 500, 10], Place::SCREEN))
@@ -240,12 +220,6 @@ fn large_gauges_share_the_widget_budget_per_element() {
 
 #[test]
 fn followed_widgets_move_once_by_the_covers() {
-    // The simple lanes are 800 long. A lift of 250 ‰ raises the line
-    // L = 200 and leaves 600; a cover of 400 ‰ takes C = 240 of it. The
-    // number follows the cover (+240), the gauge both (+40), GREAT's grade
-    // the lift (−200); its combo, on another timer, attaches to the moved
-    // grade and moves with it once, the shift unchanged. The image follows
-    // nothing. The lanes' own timer is off.
     let lanes = ElementDef {
         timer: TimerRef::Builtin(timer::FULL_COMBO),
         ..lanes_support::lanes_element()
@@ -322,10 +296,6 @@ fn followed_widgets_move_once_by_the_covers() {
 
 #[test]
 fn followers_keep_the_transform_order() {
-    // A lift follower moves before its lane binding and its region: at a
-    // region scale of 200 % it moves twice as far on the canvas, its x
-    // and width follow the scratch side and the lane width as unmoved,
-    // its pivot moves with it, and its clip and run stay.
     let follower = |follow| {
         let place = Place {
             follow,
@@ -397,7 +367,6 @@ fn followers_keep_the_transform_order() {
         let (still, still_run) = quads(Follow::NONE, 250, right);
         let (moved, moved_run) = quads(Follow::LIFT, 250, right);
         let (unlifted, _) = quads(Follow::LIFT, 0, right);
-        // L = 200 reference pixels, 400 on the canvas at 200 %.
         let [x, y, w, hh] = still.rect;
         assert_eq!(moved.rect, [x, y - 400.0, w, hh], "right {right}");
         assert_eq!(moved.pivot, [still.pivot[0], still.pivot[1] - 400.0]);
@@ -426,7 +395,6 @@ fn judges_follow_only_through_their_grades() {
         load(vec![following], widgets()),
         Err(LoadError::UnsupportedFollow { element: 0 })
     ));
-    // A followed grade's keys moved the lanes' 800 stay within ±MAX_COORD.
     let mut j = judge_all([800, 500, 200, 80]);
     j.grades[2] = Some(GradePart {
         follow: Follow::COVER,
@@ -451,7 +419,6 @@ fn judges_follow_only_through_their_grades() {
             }
         })
     ));
-    // So do its attachment's.
     let followed = |y: i32| {
         let mut j = judge_all([800, 500, 200, 80]);
         j.grades[2] = Some(GradePart {
@@ -484,11 +451,6 @@ fn judges_follow_only_through_their_grades() {
 
 #[test]
 fn a_followed_grade_carries_its_attachment_once() {
-    // As above: GREAT's grade follows the lift (−200) with lanes whose own
-    // timer is off. Its paint is fitted inside an attachment 40 px wider
-    // and 20 px taller; the combo, on another timer, attaches to the
-    // moved attachment, so every quad moves by −200 once, and the combo
-    // sits 20 px further down than the paint's bottom would put it.
     let lanes = ElementDef {
         timer: TimerRef::Builtin(timer::FULL_COMBO),
         ..lanes_support::lanes_element()
@@ -522,7 +484,6 @@ fn a_followed_grade_carries_its_attachment_once() {
     h.tally = play_support::tally(12);
     h.frame(500, &[judgment(500, Judgment::Great, 12)]);
     let before = drawn(&h);
-    // Cells from 780 + 210, 600 + 10 below the attachment's top.
     let cells: Vec<[f32; 2]> = before
         .iter()
         .filter(|(i, ..)| *i == TEN)

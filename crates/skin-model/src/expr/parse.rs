@@ -1,18 +1,7 @@
-//! The Pratt parser: tokens to an arena syntax tree with spans.
-//!
-//! Two guards bound the tree. [`Parser::enter`] runs before every
-//! recursive `expr` call (a binary operator's right operand, a parenthesis,
-//! a unary operand, a call's arguments, an `if`) and refuses to pass
-//! [`MAX_NESTING`] levels. [`Parser::push`] refuses a node whose operator
-//! height passes [`MAX_NESTING`], which catches the left chains the Pratt
-//! loop builds without recursing. Every later recursive pass is bounded
-//! by the height.
-
 use super::MAX_NESTING;
 use super::error::{CompileError, ErrorKind, Span};
 use super::lex::{MIN_MAGNITUDE, Tok, Token};
 
-/// A node's index in the arena.
 pub(super) type Id = u16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,14 +66,10 @@ impl Func {
 pub(super) enum Kind {
     Int(i32),
     Bool(bool),
-    /// A name and the span of its text (the node's span widens to any
-    /// parentheses around it).
     Name(Span),
     Un(UnOp, Id),
     Bin(BinOp, Id, Id),
     If(Id, Id, Id),
-    /// A built-in call with its argument count checked; unused argument
-    /// slots are 0.
     Call(Func, [Id; 3], u8),
 }
 
@@ -92,12 +77,9 @@ pub(super) enum Kind {
 pub(super) struct Node {
     pub(super) kind: Kind,
     pub(super) span: Span,
-    /// Operators on the longest path to a leaf after `clamp` is lowered; a
-    /// leaf is 0.
     height: u8,
 }
 
-/// A parsed expression.
 #[derive(Debug)]
 pub(super) struct Ast<'s> {
     src: &'s str,
@@ -118,7 +100,6 @@ impl<'s> Ast<'s> {
         self.node(id).span
     }
 
-    /// The text of name node `id`; empty for any other node.
     pub(super) fn text(&self, id: Id) -> &'s str {
         match self.node(id).kind {
             Kind::Name(span) => span.text(self.src),
@@ -160,11 +141,8 @@ struct Parser<'s, 't> {
     nodes: Vec<Node>,
 }
 
-/// The binding power of a unary operand: above every binary operator.
 const UNARY_BP: u8 = 14;
 
-/// The binary operator `tok` stands for and its precedence level (1 is
-/// `||`, 6 is `* / %`).
 fn infix(tok: Tok) -> Option<(BinOp, u8)> {
     Some(match tok {
         Tok::OrOr => (BinOp::Or, 1),
@@ -212,7 +190,6 @@ impl Parser<'_, '_> {
         }
     }
 
-    /// One more level of recursion, refused at [`MAX_NESTING`].
     fn enter(&mut self) -> Result<(), CompileError> {
         if self.depth >= MAX_NESTING {
             return Err(CompileError::new(self.peek().span, ErrorKind::TooDeep));
@@ -225,7 +202,6 @@ impl Parser<'_, '_> {
         self.depth -= 1;
     }
 
-    /// Adds a node, refusing one whose height passes [`MAX_NESTING`].
     fn push(&mut self, kind: Kind, span: Span) -> Result<Id, CompileError> {
         let h = |id: Id| usize::from(self.nodes[usize::from(id)].height);
         let height = match kind {
@@ -233,7 +209,6 @@ impl Parser<'_, '_> {
             Kind::Un(_, a) => h(a) + 1,
             Kind::Bin(_, a, b) => h(a).max(h(b)) + 1,
             Kind::If(c, a, b) => h(c).max(h(a)).max(h(b)) + 1,
-            // `clamp(x, l, h)` is checked as `min(max(x, l), h)`.
             Kind::Call(Func::Clamp, [x, l, hi], _) => (h(x).max(h(l)) + 2).max(h(hi) + 1),
             Kind::Call(_, args, n) => {
                 args.iter()
@@ -269,8 +244,6 @@ impl Parser<'_, '_> {
 
     fn expr(&mut self, min_bp: u8) -> Result<Id, CompileError> {
         let mut lhs = self.prefix()?;
-        // The level of the operator that built `lhs` in this loop, so a
-        // non-associative operator does not chain.
         let mut built_by = None;
         while let Some((op, level)) = infix(self.peek().tok) {
             if level * 2 < min_bp {
@@ -355,7 +328,7 @@ impl Parser<'_, '_> {
                 ErrorKind::UnknownFunction { name: text.into() },
             ));
         };
-        self.bump(); // `(`
+        self.bump();
         self.enter()?;
         let mut args = Vec::new();
         let close = if self.peek().tok == Tok::RParen {
@@ -382,7 +355,6 @@ impl Parser<'_, '_> {
             Func::Min | Func::Max => 2,
             Func::Clamp => 3,
             Func::Abs | Func::On | Func::Elapsed => 1,
-            // `option(name)` or `option(name, choice)`.
             Func::Option => {
                 if args.len() >= 2 {
                     2
