@@ -3762,6 +3762,32 @@ impl Renderer {
         drop(f);
     }
 
+    fn settle_carried_text(&mut self, pending: &mut Pending) {
+        let token = pending.token;
+        if let PendingRes::Own(r) = &mut pending.res
+            && let Some(up) = self
+                .result_text_up
+                .as_mut()
+                .filter(|u| u.own == Some(token))
+            && let Some(u) = up.upload.take()
+        {
+            u.abort(&mut r.text_cache);
+        }
+        if token.kind == ScreenKind::Selection
+            && let Some(up) = self.selection_text_up.as_mut()
+            && !pending
+                .skin
+                .as_ref()
+                .is_some_and(|s| Arc::ptr_eq(s.bundle(), &up.bundle))
+            && let Some(Some(slot)) =
+                Self::screen(ScreenKind::Selection).and_then(|i| self.screens.get_mut(i))
+            && Arc::ptr_eq(slot.installation.bundle(), &up.bundle)
+            && let Some(u) = up.upload.take()
+        {
+            u.abort(&mut slot.resources.text_cache);
+        }
+    }
+
     fn retire_candidate(&mut self, p: Pending) {
         let Pending {
             skin,
@@ -3905,9 +3931,10 @@ impl Renderer {
                 asked: token.kind,
             });
         }
-        let Some(pending) = self.pending.take() else {
+        let Some(mut pending) = self.pending.take() else {
             return Err(CommitError::NothingStaged);
         };
+        self.settle_carried_text(&mut pending);
         self.committed = token.request;
         let target = self.target();
         let kind = token.kind;
@@ -6691,8 +6718,14 @@ impl Renderer {
         #[cfg(not(test))]
         let waited = wait_for_gpu(&self.gpu);
         if let Err(e) = waited {
-            self.text_cache.abandon();
-            let t = self.loading_upload.take();
+            let mut t = self.loading_upload.take();
+            if let Some(up) = t.as_mut().and_then(|t| t.upload.take()) {
+                if up.report().submission.is_some() {
+                    self.text_cache.abandon();
+                } else {
+                    up.abort(&mut self.text_cache);
+                }
+            }
             self.loading_report = t.map(|t| crate::TextDone {
                 lifetime: t.lifetime,
                 revision: t.revision,
@@ -8241,6 +8274,27 @@ impl Renderer {
         let i = Self::screen(ScreenKind::Result)?;
         let slot = self.screens.get(i)?.as_ref()?;
         Some(slot.resources.staging.batch().quads().quads().to_vec())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn text_cache_state(&self, kind: ScreenKind) -> Option<(usize, i64)> {
+        Self::screen(kind)
+            .and_then(|i| self.screens.get(i))
+            .and_then(Option::as_ref)
+            .map(|s| {
+                (
+                    s.resources.text_cache.unpublished(),
+                    s.resources.text_cache.free(),
+                )
+            })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn staged_text_cache_state(&self) -> Option<(usize, i64)> {
+        match self.pending.as_ref().map(|p| &p.res) {
+            Some(PendingRes::Own(r)) => Some((r.text_cache.unpublished(), r.text_cache.free())),
+            _ => None,
+        }
     }
 
     #[cfg(test)]
@@ -10633,6 +10687,81 @@ mod tests {
         assert_eq!(r.text_cache.unpublished(), 0);
         assert_eq!(r.text_report().counts.hits, 0);
         assert_eq!(r.text_report().notes, [(0, crate::TextNote::LayerFull)]);
+        r.commit(token).unwrap();
+    }
+
+    #[test]
+    fn a_staged_text_upload_on_its_own_array_rolls_back_there() {
+        use crate::test_common::{GAUGES, context};
+        let mut r = crate::test_common::offscreen(1_920, 1_080);
+        let (_dir, a, _) = sized_bundle(&r, 1);
+        crate::test_common::install(&mut r, &a, 1);
+        let (_other, b, _) = sized_bundle(&r, 1);
+        let installed = (r.text_cache.unpublished(), r.text_cache.free());
+        let chart = bms_model::ChartBuilder::new(120_000).build().unwrap();
+        let ctx = context(&GAUGES, false);
+        let input = crate::AttemptInput {
+            chart: &chart,
+            context: &ctx,
+            text: &labels("T", "", ""),
+            target: r.target(),
+        };
+        assert_eq!(r.stage_stepped(&b, &input, 2).unwrap(), None);
+        let (_, free) = r.staged_text_cache_state().unwrap();
+        for _ in 0..200 {
+            if r.upload_state() == crate::UploadState::InFlight {
+                assert!(r.wait_step(std::time::Duration::from_secs(10)).unwrap());
+            }
+            let _ = r.upload_boundary_within(std::time::Duration::ZERO, &mut || false, None);
+            if r.staged_text_cache_state().is_none_or(|(n, _)| n > 0) {
+                break;
+            }
+        }
+        assert!(
+            r.staged_text_cache_state().is_some_and(|(n, _)| n > 0),
+            "the upload placed its line on its own array"
+        );
+        lose(&r);
+        let up = r.upload_boundary_within(std::time::Duration::from_secs(1), &mut || false, None);
+        assert_eq!(up.staged, Some(crate::StagingEnd::Refused(2)));
+        let own: Vec<_> = r
+            .retire
+            .filled_entries()
+            .filter_map(|(_, f)| match &f.array {
+                super::retire::Array::Own(res) => {
+                    Some((res.text_cache.unpublished(), res.text_cache.free()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(own, [(0, free)]);
+        assert_eq!((r.text_cache.unpublished(), r.text_cache.free()), installed);
+    }
+
+    #[test]
+    fn a_failed_wait_with_nothing_submitted_keeps_the_cache() {
+        let mut r = crate::test_common::offscreen(1_920, 1_080);
+        let (_dir, b, _) = sized_bundle(&r, 1);
+        crate::test_common::install(&mut r, &b, 1);
+        cached_labels(&mut r, &b);
+        r.enter_loading(1);
+        r.prepare_loading_text(1, 1, skin_model::TextSlots::ALL, &labels("T", "", ""));
+        assert_eq!(r.loading_text_in_hand(), Some((1, 1)));
+        assert_eq!(r.text_cache.unpublished(), 0);
+        r.text_hooks.wait = Some(RenderError::Poll(wgpu::PollError::Timeout));
+        let token = stage_labels(&mut r, &b, &labels("T", "", ""), 3).unwrap();
+        let done = r.loading_report.take().unwrap();
+        assert!(
+            matches!(
+                done.result,
+                Err(crate::TextFault::Prepare(RenderError::Poll(_)))
+            ),
+            "{:?}",
+            done.result
+        );
+        assert!(!r.text_cache.closed());
+        assert_eq!(r.text_cache.unpublished(), 0);
+        assert!(r.text_report().notes.is_empty());
         r.commit(token).unwrap();
     }
 

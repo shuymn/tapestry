@@ -1150,3 +1150,122 @@ fn every_result_holder_is_named_until_its_destruction() {
     settle(&mut r);
     assert_eq!(kept(&r, ScreenKind::Result), (None, None, vec![]));
 }
+
+fn text_skin(dir: &Path, selection: bool, literal: &str) -> Skin {
+    let mut b = skin_model::SheetBuilder::new(&Root::new(dir).unwrap());
+    b.add_solid_image(SolidImageDef {
+        size: [16, 16],
+        color: RED,
+        filter: Filter::Nearest,
+        grid: None,
+    })
+    .unwrap();
+    let timer = if selection {
+        TimerRef::Builtin(skin_model::selection_timer::SCREEN)
+    } else {
+        TimerRef::Builtin(result_timer::SCREEN)
+    };
+    let at = |source, rect| ElementDef {
+        timer,
+        ..element(source, rect, None)
+    };
+    let mut widgets = WidgetDefs::default();
+    widgets.texts.push(TextDef {
+        value: TextValue::Literal(literal.to_owned()),
+        font: FontRef::Default,
+        align: Align::Left,
+        overflow: Overflow::Spill,
+    });
+    let def = SkinDef {
+        fit: Fit::Fixed,
+        regions: [RegionDef {
+            anchor: Anchor::TopLeft,
+            optional: false,
+        }; Region::COUNT],
+        whens: Vec::new(),
+        sheet: b.finish(),
+        lanes: None,
+        elements: vec![
+            at(Source::Image(0), [0, 0, 400, 1_080]),
+            at(Source::Text(0), [500, 700, 100, 100]),
+        ],
+        widgets,
+        bomb_up_to: None,
+        close: None,
+        loadend: None,
+        present: None,
+    };
+    if selection {
+        Skin::new_selection(def, skin_model::SelectionDefs::default()).unwrap()
+    } else {
+        Skin::new_result(def, ResultDefs::default()).unwrap()
+    }
+}
+
+fn place_text_line(r: &mut Renderer, state: impl Fn(&Renderer) -> Option<(usize, i64)>) {
+    for _ in 0..200 {
+        let mut looks = 0;
+        let _ = r.upload_boundary_within(
+            std::time::Duration::from_secs(60),
+            &mut || {
+                looks += 1;
+                looks > 2
+            },
+            None,
+        );
+        if state(r).is_some_and(|(n, _)| n > 0) {
+            return;
+        }
+    }
+    panic!("the text upload placed no line");
+}
+
+/// A result committed while its text still uploads onto its own array
+/// carries that array's text cache into its slot with nothing unsettled.
+#[test]
+fn a_committed_result_settles_its_open_text_upload() {
+    let mut r = offscreen(W, H);
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_skin(dir.path(), false, "R");
+    let atlas = s.atlas(Variant::Lo, r.atlas_limits(), &|| false).unwrap();
+    let b = bundle(s, atlas, Vec::new(), Some(&producer()));
+    let token = r.install(ScreenKind::Result, &b, 1).unwrap();
+    let (_, free) = r.staged_text_cache_state().unwrap();
+    r.begin_result_text(&state(&b)).unwrap();
+    place_text_line(&mut r, Renderer::staged_text_cache_state);
+    r.commit(token).unwrap();
+    assert_eq!(r.text_cache_state(ScreenKind::Result), Some((0, free)));
+    let _ = r.upload_boundary_within(std::time::Duration::from_secs(1), &mut || false, None);
+    r.cancel_result_text();
+    assert_eq!(r.text_cache_state(ScreenKind::Result), Some((0, free)));
+}
+
+/// A selection replaced by a bundle on the same array keeps that array's
+/// text cache with nothing the replaced bundle's text upload left open.
+#[test]
+fn a_selection_replaced_on_its_array_settles_the_old_text_upload() {
+    let mut r = offscreen(W, H);
+    let dir = tempfile::tempdir().unwrap();
+    let first = text_skin(dir.path(), true, "S");
+    let atlas = first
+        .atlas(Variant::Lo, r.atlas_limits(), &|| false)
+        .unwrap();
+    let second = text_skin(dir.path(), true, "U");
+    let rebound = atlas.rebind(second.sheet(), Variant::Lo, true).unwrap();
+    let a = bundle(first, atlas, Vec::new(), Some(&producer()));
+    let b = bundle(second, rebound, Vec::new(), Some(&producer()));
+    assert_eq!(a.atlas_id(), b.atlas_id());
+    let token = r.install(ScreenKind::Selection, &a, 1).unwrap();
+    r.commit(token).unwrap();
+    let (_, free) = r.text_cache_state(ScreenKind::Selection).unwrap();
+    let mut sel = a.skin().prepare_selection();
+    assert!(r.begin_selection_text(&mut sel, &a));
+    place_text_line(&mut r, |r| r.text_cache_state(ScreenKind::Selection));
+    let token = r.install(ScreenKind::Selection, &b, 2).unwrap();
+    r.commit(token).unwrap();
+    assert_eq!(r.selection_bundle().map(Arc::as_ptr), Some(Arc::as_ptr(&b)));
+    assert_eq!(r.text_cache_state(ScreenKind::Selection), Some((0, free)));
+    let _ = r.upload_boundary_within(std::time::Duration::from_secs(1), &mut || false, None);
+    r.cancel_selection_text();
+    assert_eq!(r.text_cache_state(ScreenKind::Selection), Some((0, free)));
+}
