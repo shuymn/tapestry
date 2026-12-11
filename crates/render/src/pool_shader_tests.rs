@@ -1,8 +1,3 @@
-//! The sprite shader's chart-image pool binding against the shader before
-//! it (docs/stage3.md S10-35; design.md "Rendering and Skins", "Atlas
-//! array"): atlas quads draw as they did, and pool quads sample the pool
-//! with the level and filter the atlas's pages get.
-
 use skin_model::chart_image::{ChartCells, Slot};
 
 use super::{
@@ -13,8 +8,6 @@ use crate::chart_pool::{ChartPool, Grid};
 use crate::skin_atlas::PageLevels;
 use crate::sprite::{FLAG_BASE, FLAG_NEAREST, FLAG_POOL};
 
-/// The sprite shader as it was before the pool's binding: the atlas's
-/// array and the BGA array, the layer in the low 16 bits of the flags.
 const BEFORE_WGSL: &str = r"
 // An `Instance`: its pivot and angle share location 3, and its flags hold
 // the atlas layer (low 16 bits) and the nearest and base filter bits.
@@ -113,18 +106,13 @@ fn fs_multiply(v: VOut) -> @location(0) vec4f {
 }
 ";
 
-/// The target the quads are drawn on: a row per blend, a column per
-/// filter and source.
 pub(super) const W: u32 = 576;
 pub(super) const H: u32 = 144;
-/// Each quad's side, and the step between quads.
 const QUAD: f32 = 40.0;
 const STEP: f32 = 48.0;
 pub(super) const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
-/// The atlas's side and the pool's: unequal.
 const ATLAS_SIDE: u32 = 256;
 const POOL_SIDE: u32 = 512;
-/// What the target is cleared to, so that each blend changes it.
 const CLEAR: wgpu::Color = wgpu::Color {
     r: 0.25,
     g: 0.5,
@@ -133,9 +121,6 @@ const CLEAR: wgpu::Color = wgpu::Color {
 };
 const MODES: [u32; 3] = [0, FLAG_NEAREST, FLAG_BASE];
 
-/// Level `k` of image `z`, `side >> k` texels square: stripes 4 texels
-/// wide of a colour of its own (each level and image another) and that
-/// colour at 60%, opaque. A wrong level or filter changes the pixels.
 fn level(side: u32, z: u32, k: u32) -> Vec<u8> {
     let s = side >> k;
     let c = [30 + 60 * k, 200 - 40 * k - 30 * z, 60 + 50 * z + 10 * k];
@@ -153,12 +138,10 @@ fn level(side: u32, z: u32, k: u32) -> Vec<u8> {
     out
 }
 
-/// Every level of image `z` at `side`.
 pub(super) fn image(side: u32, z: u32) -> Vec<Vec<u8>> {
     (0..4).map(|k| level(side, z, k)).collect()
 }
 
-/// An atlas array of `images` at `side` after the built-in layer.
 pub(super) fn atlas_of(gpu: &crate::Gpu, side: u32, images: &[Vec<Vec<u8>>]) -> AtlasTexture {
     let pages: Vec<PageLevels<'_>> = images
         .iter()
@@ -174,8 +157,6 @@ pub(super) fn atlas_of(gpu: &crate::Gpu, side: u32, images: &[Vec<Vec<u8>>]) -> 
     AtlasTexture::upload(gpu, &pages, layers)
 }
 
-/// A quad at column `col` of row `row` sampling `uv` of `layer` with
-/// `flags`, tinted.
 fn quad(row: usize, col: usize, uv: [f32; 4], layer: u32, flags: u32) -> (usize, Instance) {
     let a = 0.85;
     let [x, y] = [col as f32 * STEP + 4.0, row as f32 * STEP + 4.0];
@@ -192,8 +173,6 @@ fn quad(row: usize, col: usize, uv: [f32; 4], layer: u32, flags: u32) -> (usize,
     )
 }
 
-/// The quads of `sources` (each a uv, a layer and the pool bit or not),
-/// each under every filter, in a row per blend: alpha, additive, multiply.
 fn quads(sources: &[([f32; 4], u32, u32)]) -> Vec<(usize, Instance)> {
     let mut out = Vec::new();
     for row in 0..3 {
@@ -206,8 +185,6 @@ fn quads(sources: &[([f32; 4], u32, u32)]) -> Vec<(usize, Instance)> {
     out
 }
 
-/// `quads` drawn with `pipes` (by blend), `bind`, the BGA group `bga`
-/// and the video group `video` over a cleared target, read back: RGBA8 rows tightly packed.
 pub(super) fn draw(
     gpu: &crate::Gpu,
     pipes: [&wgpu::RenderPipeline; 3],
@@ -303,7 +280,6 @@ pub(super) fn draw(
     pixels
 }
 
-/// The RGBA at the centre of the quad at column `col` of row `row`.
 fn centre(pixels: &[u8], row: usize, col: usize) -> [u8; 4] {
     let x = (col as f32 * STEP + 4.0 + QUAD / 2.0) as usize;
     let y = (row as f32 * STEP + 4.0 + QUAD / 2.0) as usize;
@@ -311,7 +287,6 @@ fn centre(pixels: &[u8], row: usize, col: usize) -> [u8; 4] {
     [pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]]
 }
 
-/// The largest difference of one channel between `a` and `b`.
 fn largest_difference(a: &[u8], b: &[u8]) -> u8 {
     assert_eq!(a.len(), b.len());
     a.iter()
@@ -321,20 +296,6 @@ fn largest_difference(a: &[u8], b: &[u8]) -> u8 {
         .unwrap_or(0)
 }
 
-/// The sprite shader with the chart-image pool's binding (design.md
-/// "Rendering and Skins", "Atlas array"), on WARP against the shader
-/// before it, with patterned data whose mip levels differ, an atlas of
-/// 256 and a pool of 512 texels, each quad shrunk about threefold, under
-/// each of the linear, nearest and base filters and each of the alpha,
-/// additive and multiply blends:
-///
-/// - atlas quads (layer 0's built-in read and a skin page) draw exactly
-///   what they drew before;
-/// - pool quads (pool layer 0, ordinary image data and not the built-in
-///   read, and pool layer 1) draw what the shader before drew for the
-///   same images as atlas pages: the same level and filter;
-/// - the same quads without the pool bit sample the atlas instead, so the
-///   bit decides, and the three filters and the two pool layers differ.
 #[test]
 fn the_pool_samples_as_the_atlas_does_and_the_atlas_is_unchanged() {
     let r = crate::test_common::offscreen(64, 64);
@@ -345,9 +306,7 @@ fn the_pool_samples_as_the_atlas_does_and_the_atlas_is_unchanged() {
     gpu.queue()
         .write_buffer(&bindings.projection, 0, bytemuck::cast_slice(&half));
 
-    // The atlas: the built-in layer and one page of image 0.
     let atlas = atlas_of(gpu, ATLAS_SIDE, &[image(ATLAS_SIDE, 0)]);
-    // The pool: images 1 and 2 in its layers 0 and 1, written whole.
     let pool_images = [image(POOL_SIDE, 1), image(POOL_SIDE, 2)];
     let cells = ChartCells {
         stage: Slot::new([256, 256]),
@@ -371,12 +330,9 @@ fn the_pool_samples_as_the_atlas_does_and_the_atlas_is_unchanged() {
             );
         }
     }
-    // The same images as pages of an atlas of the pool's side, layers 1
-    // and 2, for the shader before to draw.
     let reference = atlas_of(gpu, POOL_SIDE, &pool_images);
     gpu.queue().submit([]);
 
-    // The shader before, over the bindings it had.
     let old_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("before"),
         entries: &[
@@ -453,11 +409,9 @@ fn the_pool_samples_as_the_atlas_does_and_the_atlas_is_unchanged() {
     let now = [&alpha, &additive, &multiply];
     let before = [&old_alpha, &old_additive, &old_multiply];
     let bind = bindings.bind(device, &atlas, Some(pool.view()));
-    // No BGA quad is drawn: both shaders read the stand-in.
     let bga = crate::bga::BgaArray::stand_in(gpu, &bindings.bga);
     let video = crate::video::Video::new(gpu, &bindings.video);
 
-    // Atlas quads: the built-in read and the page, as before.
     let builtin = [0.0, 0.0, 0.3, 0.3];
     let page = [0.1, 0.1, 0.6, 0.6];
     let atlas_quads = quads(&[(builtin, 0, 0), (page, 1, 0)]);
@@ -475,7 +429,6 @@ fn the_pool_samples_as_the_atlas_does_and_the_atlas_is_unchanged() {
         "atlas quads draw as before"
     );
 
-    // Pool quads: 128 texels of the pool across each, as the page's are.
     let cell = [0.1, 0.1, 0.35, 0.35];
     let pooled = draw(
         gpu,
@@ -497,8 +450,6 @@ fn the_pool_samples_as_the_atlas_does_and_the_atlas_is_unchanged() {
     println!("largest difference from the pages drawn before: {difference}");
     assert!(difference <= 1, "pool quads differ by {difference}");
 
-    // Without the pool bit the same quads read the atlas: layer 0's
-    // built-in read and the page.
     let unflagged = draw(
         gpu,
         now,
@@ -509,7 +460,6 @@ fn the_pool_samples_as_the_atlas_does_and_the_atlas_is_unchanged() {
     );
     assert!(largest_difference(&pooled, &unflagged) > 32);
     for row in 0..3 {
-        // Each filter and each layer its own pixels.
         let at = |col| centre(&pooled, row, col);
         for (a, b) in [(0, 1), (1, 2), (0, 2), (0, 3), (1, 4), (2, 5)] {
             assert_ne!(at(a), at(b), "row {row}, columns {a} and {b}");
@@ -517,9 +467,6 @@ fn the_pool_samples_as_the_atlas_does_and_the_atlas_is_unchanged() {
     }
 }
 
-/// The expressions of `block` (and of the blocks inside it) that take
-/// implicit derivatives, a sample at an implicit level or a derivative,
-/// inside a branch: `branch` says whether `block` is one.
 fn implicit_in_branch(
     f: &wgpu::naga::Function,
     block: &wgpu::naga::Block,
@@ -562,12 +509,8 @@ fn implicit_in_branch(
     }
 }
 
-/// Every implicit derivative the sprite shader takes, the atlas's two
-/// samples and the pool's gradients, is taken in uniform control flow:
-/// the pool's samples in their branch take explicit gradients or levels
-/// (design.md "Rendering and Skins", "Atlas array"). A device may draw a
-/// sample with implicit derivatives inside the branch as it should, so
-/// the drawing alone does not show it.
+/// A device may draw an implicit-derivative sample inside a branch as it should, so the
+/// drawing alone does not show a sample taken in non-uniform control flow.
 #[test]
 fn no_implicit_derivative_is_taken_in_a_branch() {
     let module = wgpu::naga::front::wgsl::parse_str(super::SPRITE_WGSL).unwrap();
@@ -579,7 +522,6 @@ fn no_implicit_derivative_is_taken_in_a_branch() {
     let mut found = Vec::new();
     implicit_in_branch(tinted, &tinted.body, false, &mut found);
     assert!(found.is_empty(), "{found:?}");
-    // The same walk finds one there.
     let moved = super::SPRITE_WGSL.replace(
         "textureSampleGrad(pool, smooth_samp, v.uv, layer, gx, gy)",
         "textureSample(pool, smooth_samp, v.uv, layer)",

@@ -8853,8 +8853,6 @@ fn pace_bound(pace: Duration) -> u32 {
 struct PaceTimer(HANDLE);
 
 impl PaceTimer {
-    /// `None` where the system makes none: the wait then uses its own
-    /// bound alone.
     fn new() -> Option<Self> {
         // SAFETY: plain timer creation; the handle is owned by the value.
         unsafe {
@@ -9287,8 +9285,6 @@ fn sprite_pipelines(
         })
     };
     let alpha = pipeline(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING, "fs");
-    // Colour source 1, destination 1; the alpha channel still over, not
-    // `ADDITIVE`'s 1, 1.
     let additive = pipeline(
         wgpu::BlendState {
             alpha: wgpu::BlendComponent::OVER,

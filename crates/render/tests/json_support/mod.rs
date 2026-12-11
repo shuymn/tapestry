@@ -1,16 +1,3 @@
-//! A self-made imported skin for the render tests, from its JSON
-//! definition, bitmap font and page images through the importer
-//! (`read_header`, `Config::defaults`, `import`), its atlas built for the
-//! renderer and bundled as production bundles are: a fixed 1920×1080
-//! canvas with lanes, a bitmap font of solid coloured glyphs, the chosen
-//! chart's title, artist, genre and full title drawn in it, an untimed
-//! background and animation, and LIFT's paint trimmed at the lanes'
-//! bottom with an image following the lift.
-//!
-//! Every glyph is a 100×100 square of one colour, drawn 1:1 from the
-//! top left of its text's 100×100 square, so a one-letter label paints
-//! its square in its letter's colour ([`GLYPHS`]).
-
 #![allow(dead_code)]
 
 use std::fs;
@@ -22,7 +9,6 @@ use render::{ClipTable, Renderer, SkinBundle};
 use skin_model::{Layout, Side};
 use tempfile::TempDir;
 
-/// The letters the font has and the colour each paints.
 pub const GLYPHS: [(char, [u8; 3]); 5] = [
     ('A', [255, 0, 0]),
     ('B', [0, 255, 0]),
@@ -31,44 +17,26 @@ pub const GLYPHS: [(char, [u8; 3]); 5] = [
     ('E', [0, 255, 255]),
 ];
 
-/// The colour letter `c` paints.
 #[track_caller]
 pub fn colour(c: char) -> [u8; 3] {
     GLYPHS.iter().find(|(g, _)| *g == c).unwrap().1
 }
 
-/// Where the title's line draws, in canvas pixels `[x, y, w, h]`, y down.
 pub const TITLE: [i32; 4] = [600, 100, 100, 100];
-/// Where the artist's line draws.
 pub const ARTIST: [i32; 4] = [800, 100, 100, 100];
-/// Where the genre's line draws.
 pub const GENRE: [i32; 4] = [1_000, 100, 100, 100];
-/// Where the full title's line draws.
 pub const FULL_TITLE: [i32; 4] = [1_200, 100, 100, 100];
-/// Where the untimed background draws, red.
 pub const BACKGROUND: [i32; 4] = [0, 900, 100, 100];
-/// Where the untimed animation starts, moving right 1 canvas
-/// pixel per ms for 1 s, then held; red, as the declarative fixture's.
 pub const ANIMATION: [i32; 4] = [200, 900, 100, 100];
-/// LIFT's paint at rest: below the lanes, its top on their bottom (880),
-/// where the trim line lies; it rises with the lift and draws only above
-/// the line. Magenta.
 pub const LIFT_PAINT: [i32; 4] = [20, 880, 430, 200];
-/// The lanes' bottom: LIFT's trim line.
 pub const TRIM_LINE: i32 = 880;
-/// An image following the lift, at rest; it rises with the line. Red.
 pub const FOLLOWER: [i32; 4] = [600, 800, 100, 50];
-/// An untimed additive mark between the background and the animation,
-/// red: every frame's quads lie in at least three runs (alpha, additive,
-/// alpha).
 pub const ADDITIVE: [i32; 4] = [1_500, 900, 100, 100];
-/// The lanes' length: a lift of `l` ‰ raises the line `l · 600 / 1000`.
 pub const LANE_LENGTH: i32 = 600;
 
 pub const MAGENTA: [u8; 3] = [255, 0, 255];
 pub const RED: [u8; 3] = [255, 0, 0];
 
-/// Writes a `w`×`h` RGBA PNG at `path`, texel `(x, y)` from `texel`.
 pub fn png(path: &Path, w: u32, h: u32, texel: impl Fn(u32, u32) -> [u8; 4]) {
     let file = fs::File::create(path).unwrap();
     let mut e = png::Encoder::new(BufWriter::new(file), w, h);
@@ -81,8 +49,6 @@ pub fn png(path: &Path, w: u32, h: u32, texel: impl Fn(u32, u32) -> [u8; 4]) {
     e.write_header().unwrap().write_image_data(&data).unwrap();
 }
 
-/// The font: size 100 with base 100, so every 100-tall glyph keeps the
-/// line's top; one 512×128 page whose 100×100 cells are the glyphs.
 fn font(dir: &Path) {
     let mut s = String::from(
         "info face=\"solid\" size=100 padding=0,0,0,0\n\
@@ -107,15 +73,11 @@ fn font(dir: &Path) {
     });
 }
 
-/// A destination of `id` over y-down canvas rect `rect`, with `extra`
-/// fields and keys.
 fn dst(id: &str, extra: &str, [x, y, w, h]: [i32; 4]) -> String {
     let y = 1_080 - y - h;
     format!(r#"{{"id": "{id}"{extra}, "dst": [{{"x": {x}, "y": {y}, "w": {w}, "h": {h}}}]}}"#)
 }
 
-/// Eight lanes: keys 50 wide from x 100, the scratch 80 wide at 20, from
-/// y 280 down to the line at 880 (source y 200, 600 tall).
 fn lanes() -> String {
     let mut v: Vec<String> = (0..7)
         .map(|i| format!(r#"{{"x": {}, "y": 200, "w": 50, "h": 600}}"#, 100 + 50 * i))
@@ -124,7 +86,6 @@ fn lanes() -> String {
     v.join(", ")
 }
 
-/// The definition.
 fn json() -> String {
     let eight = |id: &str| format!("[{}]", vec![format!("\"{id}\""); 8].join(", "));
     let texts = [("title", 10), ("artist", 14), ("genre", 13), ("full", 12)]
@@ -165,14 +126,11 @@ fn json() -> String {
             "text": [{texts}],
             "destination": [{destinations}]}}"#,
         n = eight("n"),
-        // A held long note's body draws another image, so the reducer's
-        // hold shows in a frame.
         active = eight("w"),
         lanes = lanes(),
     )
 }
 
-/// The skin's folder, written: its definition, font and images.
 pub fn folder() -> TempDir {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
@@ -183,8 +141,6 @@ pub fn folder() -> TempDir {
     dir
 }
 
-/// The skin of `dir` imported with its header's defaults, nothing it
-/// draws dropped.
 pub fn import(dir: &Path) -> skin_beatoraja::Imported {
     let (mut def, header) = skin_beatoraja::read_header(dir, "s.json").unwrap();
     let config = skin_beatoraja::Config::defaults(&header);
@@ -201,9 +157,6 @@ pub fn import(dir: &Path) -> skin_beatoraja::Imported {
     imported
 }
 
-/// The skin of `dir` as a bundle for `r`: imported, its atlas built for
-/// a 1920×1080 target with the author's layout, no fixed clip (JSON
-/// destination clips stay unsupported), no rasterized-text producer.
 pub fn bundle_in(r: &Renderer, dir: &Path) -> Arc<SkinBundle> {
     let imported = import(dir);
     let skin = imported.skin;
@@ -213,26 +166,21 @@ pub fn bundle_in(r: &Renderer, dir: &Path) -> Arc<SkinBundle> {
     Arc::new(SkinBundle::new(Arc::new(skin), atlas, ClipTable::default(), scratch).unwrap())
 }
 
-/// A fresh folder and its bundle for `r`.
 pub fn bundle(r: &Renderer) -> (TempDir, Arc<SkinBundle>) {
     let dir = folder();
     let b = bundle_in(r, dir.path());
     (dir, b)
 }
 
-/// The RGB at the centre of canvas rect `rect` of a 1920-wide read back.
 pub fn centre(pixels: &[u8], [x, y, w, h]: [i32; 4]) -> [u8; 3] {
     let at = |v: i32| u32::try_from(v).unwrap();
     rgb(pixels, (at(x + w / 2), at(y + h / 2)))
 }
 
-/// The colours at the title's, the artist's, the genre's and the full
-/// title's squares of a 1920-wide read back.
 pub fn text_at(pixels: &[u8]) -> [[u8; 3]; 4] {
     [TITLE, ARTIST, GENRE, FULL_TITLE].map(|rect| centre(pixels, rect))
 }
 
-/// The RGB at canvas pixel `(x, y)` of a 1920-wide read back.
 pub fn rgb(pixels: &[u8], (x, y): (u32, u32)) -> [u8; 3] {
     let i = usize::try_from((y * 1_920 + x) * 4).unwrap();
     [pixels[i], pixels[i + 1], pixels[i + 2]]

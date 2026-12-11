@@ -1,6 +1,3 @@
-//! Shared by the WARP tests: the renderer on WARP, frames, and finding a
-//! note in the read back.
-
 #![allow(dead_code)]
 
 use std::sync::Arc;
@@ -18,25 +15,18 @@ use skin_model::{
 };
 
 pub const MS: i64 = 1_000;
-/// A 5:4 target: the layout is scaled by 2/3 to 1280×720 with 152 rows of
-/// black above and below, so expected rows also check the letterbox.
 pub const WIDTH: u32 = 1280;
 pub const HEIGHT: u32 = 1024;
-/// Every skin's lanes: `H` 10/3, which puts 600 ms of 120 BPM over the
-/// original lane, and no cover.
 pub const LANES: LaneView = LaneView {
     gain: Gain::new(10, 3),
     ..LaneView::NONE
 };
-/// The name WARP reports.
 pub const WARP: &str = "Microsoft Basic Render Driver";
 
 pub fn lane(i: u8) -> Lane {
     Lane::new(i).unwrap()
 }
 
-/// A renderer on WARP drawing into a `width`×`height` offscreen target.
-/// No adapter is a failure, never a skip (design.md "Testing Strategy").
 pub fn offscreen(width: u32, height: u32) -> Renderer {
     let r = Renderer::new(Target::Offscreen { width, height }, AdapterChoice::Warp)
         .expect("WARP renderer");
@@ -47,9 +37,6 @@ pub fn offscreen(width: u32, height: u32) -> Renderer {
     r
 }
 
-/// Destroys every filled retirement entry the way the owner's boundaries
-/// do: the completion watched, then what is due, one heavy part a round,
-/// until the list holds nothing. Fails after 10 s of rounds.
 pub fn settle(r: &mut Renderer) {
     let began = std::time::Instant::now();
     while r.filled() > 0 {
@@ -64,9 +51,6 @@ pub fn settle(r: &mut Renderer) {
     }
 }
 
-/// A renderer on WARP ([`offscreen`], [`WIDTH`]×[`HEIGHT`]) with `chart`
-/// loaded and a whole-chart attempt prepared ([`prepare`]), as a play
-/// prepares one before its frames.
 pub fn warp(chart: &Chart) -> Renderer {
     let mut r = offscreen(WIDTH, HEIGHT);
     r.load(chart, None).expect("load the chart");
@@ -74,7 +58,6 @@ pub fn warp(chart: &Chart) -> Renderer {
     r
 }
 
-/// The one gauge the test attempts have, starting at 20 %.
 pub const GAUGES: [GaugeDesc; 1] = [GaugeDesc {
     start: GaugeValue(20 * GaugeValue::PERCENT),
     max: GaugeValue::FULL,
@@ -82,9 +65,6 @@ pub const GAUGES: [GaugeDesc; 1] = [GaugeDesc {
     border: GaugeValue(80 * GaugeValue::PERCENT),
 }];
 
-/// A whole-chart attempt with `gauges`, counting empty POORs as POORs
-/// when `counted`: [`view`] then counts more empty POORs than POORs, a
-/// snapshot a declarative skin refuses.
 pub fn context(gauges: &[GaugeDesc], counted: bool) -> PlayContext<'_> {
     PlayContext {
         meta: skin_model::ChartMetadata::UNKNOWN,
@@ -110,7 +90,6 @@ pub fn context(gauges: &[GaugeDesc], counted: bool) -> PlayContext<'_> {
     }
 }
 
-/// The chart labels the test attempts are prepared with.
 pub const TEXT: ChartText<'static> = ChartText {
     title: "title",
     subtitle: "",
@@ -119,7 +98,6 @@ pub const TEXT: ChartText<'static> = ChartText {
     genre: "genre",
 };
 
-/// `chart`'s attempt for `ctx` on `r`'s target.
 pub fn attempt<'a>(r: &Renderer, chart: &'a Chart, ctx: &'a PlayContext<'a>) -> AttemptInput<'a> {
     AttemptInput {
         chart,
@@ -129,16 +107,12 @@ pub fn attempt<'a>(r: &Renderer, chart: &'a Chart, ctx: &'a PlayContext<'a>) -> 
     }
 }
 
-/// Prepares the play skin in use for an attempt of `chart` with
-/// [`GAUGES`].
 pub fn prepare(r: &mut Renderer, chart: &Chart) {
     let ctx = context(&GAUGES, false);
     r.prepare_attempt(&attempt(r, chart, &ctx))
         .expect("prepare the attempt");
 }
 
-/// Prepares the play skin in use for a practice round of `chart` over
-/// `section`, which gives [`GAUGES`] their initial values.
 pub fn prepare_section(r: &mut Renderer, chart: &Chart, section: &Section) {
     let ctx = PlayContext {
         attempt: Attempt::Section(section),
@@ -176,11 +150,6 @@ pub fn view(combo: u32, ex_score: u32) -> PlayView {
     }
 }
 
-/// What the evaluator's note facts become after `ev`, for tests that
-/// drive frames with effects: a judged tap or a hit mine is done, a long
-/// note's head press before its end (held, or a BAD head) takes it and
-/// starts the lane's hold, and its hold's end or its completion ends it. Drops are modelled
-/// by changing the facts without effects.
 pub fn follow(notes: &mut NoteFacts, chart: &Chart, ev: &JudgeEvent) {
     let end_of = |lane: Lane, note: usize| match chart.lanes[lane.index()].get(note)?.kind {
         NoteKind::Long { end, .. } => Some(end),
@@ -208,7 +177,6 @@ pub fn follow(notes: &mut NoteFacts, chart: &Chart, ev: &JudgeEvent) {
                     }),
                 );
             } else if notes.hold(lane).is_some_and(|h| h.note == note) {
-                // Its completion ends its hold.
                 notes.set_hold(lane, None);
             }
         }
@@ -239,7 +207,6 @@ pub fn follow(notes: &mut NoteFacts, chart: &Chart, ev: &JudgeEvent) {
     }
 }
 
-/// `v` with note facts of `chart` following `effects` ([`follow`]).
 pub fn with_notes(v: PlayView, chart: &Chart, effects: &[JudgeEvent]) -> PlayView {
     let mut notes = NoteFacts::new(chart);
     for ev in effects {
@@ -271,10 +238,6 @@ pub fn input<'a>(
     }
 }
 
-/// A loading frame of lifetime `lifetime` at `now` on the loading clock,
-/// from its origin `since`: the author's layout, every cover 0 and off and
-/// not being adjusted, no gain, no gauge descriptor, progress 0 and no
-/// text. The renderer applies its own target.
 pub const fn loading_frame(lifetime: u64, now: TimeUs, since: TimeUs) -> LoadingFrame<'static> {
     LoadingFrame {
         app: skin_model::AppReadouts::LAUNCH,
@@ -302,7 +265,6 @@ pub const fn loading_frame(lifetime: u64, now: TimeUs, since: TimeUs) -> Loading
     }
 }
 
-/// `r`'s read back once its submitted frames finished, within 10 s.
 #[track_caller]
 pub fn read_back(r: &Renderer) -> Vec<u8> {
     let done = r.gpu().device().poll(wgpu::PollType::Wait {
@@ -313,7 +275,6 @@ pub fn read_back(r: &Renderer) -> Vec<u8> {
     r.read_back()
 }
 
-/// Draws loading frame `f` with `text` and reads it back.
 #[track_caller]
 pub fn loading(r: &mut Renderer, text: &MenuText, f: &LoadingFrame<'_>) -> Vec<u8> {
     let timing = r.loading_frame(f, Some(text)).unwrap().unwrap();
@@ -321,11 +282,6 @@ pub fn loading(r: &mut Renderer, text: &MenuText, f: &LoadingFrame<'_>) -> Vec<u
     read_back(r)
 }
 
-/// Runs the uploader's boundaries until the loading text in hand ends
-/// (design.md "Memory Budget", the uploader), waiting for each step's
-/// completion, at most 10 s: `Ok(true)` installed, `Ok(false)` with none
-/// in hand, or why its installation refused it. A failed preparation
-/// panics.
 #[allow(
     dead_code,
     reason = "each test binary uses its own share of the helpers"
@@ -351,25 +307,20 @@ pub fn settle_text(r: &mut Renderer) -> Result<bool, render::LoadingTextError> {
     }
 }
 
-/// Installs `b` chart-independently for `request` and commits it.
 pub fn install(r: &mut Renderer, b: &Arc<SkinBundle>, request: u64) {
     let token = r.install(ScreenKind::Play, b, request).unwrap();
     r.commit(token).unwrap();
 }
 
-/// The RGB of pixel `(x, y)` of a `width`-wide RGBA8 read back.
 pub fn rgb_at(pixels: &[u8], width: u32, (x, y): (u32, u32)) -> [u8; 3] {
     let i = ((y * width + x) * 4) as usize;
     [pixels[i], pixels[i + 1], pixels[i + 2]]
 }
 
-/// Rows of pixel column `x` that are note white (every channel above 200),
-/// in a read back of a [`WIDTH`]×[`HEIGHT`] target.
 pub fn white_rows(pixels: &[u8], x: u32) -> Vec<u32> {
     white_rows_in(pixels, (WIDTH, HEIGHT), x)
 }
 
-/// [`white_rows`] in a read back of a `width`×`height` target.
 pub fn white_rows_in(pixels: &[u8], (width, height): (u32, u32), x: u32) -> Vec<u32> {
     (0..height)
         .filter(|&y| {
@@ -379,14 +330,11 @@ pub fn white_rows_in(pixels: &[u8], (width, height): (u32, u32), x: u32) -> Vec<
         .collect()
 }
 
-/// The middle of the single run of note rows in column `x`, in a read
-/// back of a [`WIDTH`]×[`HEIGHT`] target.
 #[track_caller]
 pub fn note_center(pixels: &[u8], x: u32) -> f64 {
     note_center_in(pixels, (WIDTH, HEIGHT), x)
 }
 
-/// [`note_center`] in a read back of a `width`×`height` target.
 #[track_caller]
 pub fn note_center_in(pixels: &[u8], size: (u32, u32), x: u32) -> f64 {
     let rows = white_rows_in(pixels, size, x);

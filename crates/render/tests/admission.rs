@@ -1,14 +1,3 @@
-//! Each screen kind's committed skin on WARP, and the texels every kind's
-//! committed skin is charged against the limit the kinds share (design.md
-//! "Memory Budget"): a commit's charge is its array's level-0 texels, as
-//! uploaded; another kind's commit leaves play's installation drawing as
-//! it was; one candidate of any kind is staged at a time; and a removal
-//! drops only its kind's staging. The limit itself, with installations
-//! charged an atlas's cap without uploading one, is tested by the unit
-//! tests in `src/admission_tests.rs`.
-//!
-//! "Tiny" is a 16×16 cell on one 256-texel page.
-
 mod common;
 mod decl_support;
 
@@ -20,27 +9,22 @@ use decl_support::{Look, solid_bundle};
 use render::{CommitError, PreparedToken, Renderer, SkinBundle};
 use skin_model::ScreenKind;
 
-/// Tiny's atlas array: one 256-texel page beside the reserved layer.
 const TINY: u64 = 256 * 256 * 2;
 const RED: [u8; 4] = [255, 0, 0, 255];
 const GREEN: [u8; 4] = [0, 255, 0, 255];
-/// The left half's centre, where every fixture draws.
 const LEFT: (u32, u32) = (480, 540);
 
-/// Tiny of `rgba`, over the left half.
 fn tiny(r: &Renderer, rgba: [u8; 4]) -> Arc<SkinBundle> {
     let b = solid_bundle(r, &Look::left(rgba), [16, 16]);
     assert_eq!(b.atlas_texels(), TINY);
     b
 }
 
-/// Installs `b` as `kind`'s for `request` and commits it.
 fn commit(r: &mut Renderer, kind: ScreenKind, b: &Arc<SkinBundle>, request: u64) {
     let token = r.install(kind, b, request).unwrap();
     r.commit(token).unwrap();
 }
 
-/// Stages `b` with an attempt as play's for `request` and commits it.
 fn play(r: &mut Renderer, b: &Arc<SkinBundle>, request: u64) {
     let chart = ChartBuilder::new(120_000).build().unwrap();
     let ctx = context(&GAUGES, false);
@@ -48,7 +32,6 @@ fn play(r: &mut Renderer, b: &Arc<SkinBundle>, request: u64) {
     r.commit(token).unwrap();
 }
 
-/// A play frame: its sprites and the left half's colour.
 fn frame(r: &mut Renderer) -> (usize, [u8; 3]) {
     let v = view(0, 0);
     let timing = r.frame(&input(&v, TimeUs(0), TimeUs(0), &[])).unwrap();
@@ -57,10 +40,6 @@ fn frame(r: &mut Renderer) -> (usize, [u8; 3]) {
     (timing.sprites, common::rgb_at(&pixels, 1_920, LEFT))
 }
 
-/// A commit's charge, which no test stated, is its atlas array's level-0
-/// texels as uploaded: a 300-texel image's page of 384 beside the reserved
-/// layer, as play's (whose array the renderer reports) and as the
-/// selection screen's. The unit tests' stated charges stand for this one.
 #[test]
 fn a_commit_is_charged_its_uploaded_array() {
     let mut r = offscreen(1_920, 1_080);
@@ -78,8 +57,6 @@ fn a_commit_is_charged_its_uploaded_array() {
     assert_eq!(r.admission().committed_total(), 2 * array);
 }
 
-/// Another kind's commit leaves play's installation exactly as it was:
-/// its bundle, atlas, resources, sprites and colour.
 #[test]
 fn a_selection_commit_leaves_play_unchanged() {
     let mut r = offscreen(1_920, 1_080);
@@ -109,8 +86,6 @@ fn a_selection_commit_leaves_play_unchanged() {
     );
 }
 
-/// A commit is refused, the staging kept, for a token copied with only
-/// its kind changed; the staging's own token installs it.
 #[test]
 fn a_commit_checks_the_kind() {
     let mut r = offscreen(1_920, 1_080);
@@ -138,9 +113,6 @@ fn a_commit_checks_the_kind() {
     assert!(r.installed(ScreenKind::Play).is_none());
 }
 
-/// One candidate of any kind is staged at a time: a staging of another
-/// kind drops the one before, whose token no longer commits, and only the
-/// newer's atlas is held.
 #[test]
 fn one_candidate_of_any_kind_is_staged() {
     let mut r = offscreen(1_920, 1_080);
@@ -173,9 +145,6 @@ fn one_candidate_of_any_kind_is_staged() {
     ));
 }
 
-/// Another kind's staging of play's installed bundle shares its CPU
-/// description but has its own loading presentation, which the witness
-/// counts; play's own staging of it shares both.
 #[test]
 fn another_kinds_staging_counts_its_own_presentation() {
     let mut r = offscreen(1_920, 1_080);
@@ -195,9 +164,6 @@ fn another_kinds_staging_counts_its_own_presentation() {
     assert_eq!((again.staged_cpu, again.staged_loading), (0, 0));
 }
 
-/// A kind's committed bundle staged again and then removed cannot commit
-/// its token: the removal dropped the staging with the slot. Another
-/// kind's staging survives a removal and commits.
 #[test]
 fn a_removal_drops_only_its_kinds_staging() {
     let mut r = offscreen(1_920, 1_080);

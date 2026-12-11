@@ -1,7 +1,3 @@
-//! The producer: faces checked at installation, materialisation, the
-//! fallback, cap heights, the glyph and pixel bounds, the refit, and the
-//! checks that keep anything unchecked from the rasterizer.
-
 use skin_model::{FontRef, Skin, TextRequest};
 use swash::zeno::{Point, Verb};
 
@@ -12,12 +8,10 @@ use super::{
 use crate::font_support::{self, Glyph, Os2, Spec};
 use crate::outline_support::{self, Value, default_font, text, ttf};
 
-/// The rasterizer calls on this thread so far.
 fn raster_calls() -> u32 {
     RASTER_CALLS.with(std::cell::Cell::get)
 }
 
-/// The skin of one title text in `ttf.ttf`, its file `font`.
 fn skin_with(font: Vec<u8>) -> (tempfile::TempDir, Skin) {
     let dir = outline_support::folder(
         &[("ttf.ttf", font)],
@@ -28,7 +22,6 @@ fn skin_with(font: Vec<u8>) -> (tempfile::TempDir, Skin) {
     (dir, skin)
 }
 
-/// The producer of a title in `spec`'s font, with the default font.
 fn producer_of(spec: &Spec) -> Result<OutlineText, OutlineError> {
     let (_dir, skin) = skin_with(font_support::build(spec));
     outline_support::producer(&skin, &default_font())
@@ -82,7 +75,6 @@ fn ttcf_count_refused_before_reservation() {
         reason(e),
         "the collection declares no face or more than it holds"
     );
-    // No face at all is refused too.
     let mut empty = b"ttcf".to_vec();
     empty.extend_from_slice(&[0, 1, 0, 0, 0, 0, 0, 0]);
     let (_dir, skin) = skin_with(empty);
@@ -94,7 +86,6 @@ fn varc_refused() {
     let mut spec = font_support::latin("Varc");
     spec.extra.push((*b"VARC", vec![0; 8]));
     assert!(reason(producer_of(&spec).unwrap_err()).contains("VARC"));
-    // The same face without it installs.
     spec.extra.clear();
     producer_of(&spec).unwrap();
 }
@@ -108,7 +99,6 @@ fn zero_units_per_em_refused() {
 
 #[test]
 fn collection_face_zero_only() {
-    // Face 1's capitals are twice as tall: only face 0's are drawn.
     let zero = font_support::latin("Zero");
     let mut one = font_support::latin("One");
     for g in &mut one.glyphs {
@@ -124,9 +114,6 @@ fn collection_face_zero_only() {
     assert_eq!(from_collection.size[1], 70);
 }
 
-/// Fails the default face's materialisation in the skin font's system:
-/// its probe line does not touch that face (the skin face has every probe
-/// character), so only the materialisation reaches it.
 fn fail_fallback(
     fonts: &mut glyphon::cosmic_text::FontSystem,
     id: glyphon::cosmic_text::fontdb::ID,
@@ -151,9 +138,6 @@ fn materialised_at_installation() {
 
 #[test]
 fn a_missing_glyph_comes_from_the_default_font() {
-    // A Latin skin face and a CJK title: the CJK glyphs come from the
-    // default face, the same coverage as in the default font's own line,
-    // the line lower by the cap heights' difference (0.7 em against 0.6).
     let t = producer_of(&font_support::latin("Skin")).unwrap();
     let title = "あいう";
     let skin = fits(&t, &req(SKIN, title, 100.0));
@@ -169,7 +153,6 @@ fn a_missing_glyph_comes_from_the_default_font() {
 
 #[test]
 fn notdef_is_the_skin_face_s() {
-    // Neither face has '€': the skin face's .notdef, 500 × 700 at 100.
     let t = producer_of(&font_support::latin("Skin")).unwrap();
     let l = fits(&t, &req(SKIN, "€", 100.0));
     assert_eq!(l.glyphs.len(), 1);
@@ -177,7 +160,6 @@ fn notdef_is_the_skin_face_s() {
     assert_eq!(l.size, [50, 70]);
 }
 
-/// The ink top of `A` (700 units tall) at em 100 in a face of `spec`.
 fn ink_top(spec: &Spec) -> f32 {
     let t = producer_of(spec).unwrap();
     fits(&t, &req(SKIN, "A", 100.0)).ink[1]
@@ -186,22 +168,18 @@ fn ink_top(spec: &Spec) -> f32 {
 #[test]
 fn cap_height_variants() {
     let mut spec = font_support::latin("Cap");
-    // A positive sCapHeight: 720, so A's top is 0.02 em below the box top.
     spec.os2 = Os2::V4 { cap_height: 720 };
     assert!((ink_top(&spec) - 0.02).abs() < 1e-5);
-    // Zero, version 1, absent: the face's own H, 700.
     for os2 in [Os2::V4 { cap_height: 0 }, Os2::V1, Os2::Absent] {
         spec.os2 = os2;
         assert!(ink_top(&spec).abs() < 1e-5, "{os2:?}");
     }
-    // No H either: the ascender, 800.
     spec.cmap.retain(|(c, _)| *c != 'H');
     assert!((ink_top(&spec) - 0.1).abs() < 1e-5);
 }
 
 #[test]
 fn glyph_cap_refuses() {
-    // `M` substitutes eight `I`s: 128 Ms lay out 1 024 glyphs, 129 more.
     let mut spec = font_support::latin("Many");
     let i = font_support::capital(8);
     spec.multiple = Some((font_support::capital(12), vec![i; 8]));
@@ -218,8 +196,6 @@ fn glyph_cap_refuses() {
 
 #[test]
 fn glyph_bounds_refuse() {
-    // `X` is 32 em tall: past the line's 1 024 pixels at 100, before any
-    // of it reaches the rasterizer.
     let mut spec = font_support::latin("Tall");
     let x = usize::from(font_support::capital(23));
     spec.glyphs[x] = Glyph {
@@ -237,7 +213,6 @@ fn glyph_bounds_refuse() {
 
 #[test]
 fn refit_to_bounds() {
-    // 256 bytes of W at em 256: far wider than 4 080 pixels, set smaller.
     let t = producer_of(&font_support::latin("Wide")).unwrap();
     let r = req(SKIN, &"W".repeat(256), 256.0);
     let l = fits(&t, &r);
@@ -252,7 +227,6 @@ fn refit_to_bounds() {
 
 #[test]
 fn font_errors_and_no_runtime_font() {
-    // Bytes that only start like a font.
     let mut bad = vec![0, 1, 0, 0];
     bad.extend_from_slice(&[0xFF; 64]);
     let (_dir, skin) = skin_with(bad);
@@ -260,19 +234,16 @@ fn font_errors_and_no_runtime_font() {
         outline_support::producer(&skin, &default_font()),
         Err(OutlineError::Font { font: Some(0), .. })
     ));
-    // A font the skin's texts use but that was not read.
     let (_dir, skin) = skin_with(font_support::build(&font_support::latin("L")));
     assert!(matches!(
         OutlineText::new(&skin, Vec::new(), &default_font()),
         Err(OutlineError::Font { font: Some(0), .. })
     ));
-    // No runtime font in the folder.
     let empty = tempfile::tempdir().unwrap();
     assert!(matches!(
         DefaultFont::from_dir(empty.path()),
         Err(OutlineError::NoDefaultFont)
     ));
-    // A default font without the family.
     let data = font_support::build(&font_support::latin("Other"));
     assert!(matches!(
         DefaultFont::from_data(data, "Yu Gothic UI"),
@@ -280,7 +251,6 @@ fn font_errors_and_no_runtime_font() {
     ));
 }
 
-/// A closed square from (2, 2) to (6, 6).
 fn square() -> (Vec<Point>, Vec<Verb>) {
     let p = [[2.0, 2.0], [6.0, 2.0], [6.0, 6.0], [2.0, 6.0]].map(|[x, y]| Point::new(x, y));
     let v = vec![
@@ -301,8 +271,6 @@ fn unchecked_points_never_reach_the_rasterizer() {
     rasterize_checked(&points, &verbs, [8, 8], &mut mask).unwrap();
     assert_eq!(raster_calls(), before + 1);
     assert!(mask.iter().any(|&c| c > 0));
-    // A NaN among valid points, infinities, and values at the f32 to i32
-    // conversion's edge (zeno multiplies by 256): each refused unrendered.
     let bad = [
         f32::NAN,
         f32::INFINITY,
@@ -333,14 +301,12 @@ fn unchecked_points_never_reach_the_rasterizer() {
                 );
             }
         }
-        // A pen that is not finite.
         let mut out = Vec::new();
         assert_eq!(
             place_points(&points, [v, 0.0], Window::image([8, 8]), &mut out),
             None
         );
     }
-    // A mask of another size than given, or too large.
     assert_eq!(
         rasterize_checked(&points, &verbs, [8, 9], &mut mask),
         Err(RasterError::Size)
@@ -357,7 +323,6 @@ fn the_probe_and_rendering_share_the_checked_helper() {
     let before = raster_calls();
     let t = producer_of(&font_support::latin("Probe")).unwrap();
     assert!(raster_calls() > before, "the probes rasterized nothing");
-    // A space has no outline: no ink, nothing rasterized for it.
     let l = fits(&t, &req(SKIN, "A B", 100.0));
     let calls = raster_calls();
     let out = raster(&t, &l);
@@ -367,9 +332,6 @@ fn the_probe_and_rendering_share_the_checked_helper() {
 
 #[test]
 fn a_variable_face_is_drawn_where_it_is_shaped() {
-    // wght from 100 to 900, default 700: cosmic-text shapes at 400, half
-    // way to the minimum, where H's top is raised by 150 of its 300 units.
-    // With no OS/2 cap height, the cap height is that H's top: 850.
     let mut spec = font_support::latin("Variable");
     spec.os2 = Os2::V1;
     spec.variation = Some(font_support::Variation {
@@ -382,16 +344,13 @@ fn a_variable_face_is_drawn_where_it_is_shaped() {
     let t = producer_of(&spec).unwrap();
     let h = fits(&t, &req(SKIN, "H", 100.0));
     assert_eq!(h.size[1], 85, "H at wght 400: {h:?}");
-    // The box top is that cap height, so H starts at it.
     assert!(h.ink[1].abs() < 1e-5, "{h:?}");
     let out = raster(&t, &h);
     let w = h.size[0] as usize;
-    // Its last column is partly covered.
     assert!(
         out[..w - 1].iter().all(|&c| c > 200),
         "the raised top is drawn"
     );
-    // A, not varied, sits 0.15 em below that box top.
     let a = fits(&t, &req(SKIN, "A", 100.0));
     assert_eq!(a.size[1], 70);
     assert!((a.ink[1] - 0.15).abs() < 1e-5, "{a:?}");
@@ -429,9 +388,6 @@ fn a_constant_mvar_cap_stays_at_the_box_top() {
     let a = fits(&t, &req(SKIN, "A", 100.0));
     assert_eq!(a.size, [30, 70]);
     assert!(a.ink[1].abs() < 1e-5, "{:?}", a.ink);
-    // The selected delta raised to 300 at the axis's minimum: at wght
-    // 400, half way there, the cap height is 850, so A starts 0.15 em
-    // below the box top.
     let mut raised = mvar;
     raised[66..68].copy_from_slice(&300_i16.to_be_bytes());
     let mvar_at = spec.extra.iter().position(|(t, _)| t == b"MVAR").unwrap();

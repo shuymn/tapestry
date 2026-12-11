@@ -1,12 +1,3 @@
-//! The attempt's chart images as the uploader's payload on WARP (design.md
-//! "Rendering and Skins", chart images; "Memory Budget", the uploader):
-//! the target is unavailable from the take, each band of at most 4 MiB is
-//! its own step, and the table is published only at the completion of the
-//! last band, into a target still the array taken. A discard, a
-//! replacement or a loss after the first band writes nothing more and
-//! publishes no table; a refused band publishes the all-absent table; the
-//! hold's bound read before a band writes none past it.
-
 use std::time::Duration;
 
 use skin_model::chart_image::{ChartImage, ChartTable, Fitted};
@@ -14,8 +5,6 @@ use skin_model::chart_image::{ChartImage, ChartTable, Fitted};
 use super::tests::{chart_picture, chart_renderer, labels, refuse, stage_labels};
 use super::{ChartTarget, ChartUpload, RenderError, Renderer, UploadError};
 
-/// The bands of `images`: each level's rows in writes of at most
-/// [`UPLOAD_WRITE`](crate::UPLOAD_WRITE) bytes as the queue stages them.
 fn bands(images: [Option<&Fitted>; 3]) -> usize {
     images
         .iter()
@@ -32,8 +21,6 @@ fn bands(images: [Option<&Fitted>; 3]) -> usize {
         .sum()
 }
 
-/// A stage file and a back image, each as large as its slot of a chart
-/// layer of side `side`.
 fn big(side: u32) -> [Fitted; 2] {
     let s = side / 2 - 8;
     [
@@ -42,8 +29,6 @@ fn big(side: u32) -> [Fitted; 2] {
     ]
 }
 
-/// One boundary of a zero slice, each step's completion seen at once, so
-/// one band: how the publication ended there, if it did.
 fn boundary(
     r: &mut Renderer,
     up: &mut ChartUpload,
@@ -55,12 +40,10 @@ fn boundary(
     out.chart
 }
 
-/// The committed installation's published table.
 fn presented(r: &Renderer) -> Option<ChartTable> {
     r.installed.as_ref().unwrap().loading().chart_images()
 }
 
-/// A blue play skin keeping a chart layer, over a new atlas.
 fn other(r: &Renderer) -> (tempfile::TempDir, std::sync::Arc<crate::SkinBundle>) {
     let dir = tempfile::tempdir().unwrap();
     let look = crate::test_decl::Look {
@@ -71,9 +54,6 @@ fn other(r: &Renderer) -> (tempfile::TempDir, std::sync::Arc<crate::SkinBundle>)
     (dir, b)
 }
 
-/// V3, M5: one band a step, the target unavailable until the boundary
-/// that sees the last band complete, which publishes the table the whole
-/// call would.
 #[test]
 fn a_publication_writes_a_band_a_step_and_publishes_at_its_last_completion() {
     let (mut r, _dir, side) = chart_renderer();
@@ -81,7 +61,6 @@ fn a_publication_writes_a_band_a_step_and_publishes_at_its_last_completion() {
     let images = [Some(&s), Some(&b), None];
     let n = bands(images);
     assert!(n >= 4, "{n} bands");
-    // An earlier chart's table, published whole.
     let small = chart_picture(ChartImage::Stage, side, [64, 64], [1, 2, 3]);
     r.publish_chart_images(ChartTarget::Committed, [Some(&small), None, None])
         .unwrap();
@@ -108,8 +87,6 @@ fn a_publication_writes_a_band_a_step_and_publishes_at_its_last_completion() {
     assert_eq!(whole, table, "the whole call's table");
 }
 
-/// V3: a staging discarded after the first band ends the publication at
-/// the next boundary, nothing more written and no table.
 #[test]
 fn a_discard_after_the_first_band_ends_it_unwritten() {
     let (mut r, _dir, side) = chart_renderer();
@@ -129,8 +106,6 @@ fn a_discard_after_the_first_band_ends_it_unwritten() {
     assert_eq!(r.chart_submissions.len(), 1, "a band after the discard");
 }
 
-/// V3: a staging superseded by the next request's after the first band
-/// ends the publication, nothing written into the new staging's array.
 #[test]
 fn a_superseding_staging_after_the_first_band_ends_it_unwritten() {
     let (mut r, _dir, side) = chart_renderer();
@@ -151,8 +126,6 @@ fn a_superseding_staging_after_the_first_band_ends_it_unwritten() {
     assert_eq!(r.chart_submissions.len(), 1, "a band into the next staging");
 }
 
-/// V3: the committed installation replaced after the first band ends the
-/// publication, nothing more written and no table on the new one.
 #[test]
 fn a_replacement_after_the_first_band_ends_it_unwritten() {
     let (mut r, _dir, side) = chart_renderer();
@@ -172,8 +145,6 @@ fn a_replacement_after_the_first_band_ends_it_unwritten() {
     assert_eq!(r.valid_chart(), None);
 }
 
-/// V3: a device lost after the first band ends the publication as the
-/// device's, nothing more written and no table.
 #[test]
 fn a_loss_after_the_first_band_ends_it_unwritten() {
     let (mut r, _dir, side) = chart_renderer();
@@ -194,8 +165,6 @@ fn a_loss_after_the_first_band_ends_it_unwritten() {
     assert_eq!(r.valid_chart(), None);
 }
 
-/// A band the device refuses ends the publication with the all-absent
-/// table, as the whole call's refused write does.
 #[test]
 fn a_refused_band_publishes_the_absent_table() {
     let (mut r, _dir, side) = chart_renderer();
@@ -214,8 +183,6 @@ fn a_refused_band_publishes_the_absent_table() {
     assert_eq!(presented(&r), Some(absent));
 }
 
-/// M1: the hold's bound, read before each band, writes none once it has
-/// passed; the publication stays in hand.
 #[test]
 fn the_holds_bound_writes_no_band_past_it() {
     let (mut r, _dir, side) = chart_renderer();
@@ -236,9 +203,6 @@ fn the_holds_bound_writes_no_band_past_it() {
     assert_eq!(r.chart_submissions.len(), 1);
 }
 
-/// A gate that answers its chart's currency from a count of looks: current
-/// for the first `current` looks, superseded after (its owner's generation
-/// moved between two bands of one boundary).
 struct Renewed {
     looks: u32,
     current: u32,
@@ -256,19 +220,12 @@ impl crate::UploadGate for Renewed {
     }
 }
 
-/// M2: the owner's generation moving between two bands of one boundary
-/// ends the publication before the next band, nothing more written and
-/// no table; the control, current throughout, writes every band and
-/// publishes.
-// Revert: currency read once a boundary (`past.chart_current()` dropped
-// from the loop's check) -> "a band after the renewal".
 #[test]
 fn a_renewal_between_bands_of_one_boundary_ends_it_unwritten() {
     let (mut r, _dir, side) = chart_renderer();
     let [s, back] = big(side);
     let images = [Some(&s), Some(&back), None];
     let n = bands(images);
-    // The control.
     let mut up = r
         .begin_chart_upload(ChartTarget::Committed, images)
         .unwrap();
@@ -290,13 +247,10 @@ fn a_renewal_between_bands_of_one_boundary_ends_it_unwritten() {
     }
     assert!(matches!(end, Some(Ok(_))), "{end:?}");
     assert_eq!(r.chart_submissions.len(), n);
-    // Renewed after the first band.
     let mut up = r
         .begin_chart_upload(ChartTarget::Committed, images)
         .unwrap();
     r.chart_submissions.clear();
-    // Current at the boundary's look and at the first band's write,
-    // superseded at the next round's look.
     let mut gate = Renewed {
         looks: 0,
         current: 2,
@@ -311,8 +265,6 @@ fn a_renewal_between_bands_of_one_boundary_ends_it_unwritten() {
     );
     assert_eq!(r.chart_submissions.len(), 1, "a band after the renewal");
     assert_eq!(presented(&r), None);
-    // M1 (r2): renewed between the boundary's look and the first band's
-    // write: read at the write, nothing is written.
     let mut up = r
         .begin_chart_upload(ChartTarget::Committed, images)
         .unwrap();

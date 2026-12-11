@@ -1,13 +1,3 @@
-//! Declarative skin bundles for the render tests, built here: a solid
-//! image written as PNG into a temporary folder, a fixed 1920×1080 skin
-//! drawing it, optionally under clip 0, with a text element whose
-//! prepared line a supplied producer gives, with markers of the shown
-//! gauge's look and of the judgment timer, and with a loading
-//! presentation: an untimed background, an animation on the `loading`
-//! timer and a mark on a `when` timer whose condition holds while loading;
-//! the lanes and a gauge; the chosen chart's title, artist, genre and full
-//! title; and marks following the load's progress.
-
 #![allow(dead_code)]
 
 use std::fs::File;
@@ -31,7 +21,6 @@ use skin_model::{
     TextRequest, TextValue, TimerRef, Track, Ty, Variant, WidgetDefs, compile,
 };
 
-/// A track holding canvas `rect` from 0.
 fn still(rect: [i32; 4]) -> Track {
     let [x, y, w, h] = rect;
     let mut props = [None; 9];
@@ -47,7 +36,6 @@ fn still(rect: [i32; 4]) -> Track {
     .unwrap()
 }
 
-/// Writes a `side`-texel-square PNG of `rgba` at `path`.
 fn png(path: &Path, side: u32, rgba: [u8; 4]) {
     let w = BufWriter::new(File::create(path).unwrap());
     let mut e = png::Encoder::new(w, side, side);
@@ -57,8 +45,6 @@ fn png(path: &Path, side: u32, rgba: [u8; 4]) {
     e.write_header().unwrap().write_image_data(&data).unwrap();
 }
 
-/// An element drawing image 0 over canvas `rect` from `ready` on, under
-/// clip 0 when `clipped`.
 fn image(rect: [i32; 4], clipped: bool) -> ElementDef {
     ElementDef {
         source: Source::Image(0),
@@ -71,92 +57,31 @@ fn image(rect: [i32; 4], clipped: bool) -> ElementDef {
     }
 }
 
-/// What a fixture bundle draws.
 #[derive(Clone, Debug)]
 pub struct Look {
-    /// Its image's colour.
     pub rgba: [u8; 4],
-    /// Its image's side in texels: past 240 its atlas pages are wider than 256.
     pub side: u32,
-    /// Where it draws, in canvas pixels.
     pub rect: [i32; 4],
-    /// Clip 0, which the image draws under; none draws it unclipped.
     pub clip: Option<[f32; 4]>,
-    /// More image elements, for a larger capacity: each draws the image
-    /// under the same clip over the 10×10 canvas pixels at `rect`'s top
-    /// left, so thousands of them stay cheap to rasterise on WARP, whose
-    /// devices in one process wait on each other's work.
+    /// Each copy covers 10×10 pixels: WARP devices in one process wait on each other's work.
     pub copies: usize,
-    /// A text element on the right half with its prepared line.
     pub text: bool,
-    /// The text element on the untimed `screen` timer instead of
-    /// `ready`, so loading frames draw it too.
     pub text_on_screen: bool,
-    /// Two markers drawing the image unclipped: over [`GAUGE_MARKER`]
-    /// while the shown gauge's look is `hard` (a survival gauge's), and
-    /// over [`JUDGE_MARKER`] once a judgment started its timer.
     pub markers: bool,
-    /// A marker drawing the image unclipped over [`FINISH_MARKER`] once the
-    /// `last_note` timer started: from the notes' end, at the first playing
-    /// frame at or past it.
     pub finish: bool,
-    /// A marker drawing the image unclipped over [`MISS_MARKER`] while the
-    /// view's tally counts a POOR.
     pub miss: bool,
-    /// Three loading elements drawing the image unclipped: over
-    /// [`BACKGROUND`] on the untimed `screen` timer, over a 100×100 square
-    /// moving right from [`ANIMATION`] at 1 canvas pixel per ms of the
-    /// `loading` timer, and over [`WHEN_MARK`] on `when` timer 0, whose
-    /// condition (`load.percent >= 0`) holds in every loading frame.
     pub loading: bool,
-    /// The lanes, their judgment line drawn over [`LINE_AT`], and a gauge
-    /// of 50 segments over [`GAUGE`], every part drawing the image,
-    /// both on the untimed `screen` timer.
     pub structure: bool,
-    /// Four text elements in the default font, laid out by [`Text`] and
-    /// tinted the look's colour, on the untimed `screen` timer, each a
-    /// 100×100 square where its line draws: the title over [`TITLE`], the
-    /// artist over [`ARTIST`], the genre over [`GENRE`] and the full title
-    /// over [`FULL_TITLE`].
     pub chart_text: bool,
-    /// With `loading`, two progress marks: over [`PERCENT_MARK`] while
-    /// `load.percent` reads 40, and over [`PROGRESS_MARK`] on `when`
-    /// timer 1 ([`PROGRESS_SLOT`]), whose condition is
-    /// `load.percent >= 40`; and a mark over [`LEVEL_MARK`] while the
-    /// chosen chart's `chart.level` reads 12.
     pub progress: bool,
-    /// With `structure`, the full lane fixture: the lanes placed as an
-    /// imported skin's (`LaneStyle::Source`, the region 800 high from 80
-    /// to 880), each note part, the bar group and each cover paint its own
-    /// image ([`Part`]), a bar group 2 high on the line, and SUDDEN+'s,
-    /// LIFT's and HIDDEN+'s paints within the left half, all on the
-    /// untimed `screen` timer; it draws [`lane_chart`] under
-    /// [`FULL_LANES`] and [`full_readouts`].
     pub full_lanes: bool,
-    /// The chart's own images (S10-12), each filling its rect on the
-    /// untimed `screen` timer, so loading frames draw them too: the stage
-    /// file over [`CHART_STAGE`] and the back image over [`CHART_BACK`];
-    /// and the image unclipped over [`BACK_MARK`] while `chart.backbmp`
-    /// and over [`NO_BACK_MARK`] while `!chart.backbmp`. Its atlas keeps
-    /// a chart layer.
     pub chart: bool,
-    /// The chart's BGA filling [`BGA_RECT`] (stretch 0) on the untimed
-    /// `screen` timer, over the image.
     pub bga: bool,
-    /// With `bga`, a second `bga` destination filling [`BGA_RECT_2`],
-    /// additive, tinted and at half alpha, over the image beside the
-    /// first.
     pub bga_second: bool,
-    /// The loading time the skin declares ([`skin_model::Skin::loadend`]).
     pub loadend: Option<TimeUs>,
-    /// Two skin movies filling [`MOVIE_A`] (slot 0) and [`MOVIE_B`]
-    /// (slot 1) on the untimed `screen` timer, so loading frames draw
-    /// them too, over the image drawn across [`MOVIES_UNDER`].
     pub movies: bool,
 }
 
-/// The images of the full lane fixture's categories, each its own texel
-/// of the image file, so each draws its own uv.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Part {
     Note = 1,
@@ -183,7 +108,6 @@ impl Part {
         Self::Hidden,
     ];
 
-    /// The note geometry, which no zero field may draw.
     pub const NOTES: [Self; 6] = [
         Self::Note,
         Self::Mine,
@@ -198,10 +122,6 @@ impl Part {
     }
 }
 
-/// The full lane fixture's view: `H` 10/3 (600 ms over the original lane
-/// at 120 BPM), SUDDEN+ 200 ‰, LIFT 100 ‰ and HIDDEN+ 500 ‰, so every
-/// paint shows and every note category of [`lane_chart`] is in the
-/// field at 900 ms.
 pub const FULL_LANES: LaneView = LaneView {
     gain: Gain::new(10, 3),
     cover: 200,
@@ -209,7 +129,6 @@ pub const FULL_LANES: LaneView = LaneView {
     hidden: 500,
 };
 
-/// The readouts consistent with `lanes`: each cover on at its amount.
 pub fn full_readouts(lanes: LaneView) -> FrameReadouts {
     FrameReadouts {
         covers: CoverSettings {
@@ -225,8 +144,6 @@ pub fn full_readouts(lanes: LaneView) -> FrameReadouts {
     }
 }
 
-/// The full lane fixture's chart, 120 BPM: taps on lanes 1 and 3, a mine
-/// on lane 4, a CN long note on lane 2, all from 1 s, and bar lines.
 pub fn lane_chart() -> Chart {
     let ms = |v: i64| TimeUs(v * 1_000);
     let mut chart = ChartBuilder::new(120_000)
@@ -242,9 +159,6 @@ pub fn lane_chart() -> Chart {
     chart
 }
 
-/// How many of `instances` draw each of [`Part::ALL`] of `bundle` staged
-/// on `r`, told apart, whatever their crop, by the uv's horizontal extent
-/// and the layer.
 pub fn part_counts(r: &Renderer, bundle: &SkinBundle, instances: &[Instance]) -> [usize; 9] {
     let atlas = bundle
         .skin()
@@ -260,68 +174,37 @@ pub fn part_counts(r: &Renderer, bundle: &SkinBundle, instances: &[Instance]) ->
     })
 }
 
-/// Where the untimed loading background draws, in canvas pixels.
 pub const BACKGROUND: [i32; 4] = [0, 900, 100, 100];
-/// Where the loading animation starts, at `loading` 0.
 pub const ANIMATION: [i32; 4] = [200, 900, 100, 100];
-/// Where the `when` timer's mark draws.
 pub const WHEN_MARK: [i32; 4] = [1_700, 900, 100, 100];
-/// Where skin movie 0 draws.
 pub const MOVIE_A: [i32; 4] = [400, 900, 100, 100];
-/// Where skin movie 1 draws.
 pub const MOVIE_B: [i32; 4] = [600, 900, 100, 100];
-/// The image under both movies' destinations, so a destination that draws
-/// nothing is told from a black one.
 pub const MOVIES_UNDER: [i32; 4] = [380, 880, 340, 140];
-/// The `when` timer's slot: the first after the built-in timers.
 pub const WHEN_SLOT: u16 = skin_model::timer::BUILTIN;
 
-/// A canvas pixel on the lanes' judgment line.
 pub const LINE_AT: (u32, u32) = (300, 882);
-/// Where the gauge draws.
 pub const GAUGE: [i32; 4] = [100, 300, 500, 20];
-/// Where the title's line draws.
 pub const TITLE: [i32; 4] = [100, 600, 100, 100];
-/// Where the artist's line draws.
 pub const ARTIST: [i32; 4] = [300, 600, 100, 100];
-/// Where the genre's line draws.
 pub const GENRE: [i32; 4] = [500, 600, 100, 100];
-/// Where the full title's line draws.
 pub const FULL_TITLE: [i32; 4] = [700, 600, 100, 100];
-/// Where the mark shown while `load.percent` reads 40 draws.
 pub const PERCENT_MARK: [i32; 4] = [1_000, 600, 100, 100];
-/// Where the mark on the progress `when` timer draws.
 pub const PROGRESS_MARK: [i32; 4] = [1_200, 600, 100, 100];
-/// Where the mark shown while `chart.level` reads 12 draws.
 pub const LEVEL_MARK: [i32; 4] = [1_400, 600, 100, 100];
-/// The progress `when` timer's slot.
 pub const PROGRESS_SLOT: u16 = skin_model::timer::BUILTIN + 1;
 
-/// Where the gauge-look marker draws, in canvas pixels.
 pub const GAUGE_MARKER: [i32; 4] = [1_200, 100, 100, 100];
-/// Where the judgment marker draws.
 pub const JUDGE_MARKER: [i32; 4] = [1_500, 100, 100, 100];
-/// Where the finish marker draws.
 pub const FINISH_MARKER: [i32; 4] = [1_700, 100, 100, 100];
-/// Where the miss marker draws.
 pub const MISS_MARKER: [i32; 4] = [1_700, 300, 100, 100];
-/// Where [`Look::chart`]'s stage file draws.
 pub const CHART_STAGE: [i32; 4] = [1_100, 800, 100, 100];
-/// Where its back image draws.
 pub const CHART_BACK: [i32; 4] = [1_300, 800, 100, 100];
-/// Where its mark draws while the back image is drawable (the source's
-/// option 195).
 pub const BACK_MARK: [i32; 4] = [1_500, 800, 100, 100];
-/// Where its mark draws while it is not, through a negation (194).
 pub const NO_BACK_MARK: [i32; 4] = [1_700, 800, 100, 100];
-/// Where [`Look::bga`]'s BGA draws: within the image's left half.
 pub const BGA_RECT: [i32; 4] = [100, 100, 400, 400];
-/// Where [`Look::bga_second`]'s BGA draws: beside the first, within the
-/// image's left half.
 pub const BGA_RECT_2: [i32; 4] = [560, 100, 300, 300];
 
 impl Look {
-    /// `rgba` over the left half, under a clip of the left half.
     pub fn left(rgba: [u8; 4]) -> Self {
         Self {
             rgba,
@@ -348,11 +231,6 @@ impl Look {
     }
 }
 
-/// A text producer laying every request out as a filled square of
-/// [`STUB_LINE`] pixels, one em on a side from the box's top left, so a
-/// line draws the element's colour over its box; counting its layouts and
-/// noting each request's string, or refusing to rasterize while `refuse`
-/// is set.
 #[derive(Debug)]
 pub struct Text {
     pub calls: AtomicU32,
@@ -361,7 +239,6 @@ pub struct Text {
     pub strings: Mutex<Vec<String>>,
 }
 
-/// A stub line's side, in pixels.
 pub const STUB_LINE: u32 = 16;
 
 impl AttemptText for Text {
@@ -394,7 +271,6 @@ impl AttemptText for Text {
     }
 }
 
-/// The compiled skin of `look`, its image written in `dir`.
 pub fn skin(dir: &Path, look: &Look) -> Skin {
     let name = format!(
         "{:02x}{:02x}{:02x}-{}.png",
@@ -426,7 +302,6 @@ pub fn skin(dir: &Path, look: &Look) -> Skin {
     skin_of(sheet, look)
 }
 
-/// The compiled skin of `look` drawing image 0 of `sheet`.
 fn skin_of(sheet: Sheet, look: &Look) -> Skin {
     let clipped = look.clip.is_some();
     let [x, y, ..] = look.rect;
@@ -533,7 +408,6 @@ fn skin_of(sheet: Sheet, look: &Look) -> Skin {
         });
         if look.bga_second {
             let [x, y, w, h] = BGA_RECT_2;
-            // Half alpha, tinted: the lost panel's black ignores both.
             let props = [x, y, w, h, 128, 255, 160, 64, 0].map(Some);
             let track = Track::new(
                 &[KeyDef {
@@ -577,7 +451,6 @@ fn skin_of(sheet: Sheet, look: &Look) -> Skin {
                 align: Align::Left,
                 overflow: Overflow::Spill,
             });
-            // The line's white coverage tinted the look's colour.
             let [x, y, w, h] = rect;
             let [r, g, b, a] = look.rgba.map(i32::from);
             let mut props = [None; 9];
@@ -603,7 +476,6 @@ fn skin_of(sheet: Sheet, look: &Look) -> Skin {
     if look.structure {
         let part = |p: Part| if look.full_lanes { p.image() } else { 0 };
         lanes = Some(LanesDef {
-            // The full fixture places notes as an imported skin does.
             style: if look.full_lanes {
                 LaneStyle::Source(SourceLanes {
                     bottom: 880.0,
@@ -774,20 +646,10 @@ fn skin_of(sheet: Sheet, look: &Look) -> Skin {
     .unwrap()
 }
 
-/// A bundle of `look` for `r`'s device whose image is generated, no file
-/// read: one `size` cell of `look.rgba`, the whole of image 0. The
-/// atlas's page side is the least that holds the cell with its gutter.
 pub fn solid_bundle(r: &Renderer, look: &Look, size: [u32; 2]) -> Arc<SkinBundle> {
     solid_cells_bundle(r, look, &[(size, look.rgba)])
 }
 
-/// A bundle of [`Look::left`] in `rgba` with a text element, for `r`'s
-/// device of 8192-texel pages, whose atlas array is exactly an atlas's
-/// cap ([`skin_model::MAX_ATLAS_TEXELS`]): two generated cells, 8100×1500
-/// and 1500×8100, are each past 8064 with their gutters on one side, so
-/// they need a page of 8192 and cannot share one; their two pages with
-/// the reserved layer and the text layer make four layers. Meant to be
-/// admitted or refused, not drawn.
 pub fn atlas_cap_bundle(r: &Renderer, rgba: [u8; 4]) -> Arc<SkinBundle> {
     let look = Look {
         text: true,
@@ -799,9 +661,6 @@ pub fn atlas_cap_bundle(r: &Renderer, rgba: [u8; 4]) -> Arc<SkinBundle> {
     b
 }
 
-/// [`solid_bundle`] with one generated cell per `(size, colour)` of
-/// `cells`, image 0 the first, and with its text element's producer
-/// ([`Text`]) when `look` has one: its atlas then has the text layer.
 pub fn solid_cells_bundle(
     r: &Renderer,
     look: &Look,
@@ -836,8 +695,6 @@ pub fn solid_cells_bundle(
     Arc::new(bundle.with_text(text).unwrap())
 }
 
-/// A bundle of `look` for `r`'s device, its image in `dir`, with its text
-/// producer when it has a text element.
 pub fn bundle(r: &Renderer, dir: &Path, look: &Look) -> (Arc<SkinBundle>, Option<Arc<Text>>) {
     let skin = skin(dir, look);
     let atlas = skin

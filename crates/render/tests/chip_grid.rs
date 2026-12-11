@@ -1,11 +1,3 @@
-//! A result judge graph's chips drawn on WARP and read back: the model's
-//! own quads over its own atlas (a generated chip grid sampled
-//! `NearestBase`), through the real sprite pipeline (design.md "Rendering
-//! and Skins", atlas array).
-//!
-//! The canvas is the fixed 1920 × 1080 layout on a 1920 × 1080 target, so
-//! canvas pixels are target pixels.
-
 mod common;
 
 use bms_model::TimeUs;
@@ -22,7 +14,6 @@ use skin_model::{
     WidgetDefs, result_timer,
 };
 
-/// A skin whose frame is a fixed list of sprites.
 struct Fixed(Vec<Sprite>);
 
 impl PlaySkin for Fixed {
@@ -46,8 +37,6 @@ impl PlaySkin for Fixed {
     }
 }
 
-/// A result skin of one type-1 judge graph over `[x, 0, 10, 82]` (A's
-/// height) on a white grid lit 4 × 4 of its 5 × 5 cells (image 1).
 fn graph_skin(dir: &std::path::Path, x: i32) -> Skin {
     let mut b = SheetBuilder::new(&Root::new(dir).unwrap());
     for (size, grid, filter) in [
@@ -116,7 +105,6 @@ fn graph_skin(dir: &std::path::Path, x: i32) -> Skin {
     .unwrap()
 }
 
-/// The model's quads for one bin of `perfect` PERFECTs, and its atlas.
 fn quads(skin: &Skin, r: &Renderer, perfect: u32) -> (Vec<Sprite>, skin_model::Atlas) {
     let atlas = skin
         .sheet()
@@ -166,7 +154,6 @@ fn quads(skin: &Skin, r: &Renderer, perfect: u32) -> (Vec<Sprite>, skin_model::A
     (out.quads().to_vec(), atlas)
 }
 
-/// Installs `atlas`'s pages.
 fn install(r: &mut Renderer, atlas: &skin_model::Atlas) {
     let levels: Vec<PageLevels<'_>> = atlas
         .pages()
@@ -185,7 +172,6 @@ fn install(r: &mut Renderer, atlas: &skin_model::Atlas) {
     .unwrap();
 }
 
-/// Draws `sprites` over the installed atlas and reads the target back.
 fn draw(r: &mut Renderer, sprites: Vec<Sprite>) -> Vec<u8> {
     r.set_skin(Box::new(Fixed(sprites))).unwrap();
     let v = view(0, 0);
@@ -194,12 +180,6 @@ fn draw(r: &mut Renderer, sprites: Vec<Sprite>) -> Vec<u8> {
     r.read_back()
 }
 
-/// A 40-cell graph (35 chips, LOD about 1.29) and a 100-cell one (150
-/// chips cut at 100, LOD about 2.61) in 82-pixel regions. Down the chips'
-/// lit column (x + 5) every pixel is the PERFECT colour `0088ff` or the
-/// cleared black of a gap, both present: the grid is read at level 0.
-/// The same quads under `Filter::Nearest` read levels 1 and 3, whose box
-/// filter blends gap rows: some pixel is neither.
 #[test]
 fn a_minified_chip_grid_reads_level_zero_on_the_device() {
     let mut r = offscreen(1_920, 1_080);

@@ -1,16 +1,4 @@
-//! A decision frame's build allocates nothing (design.md "Scope of No
-//! Allocation"; "Play Lifecycle", the decision screen): the decision
-//! installation's skin builds its frames into its slot's staging, its
-//! lines borrowed from a prepared label slot, its first frame and the
-//! later ones, with rasterized lines (a TrueType skin) and with bitmap
-//! lines (a bitmap-font skin); a refused build (no decision installation,
-//! after its removal) allocates nothing either, and its error is looked at
-//! only after counting stops. The labels' preparation, the worker's and
-//! the boundary's, runs outside the count.
-//!
-//! The counting allocator counts only on the thread that opted in, so the
-//! worker and the harness's threads do not disturb it. This file holds a
-//! single test for the same reason.
+//! One test only: `ALLOCS` is process-wide.
 
 mod common;
 mod font_support;
@@ -76,9 +64,6 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static GLOBAL: Counting = Counting;
 
-/// A counted span of this thread's allocations, from a positive control;
-/// it stops counting when ended or dropped, so the assertions and their
-/// messages are never counted.
 struct Span {
     control: u64,
 }
@@ -106,7 +91,6 @@ impl Drop for Span {
     }
 }
 
-/// Runs `work` counted; its result and its allocations.
 fn counted<R>(work: impl FnOnce() -> R) -> (R, u64) {
     let span = Span::start();
     let out = work();
@@ -119,9 +103,6 @@ const TARGET: [u32; 2] = [1_920, 1_080];
 const TITLE: [i32; 4] = [100, 100, 1_200, 18];
 const ARTIST: [i32; 4] = [100, 300, 1_200, 24];
 
-/// The renderer with `dir`'s decision skin committed, and its labels for
-/// "AB" by "BA" prepared through the worker into a slot: the slot and its
-/// generation, with the store holding them.
 fn prepared(dir: &tempfile::TempDir) -> (Renderer, Arc<SkinBundle>, LabelStore, usize) {
     let mut r = offscreen(TARGET[0], TARGET[1]);
     let b = decision_bundle_in(&r, dir.path(), &default_font());
@@ -160,8 +141,6 @@ fn prepared(dir: &tempfile::TempDir) -> (Renderer, Arc<SkinBundle>, LabelStore, 
     (r, b, store, slot)
 }
 
-/// Builds frames of `b`'s decision screen from `store`'s slot at 0, 1 000
-/// and 2 000 ms, each counted: the allocations of each.
 fn frames(r: &mut Renderer, b: &SkinBundle, store: &LabelStore, slot: usize) -> Vec<u64> {
     let mut dec = b.skin().prepare_decision();
     let labels = store.content(slot, 1).unwrap();
@@ -198,7 +177,6 @@ fn decision_build_alloc() {
     let (mut r, b, store, slot) = prepared(&ttf_dir);
     assert!(store.content(slot, 1).unwrap().text.get(0).is_some());
     assert_eq!(frames(&mut r, &b, &store, slot), [0, 0, 0]);
-    // A refused build: no decision installation.
     r.remove(ScreenKind::Decision);
     let mut dec = b.skin().prepare_decision();
     let labels = store.content(slot, 1).unwrap();
