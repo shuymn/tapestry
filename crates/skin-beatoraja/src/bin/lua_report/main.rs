@@ -506,11 +506,20 @@ fn survey_entry(
     cancel: &Cancel,
     local: bool,
     choice: &Choice,
+    budget: skin_beatoraja::lua::runtime::FrameBudget,
 ) -> Survey {
     if entry.ends_with(".json") {
         survey_json(&PathBuf::from(root), entry, choice)
     } else {
-        survey_with(&PathBuf::from(root), entry, facts, cancel, local, choice)
+        survey_with(
+            &PathBuf::from(root),
+            entry,
+            facts,
+            cancel,
+            local,
+            choice,
+            budget,
+        )
     }
 }
 
@@ -723,7 +732,17 @@ fn main() {
     for (index, pair) in args.chunks(2).enumerate() {
         let [root, entry] = pair else { continue };
         let cancel = Cancel::new();
-        let survey = survey_entry(root, entry, &facts, &cancel, local, &choice);
+        let survey = survey_entry(
+            root,
+            entry,
+            &facts,
+            &cancel,
+            local,
+            &choice,
+            skin_beatoraja::lua::runtime::FrameBudget::Wall(
+                skin_beatoraja::lua::limits::RUNTIME_FRAME_TIME,
+            ),
+        );
         print!("{}", report(index, &survey));
         *kinds.entry(label::kind(survey.kind)).or_default() += 1;
     }
@@ -814,10 +833,15 @@ mod tests {
             scene: ScreenKind::Result,
             ..f
         };
-        // The frame's time budget out of reach: the call's status is not
-        // the clock's to decide.
-        skin_beatoraja::lua::vm_hooks::set_frame_time(Some(std::time::Duration::from_secs(3_600)));
-        let s = survey_with(d.path(), "s.luaskin", &f, &Cancel::new(), false, &choice);
+        let s = survey_with(
+            d.path(),
+            "s.luaskin",
+            &f,
+            &Cancel::new(),
+            false,
+            &choice,
+            skin_beatoraja::lua::runtime::FrameBudget::Unlimited,
+        );
         assert_eq!(s.outcome, "imported");
         assert_eq!(s.outcomes.get("runtime"), Some(&1), "{:?}", s.outcomes);
         let rt = s.runtime.as_ref().unwrap();
@@ -893,8 +917,15 @@ return M
             scene: ScreenKind::Result,
             ..f
         };
-        skin_beatoraja::lua::vm_hooks::set_frame_time(Some(std::time::Duration::from_secs(3_600)));
-        survey_with(d.path(), entry, &f, &Cancel::new(), local, &choice)
+        survey_with(
+            d.path(),
+            entry,
+            &f,
+            &Cancel::new(),
+            local,
+            &choice,
+            skin_beatoraja::lua::runtime::FrameBudget::Unlimited,
+        )
     }
 
     /// The line and column (characters, from 1) where `needle` starts in
@@ -1097,7 +1128,15 @@ skin.destination = {
              return skin\n",
         )
         .unwrap();
-        let s = survey_with(d.path(), "s.luaskin", &f, &Cancel::new(), false, &choice);
+        let s = survey_with(
+            d.path(),
+            "s.luaskin",
+            &f,
+            &Cancel::new(),
+            false,
+            &choice,
+            skin_beatoraja::lua::runtime::FrameBudget::Unlimited,
+        );
         assert_eq!(s.outcome, "imported");
         let frames = s.frames.unwrap();
         assert_eq!(frames.chips, 512 * 10);
@@ -1116,6 +1155,7 @@ skin.destination = {
             &Cancel::new(),
             false,
             &plain.1,
+            skin_beatoraja::lua::runtime::FrameBudget::Unlimited,
         );
         assert_ne!(s.outcome, "imported");
         assert!(s.frames.is_none());
@@ -1150,7 +1190,15 @@ skin.destination = {
         .unwrap();
         let (f, ..) = facts(&a).unwrap();
         let root = d.path().to_str().unwrap();
-        let s = super::survey_entry(root, "s.json", &f, &Cancel::new(), false, &choice);
+        let s = super::survey_entry(
+            root,
+            "s.json",
+            &f,
+            &Cancel::new(),
+            false,
+            &choice,
+            skin_beatoraja::lua::runtime::FrameBudget::Unlimited,
+        );
         assert_eq!(s.outcome, "imported");
         assert_eq!(s.kind, Some(ScreenKind::Result));
         let frames = s.frames.unwrap();
@@ -1283,6 +1331,7 @@ skin.destination = {
                 &Cancel::new(),
                 local,
                 &choice,
+                skin_beatoraja::lua::runtime::FrameBudget::Unlimited,
             );
             report(0, &s)
         };
@@ -1317,6 +1366,7 @@ skin.destination = {
             &Cancel::new(),
             false,
             &Choice::default(),
+            skin_beatoraja::lua::runtime::FrameBudget::Unlimited,
         );
         let out = report(0, &s);
         assert!(
@@ -1351,6 +1401,7 @@ skin.destination = {
             &Cancel::new(),
             false,
             &Choice::default(),
+            skin_beatoraja::lua::runtime::FrameBudget::Unlimited,
         );
         let out = report(0, &s);
         assert!(
@@ -1398,6 +1449,7 @@ skin.destination = {
             &Cancel::new(),
             false,
             &Choice::default(),
+            skin_beatoraja::lua::runtime::FrameBudget::Unlimited,
         );
         let out = report(0, &s);
         assert!(

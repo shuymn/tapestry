@@ -607,7 +607,7 @@ fn a_replaced_selection_generations_notes_are_queued_once() {
     let mut visit = scripts.slot(ScreenKind::Selection, 1);
     for _ in 0..2 {
         let rt = visit.running().expect("the generation's runtime");
-        rt.set_frame_time(Some(Duration::from_secs(3_600)));
+        rt.replace_frame_budget(skin_beatoraja::lua::runtime::FrameBudget::Unlimited);
         let (fields, timers) = sel.runtime_parts();
         rt.frame(fields, timers);
     }
@@ -670,7 +670,7 @@ fn a_result_lifetimes_listing_stops_at_the_cap_and_keeps_its_stop() {
             if rt.stopped().is_some() {
                 break;
             }
-            rt.set_frame_time(Some(Duration::from_secs(3_600)));
+            rt.replace_frame_budget(skin_beatoraja::lua::runtime::FrameBudget::Unlimited);
             let (fields, timers) = sel.runtime_parts();
             rt.frame(fields, timers);
         }

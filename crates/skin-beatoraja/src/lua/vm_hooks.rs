@@ -142,10 +142,6 @@ thread_local! {
     /// Whether this thread's next runtime read panics holding the host
     /// context's lock ([`panic_holding_context`]).
     static PANIC_HOLDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// This thread's runtime frame time, in place of
-    /// [`super::limits::RUNTIME_FRAME_TIME`] ([`set_frame_time`]).
-    static FRAME_TIME: std::cell::Cell<Option<std::time::Duration>> =
-        const { std::cell::Cell::new(None) };
     /// The callback before which this thread's runtime frames spend their
     /// time budget ([`expire_frame_at`]).
     static EXPIRE_AT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
@@ -166,12 +162,6 @@ pub(super) fn holding_context() {
     );
 }
 
-/// Sets this thread's runtime frame time (`None`: the limit's), so a test
-/// tells the time cap from the instruction and host-call caps.
-pub fn set_frame_time(t: Option<std::time::Duration>) {
-    FRAME_TIME.with(|f| f.set(t));
-}
-
 /// Makes this thread's runtime frames spend their whole time budget just
 /// before callback `site` (`None`: never), as a loaded machine's clock
 /// may: a test reproduces a frame whose time ran out part way.
@@ -182,13 +172,6 @@ pub fn expire_frame_at(site: Option<usize>) {
 /// Whether this thread's frames spend their time just before `site`.
 pub(super) fn expires_at(site: usize) -> bool {
     EXPIRE_AT.with(std::cell::Cell::get) == Some(site)
-}
-
-/// This thread's runtime frame time.
-pub(super) fn frame_time() -> std::time::Duration {
-    FRAME_TIME
-        .with(std::cell::Cell::get)
-        .unwrap_or(super::limits::RUNTIME_FRAME_TIME)
 }
 
 /// One instruction hook step.

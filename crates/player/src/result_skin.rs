@@ -122,8 +122,12 @@ impl PendingResult {
         let facts = ImportFacts::result_probe(probe_fields(ResultChart::default()));
         let kept = permit.is_some();
         let outcome = if kept {
-            self.header
-                .import_runtime_reading(&self.config, &facts, cancel)
+            self.header.import_runtime_reading(
+                &self.config,
+                &facts,
+                cancel,
+                crate::screens::FRAME_BUDGET,
+            )
         } else {
             self.header.import_reading(&self.config, &facts, cancel)
         };
@@ -832,9 +836,12 @@ fn layout(
     // A layout that is shown keeps its runtime, under the permit taken
     // for it; the plain probe's, never shown, keeps none.
     let outcome = if permit.is_some() {
-        pending
-            .header
-            .import_runtime_reading(&pending.config, &facts, cancel)
+        pending.header.import_runtime_reading(
+            &pending.config,
+            &facts,
+            cancel,
+            crate::screens::FRAME_BUDGET,
+        )
     } else {
         pending
             .header
@@ -2062,9 +2069,12 @@ impl ResultSkin {
         let spawned = imports::spawn_job(move |cancel: &Cancel| -> ImageOut {
             let slot = theirs;
             let o = if permit.is_some() {
-                pending
-                    .header
-                    .import_runtime_reading(&pending.config, &facts, cancel)
+                pending.header.import_runtime_reading(
+                    &pending.config,
+                    &facts,
+                    cancel,
+                    crate::screens::FRAME_BUDGET,
+                )
             } else {
                 pending
                     .header

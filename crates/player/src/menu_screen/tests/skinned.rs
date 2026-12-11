@@ -832,7 +832,6 @@ fn measure_on(adapter: render::AdapterChoice) {
 fn selection_runtime_frame_alloc() {
     let _warp = crate::warp_turn::take();
     let _serial = crate::imports::tests::serial();
-    let _untimed = crate::selection_skin::untimed();
     let mut r = warp();
     let dir = crate::selection_skin::chart_fixture();
     let (b, script) =
@@ -841,7 +840,7 @@ fn selection_runtime_frame_alloc() {
     r.commit(token).unwrap();
     let key = std::sync::Arc::as_ptr(&b).addr();
     let scripts = crate::screens::Scripts::new();
-    scripts.commit(ScreenKind::Selection, key, script);
+    scripts.commit(ScreenKind::Selection, key, script.untimed());
     let mut screen = MenuScreen::new(r, Some(Fonts::runtime().unwrap()));
     let mut logic =
         SelectionLogic::new(&b, 1).with_script(scripts.slot(ScreenKind::Selection, key));
@@ -983,6 +982,7 @@ fn chart_skinned(
     let (b, script) =
         crate::selection_skin::fixture_scripted(r.atlas_limits(), dir.path(), "chart.luaskin");
     assert!(script.holds(), "the callbacks are the runtime's");
+    let script = script.untimed();
     assert!(
         b.chart_layer().is_none(),
         "the selection keeps a chart layer"
@@ -1009,7 +1009,6 @@ fn chart_skinned(
 fn the_selection_image_options_agree_in_frames_callbacks_and_conditions() {
     let _warp = crate::warp_turn::take();
     let _serial = crate::imports::tests::serial();
-    let _untimed = crate::selection_skin::untimed();
     let scripts = crate::screens::Scripts::new();
     let (_dir, mut screen, mut logic) = chart_skinned(&scripts);
     let pool = screen.pool().expect("the selection skin has a pool");

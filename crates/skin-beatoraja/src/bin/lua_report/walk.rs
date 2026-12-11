@@ -252,7 +252,14 @@ impl Source for Disk {
     }
 
     fn survey(&mut self, probe: &mut Probe, facts: &ImportFacts, choice: &Choice) -> Survey {
-        survey_probe(probe, facts, &Cancel::new(), false, choice)
+        survey_probe(
+            probe,
+            facts,
+            &Cancel::new(),
+            false,
+            choice,
+            skin_beatoraja::lua::runtime::FrameBudget::Wall(FRAME_TIME),
+        )
     }
 }
 
@@ -372,7 +379,6 @@ fn header_of(src: &mut dyn Source, skin: usize) -> Result<Probe, Box<(Survey, Ve
 /// Walks every skin of `src` (`skins`, in argument order) and returns
 /// the records, marked as `build`'s, and the summary to print.
 pub fn walk(src: &mut dyn Source, skins: &[Skin], build: &str) -> (Records, String) {
-    skin_beatoraja::vm_hooks::set_frame_time(Some(FRAME_TIME));
     let start = std::time::Instant::now();
     let mut records = Records::new(FACTS, RESULT_FACTS, build);
     let mut summary = String::new();

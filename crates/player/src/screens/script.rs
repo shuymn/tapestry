@@ -43,8 +43,11 @@ use std::mem::ManuallyDrop;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use skin_beatoraja::lua::runtime::{NoteBook, Permit, Pool, ScreenRuntime, Stopped};
+use skin_beatoraja::lua::limits::RUNTIME_FRAME_TIME;
+use skin_beatoraja::lua::runtime::{FrameBudget, NoteBook, Permit, Pool, ScreenRuntime, Stopped};
 use skin_model::ScreenKind;
+
+pub(crate) const FRAME_BUDGET: FrameBudget = FrameBudget::Wall(RUNTIME_FRAME_TIME);
 
 /// The kinds that keep a runtime, by their index in [`ScriptHost`].
 pub(in crate::screens) const fn index(kind: ScreenKind) -> Option<usize> {
@@ -1276,7 +1279,7 @@ impl ScriptSlot {
             Slot::Empty | Slot::Result { .. } => None,
         };
         if let Some(rt) = rt {
-            rt.set_frame_time(Some(std::time::Duration::from_secs(3_600)));
+            rt.replace_frame_budget(skin_beatoraja::lua::runtime::FrameBudget::Unlimited);
         }
         self
     }

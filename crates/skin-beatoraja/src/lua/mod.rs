@@ -941,7 +941,7 @@ impl LuaHeader {
         facts: &ImportFacts,
         cancel: &Cancel,
     ) -> Result<LuaOutcome, Box<(ImportError, FactDeps)>> {
-        self.import_keeping(config, facts, cancel, false)
+        self.import_keeping(config, facts, cancel, None)
     }
 
     pub fn import_runtime(
@@ -949,8 +949,9 @@ impl LuaHeader {
         config: &Config,
         facts: &ImportFacts,
         cancel: &Cancel,
+        budget: runtime::FrameBudget,
     ) -> Result<LuaOutcome, ImportError> {
-        self.import_keeping(config, facts, cancel, true)
+        self.import_keeping(config, facts, cancel, Some(budget))
             .map_err(|refused| refused.0)
     }
 
@@ -959,8 +960,9 @@ impl LuaHeader {
         config: &Config,
         facts: &ImportFacts,
         cancel: &Cancel,
+        budget: runtime::FrameBudget,
     ) -> Result<LuaOutcome, Box<(ImportError, FactDeps)>> {
-        self.import_keeping(config, facts, cancel, true)
+        self.import_keeping(config, facts, cancel, Some(budget))
     }
 
     fn import_keeping(
@@ -968,9 +970,9 @@ impl LuaHeader {
         config: &Config,
         facts: &ImportFacts,
         cancel: &Cancel,
-        keep: bool,
+        runtime: Option<runtime::FrameBudget>,
     ) -> Result<LuaOutcome, Box<(ImportError, FactDeps)>> {
-        let o = self.complete_keeping(config, facts, cancel, keep);
+        let o = self.complete_keeping(config, facts, cancel, runtime);
         let deps = FactDeps {
             scene: facts.scene,
             reads: o.reads,
@@ -1053,7 +1055,7 @@ impl LuaHeader {
         facts: &ImportFacts,
         cancel: &Cancel,
     ) -> Outcome<Imported, Stop> {
-        self.complete_keeping(config, facts, cancel, false)
+        self.complete_keeping(config, facts, cancel, None)
     }
 
     fn complete_keeping(
@@ -1061,10 +1063,11 @@ impl LuaHeader {
         config: &Config,
         facts: &ImportFacts,
         cancel: &Cancel,
-        keep: bool,
+        runtime: Option<runtime::FrameBudget>,
     ) -> Outcome<Imported, Stop> {
-        let (def, counts, store, reads) = self.configured_keeping(config, facts, cancel, keep);
-        self.finish(def, counts, store, reads, config)
+        let (def, counts, store, reads) =
+            self.configured_keeping(config, facts, cancel, runtime.is_some());
+        self.finish(def, counts, store, reads, config, runtime)
     }
 
     pub(crate) fn finish(
@@ -1074,6 +1077,7 @@ impl LuaHeader {
         mut store: Store,
         mut reads: Vec<FactRead>,
         config: &Config,
+        runtime_budget: Option<runtime::FrameBudget>,
     ) -> Outcome<Imported, Stop> {
         let slot = self.header.kind;
         let mut callbacks = Vec::new();
@@ -1113,14 +1117,15 @@ impl LuaHeader {
                 };
                 #[cfg(not(feature = "dev-tools"))]
                 let kept = Some(kept);
-                match kept {
-                    Some(kept) if r.is_ok() => match runtime::ScreenRuntime::new(slot, kept, sites)
-                    {
-                        Ok(rt) => runtime = rt,
-                        Err(e) => r = Err(e),
-                    },
-                    Some(kept) => kept.close(),
-                    None => {}
+                match (kept, runtime_budget) {
+                    (Some(kept), Some(budget)) if r.is_ok() => {
+                        match runtime::ScreenRuntime::new(slot, kept, sites, budget) {
+                            Ok(rt) => runtime = rt,
+                            Err(e) => r = Err(e),
+                        }
+                    }
+                    (Some(kept), _) => kept.close(),
+                    (None, _) => {}
                 }
             }
             match pending {

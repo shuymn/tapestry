@@ -2253,7 +2253,14 @@ fn numbers_74_and_106_are_the_whole_charts_note_count() {
     {
         use skin_beatoraja::lua::survey::survey;
         let facts = skin_beatoraja::ImportFacts::unavailable(skin_model::ScreenKind::Play);
-        let s = survey(d.path(), "s.luaskin", &facts, &Cancel::new(), true);
+        let s = survey(
+            d.path(),
+            "s.luaskin",
+            &facts,
+            &Cancel::new(),
+            true,
+            skin_beatoraja::lua::runtime::FrameBudget::Unlimited,
+        );
         let lowered: Vec<_> = s
             .consumers
             .iter()
@@ -2460,6 +2467,7 @@ fn chart_reads_elsewhere_keep_their_lowering() {
             &known_chart(321, 1_234),
             &Cancel::new(),
             true,
+            skin_beatoraja::lua::runtime::FrameBudget::Unlimited,
         );
         let lowered: Vec<_> = s
             .consumers

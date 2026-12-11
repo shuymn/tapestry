@@ -919,7 +919,7 @@ fn built(
         Pass::Lua(h) => {
             let facts = ImportFacts::base(kind, Fact::Known(session.autoplay));
             let outcome = if matches!(kind, ScreenKind::Selection | ScreenKind::Result) {
-                h.import_runtime(&config, &facts, cancel)
+                h.import_runtime(&config, &facts, cancel, crate::screens::FRAME_BUDGET)
             } else {
                 h.import(&config, &facts, cancel)
             };

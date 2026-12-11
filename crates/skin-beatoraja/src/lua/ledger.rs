@@ -19,6 +19,7 @@ use super::facts::FactId;
 use super::limits::{
     INSTRUCTION_STEP, MAX_HOST_CALLS, MAX_INSTRUCTIONS, MAX_LUA_TIME, MAX_NATIVE_WORK,
 };
+use super::runtime::FrameBudget;
 use crate::error::{ImportError, Loc};
 use crate::lua::LuaLimit;
 
@@ -152,7 +153,7 @@ pub(crate) struct Ledger {
 #[derive(Clone, Copy, Debug)]
 struct Frame {
     start: Counts,
-    deadline: Instant,
+    deadline: Option<Instant>,
 }
 
 impl Ledger {
@@ -172,22 +173,15 @@ impl Ledger {
 
     /// Starts a runtime frame: the last frame's stop cleared, and this
     /// frame's budget counted from now ([`super::limits::RUNTIME_INSTRUCTIONS`],
-    /// [`super::limits::RUNTIME_HOST_CALLS`], [`super::limits::RUNTIME_FRAME_TIME`]).
-    pub(crate) fn begin_frame(&self) {
-        #[cfg(feature = "dev-tools")]
-        let budget = super::vm_hooks::frame_time();
-        #[cfg(not(feature = "dev-tools"))]
-        let budget = super::limits::RUNTIME_FRAME_TIME;
-        self.begin_frame_within(budget);
-    }
-
-    /// [`begin_frame`](Self::begin_frame) with `budget` of time in place
-    /// of the frame time's.
-    pub(crate) fn begin_frame_within(&self, budget: Duration) {
+    /// [`super::limits::RUNTIME_HOST_CALLS`], and `budget` of time).
+    pub(crate) fn begin_frame(&self, budget: FrameBudget) {
         self.clear_fault();
         self.frame.set(Some(Frame {
             start: self.counts(),
-            deadline: Instant::now() + budget,
+            deadline: match budget {
+                FrameBudget::Wall(t) => Instant::now().checked_add(t),
+                FrameBudget::Unlimited => None,
+            },
         }));
     }
 
@@ -198,7 +192,7 @@ impl Ledger {
         if let Some(f) = self.frame.get() {
             let now = Instant::now();
             self.frame.set(Some(Frame {
-                deadline: now.checked_sub(Duration::from_nanos(1)).unwrap_or(now),
+                deadline: Some(now.checked_sub(Duration::from_nanos(1)).unwrap_or(now)),
                 ..f
             }));
         }
@@ -303,7 +297,9 @@ impl Ledger {
             return Err(self.fail_lua(lua, LuaWhy::Cancelled));
         }
         match self.frame.get() {
-            Some(f) if Instant::now() > f.deadline => {
+            Some(Frame {
+                deadline: Some(d), ..
+            }) if Instant::now() > d => {
                 return Err(self.fail_lua(lua, LuaWhy::Limit(LuaLimit::Time)));
             }
             Some(_) => {}
