@@ -23,7 +23,7 @@ use crate::{dev::SelectStep, dev::scenario::InputRef, input_side::Mode};
 #[cfg(feature = "dev-tools")]
 type Feed = (input::AutoplayInput, usize, Vec<eval::ControlId>);
 use crate::selection_skin::SkinFeed;
-use crate::shelf::{Shelf, file_name};
+use crate::shelf::{Polled, Shelf, file_name};
 use crate::ui_text::{Label, Message};
 use crate::window::ImeSwitch;
 
@@ -550,6 +550,14 @@ impl Selection {
         }
         self.refresh_bests();
         self.dirty = true;
+    }
+
+    fn take_scan(&mut self, now: Instant) {
+        match self.shelf.poll(now) {
+            Polled::NothingNew => {}
+            Polled::PassEndedUnchanged => self.dirty = true,
+            Polled::ListChanged => self.refresh(),
+        }
     }
 
     fn step_ln_mode(&mut self) {
@@ -2851,9 +2859,7 @@ impl PlayerRig<'_> {
         self.reimports_on_selection();
         let sel = self.selection.as_mut()?;
         let before = sel.feed.published();
-        if sel.shelf.poll(Instant::now()) {
-            sel.refresh();
-        }
+        sel.take_scan(Instant::now());
         if let Some(why) = self.render.take_selection_refusal() {
             log::warn!("select: the selection skin was refused, the built-in page draws: {why}");
             sel.notice(crate::imports::notice(
@@ -8217,7 +8223,15 @@ pub(crate) mod tests {
         assert_ne!(cursor(&u.view), cursor(&prepared.view));
     }
 
-    fn scanned(sel: &mut Selection) {
+    fn first_update(sel: &mut Selection, now: TimeUs) -> crate::selection_skin::SelectionUpdate {
+        let shelf = sel.shelf.status();
+        let page = sel.screen.page(&shelf);
+        let mut update = sel.update_of(page, now);
+        sel.prefetched(&mut update);
+        update
+    }
+
+    fn two_passes(sel: &mut Selection, mut poll: impl FnMut(&mut Selection)) {
         let target = sel.shelf.passes() + 2;
         let begun = Instant::now();
         while sel.shelf.passes() < target {
@@ -8225,9 +8239,174 @@ pub(crate) mod tests {
                 begun.elapsed() < Duration::from_secs(600),
                 "the scan stopped passing"
             );
-            sel.shelf.poll(Instant::now());
+            poll(sel);
             std::thread::sleep(Duration::from_millis(2));
         }
+    }
+
+    fn passed(sel: &mut Selection) {
+        two_passes(sel, |sel| {
+            assert!(sel.shelf.pass_finished(Duration::from_secs(600)));
+            sel.take_scan(Instant::now());
+        });
+    }
+
+    fn play_saved(root: &std::path::Path, records: &std::path::Path) {
+        let text = std::fs::read_to_string(root.join("hidden.bms")).unwrap();
+        let record = crate::bests::common::record_of(&text, 0, Vec::new());
+        let folder = records.join(crate::bests::common::hex(&record.chart.identity.sha256));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("1-1.tprl"), replay::encode(&record)).unwrap();
+    }
+
+    #[test]
+    fn a_launch_keeps_the_prepared_entry_unless_its_catch_up_counts_a_play() {
+        for (counts, polled_mid_pass) in [(false, false), (false, true), (true, false)] {
+            let case = format!("counts {counts}, polled mid-pass {polled_mid_pass}");
+            let dir = tempfile::tempdir().unwrap();
+            let records = dir.path().join("records");
+            let root = dir.path().join("root0");
+            for file in ["a.bms", "b.bms", "hidden.bms"] {
+                write_chart(&root, file);
+            }
+            if !counts {
+                play_saved(&root, &records);
+            }
+            let roots = [root.clone()];
+            let mut first = launched(dir.path(), &roots, Some(records.clone()));
+            settle(&mut first);
+            let baseline = first.screen.view(0, 0, false).totals;
+            drop(first);
+            if counts {
+                play_saved(&root, &records);
+            }
+            let mut sel = launched(dir.path(), &roots, Some(records.clone()));
+            sel.screen.set_bests_preset(Some(rules::tapestry()));
+            sel.feed.window = Some((3, 7));
+            let (id, prepared) = sel.prefetch_entry(TimeUs(1)).unwrap();
+            sel.entered(TimeUs(2));
+            let revision = sel.feed.list_revision;
+            sel.dirty = false;
+            if polled_mid_pass {
+                two_passes(&mut sel, |sel| sel.take_scan(Instant::now()));
+            } else {
+                passed(&mut sel);
+            }
+            assert!(sel.dirty, "{case}");
+            let u = first_update(&mut sel, TimeUs(3));
+            assert_eq!(u.view.list_revision, sel.feed.list_revision, "{case}");
+            if counts {
+                assert!(sel.feed.list_revision > revision, "{case}");
+                assert_eq!(u.prefetched, None, "{case}");
+                assert_eq!(u.view.totals.plays, baseline.plays + 1, "{case}");
+            } else {
+                assert_eq!(sel.feed.list_revision, revision, "{case}");
+                assert_eq!(u.prefetched, Some(id), "{case}");
+                assert_eq!(u.view.list_revision, prepared.view.list_revision, "{case}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_launch_over_a_changed_root_list_lets_the_prepared_entry_go() {
+        let dir = tempfile::tempdir().unwrap();
+        let outer = dir.path().join("root0");
+        write_chart(&outer, "A/x.bms");
+        write_chart(&outer, "Z/q/w.bms");
+        let alone = [outer.clone()];
+        let nested = [outer.clone(), outer.join("A")];
+        settle(&mut launched(dir.path(), &alone, None));
+        for (what, roots, top_lists_roots) in
+            [("added", &nested[..], true), ("dropped", &alone, false)]
+        {
+            let mut sel = launched(dir.path(), roots, None);
+            sel.feed.window = Some((3, 7));
+            let (_, prepared) = sel.prefetch_entry(TimeUs(1)).unwrap();
+            sel.entered(TimeUs(2));
+            let revision = sel.feed.list_revision;
+            passed(&mut sel);
+            assert!(sel.feed.list_revision > revision, "{what}");
+            let u = first_update(&mut sel, TimeUs(3));
+            assert_eq!(u.prefetched, None, "{what}");
+            assert_ne!(u.view.list_revision, prepared.view.list_revision, "{what}");
+            assert_eq!(
+                list(&sel).contains(&folder_row("root0", 2)),
+                top_lists_roots,
+                "{what}: {:?}",
+                list(&sel)
+            );
+        }
+    }
+
+    #[test]
+    fn a_scan_pass_that_writes_nothing_keeps_the_prepared_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut sel, _) = tree(dir.path(), &[&["a.bms", "b.bms"]]);
+        settle(&mut sel);
+        sel.feed.window = Some((3, 7));
+        let (id, prepared) = sel.prefetch_entry(TimeUs(1)).unwrap();
+        sel.entered(TimeUs(2));
+        let revision = sel.feed.list_revision;
+        sel.dirty = false;
+        passed(&mut sel);
+        assert_eq!(sel.feed.list_revision, revision);
+        assert!(sel.dirty, "the page's scan status");
+        assert_eq!(sel.shelf.status(), "");
+        let u = first_update(&mut sel, TimeUs(3));
+        assert_eq!(u.prefetched, Some(id));
+        assert_eq!(u.view.list_revision, prepared.view.list_revision);
+        assert_eq!(u.view.list_revision, sel.feed.list_revision);
+    }
+
+    #[test]
+    fn a_scan_pass_that_writes_lets_the_prepared_entry_go() {
+        let dir = tempfile::tempdir().unwrap();
+        let records = dir.path().join("records");
+        let root = dir.path().join("root0");
+        for file in ["a.bms", "b.bms", "hidden.bms"] {
+            write_chart(&root, file);
+        }
+        let (mut sel, _) = over_with(dir.path(), vec![root.clone()], Some(records.clone()));
+        sel.screen.set_bests_preset(Some(rules::tapestry()));
+        settle(&mut sel);
+        sel.feed.window = Some((3, 7));
+        let titles = |v: &skin_model::SelectionView| {
+            v.rows.iter().map(|r| r.title.clone()).collect::<Vec<_>>()
+        };
+        let mut step = 0;
+        let mut written = |sel: &mut Selection, what: &str, change: &dyn Fn(&Selection)| {
+            step += 2;
+            let (_, prepared) = sel.prefetch_entry(TimeUs(step)).unwrap();
+            sel.entered(TimeUs(step));
+            let revision = sel.feed.list_revision;
+            change(sel);
+            passed(sel);
+            assert!(sel.feed.list_revision > revision, "{what}");
+            let u = first_update(sel, TimeUs(step + 1));
+            assert_eq!(u.prefetched, None, "{what}");
+            assert_ne!(u.view.list_revision, prepared.view.list_revision, "{what}");
+            assert_eq!(u.view.list_revision, sel.feed.list_revision, "{what}");
+            (prepared, u)
+        };
+        let (before, after) = written(&mut sel, "added", &|_| write_chart(&root, "c.bms"));
+        assert!(!titles(&before.view).contains(&"c".to_owned()));
+        assert!(titles(&after.view).contains(&"c".to_owned()));
+        let (before, after) = written(&mut sel, "removed", &|_| {
+            std::fs::remove_file(root.join("c.bms")).unwrap();
+        });
+        assert!(titles(&before.view).contains(&"c".to_owned()));
+        assert!(!titles(&after.view).contains(&"c".to_owned()));
+        let (before, after) = written(&mut sel, "a best", &|sel| {
+            play_saved(&root, &records);
+            sel.shelf.best_writer().unwrap().request_pass().unwrap();
+        });
+        assert_ne!(before.view.totals, after.view.totals);
+    }
+
+    fn scanned(sel: &mut Selection) {
+        two_passes(sel, |sel| {
+            sel.shelf.poll(Instant::now());
+        });
     }
 
     #[test]
@@ -8550,9 +8729,7 @@ pub(crate) mod tests {
                 begun.elapsed() < Duration::from_secs(600),
                 "the chart was not picked"
             );
-            if sel.shelf.poll(Instant::now()) {
-                sel.refresh();
-            }
+            sel.take_scan(Instant::now());
             if sel.script(&controls, 0, 0, None, None) {
                 assert!(sel.drain(&mut Pad::default()).is_none());
             }
@@ -8807,17 +8984,32 @@ pub(crate) mod tests {
         roots: Vec<std::path::PathBuf>,
         records: Option<std::path::PathBuf>,
     ) -> (Selection, Vec<std::path::PathBuf>) {
+        let mut sel = launched(dir, &roots, records);
+        let listed: usize = roots.iter().map(|r| walk_count(r)).sum();
+        settle(&mut sel);
+        if roots.len() > 1 {
+            return (sel, roots);
+        }
+        assert_eq!(sel.screen.listed(), listed, "{:?}", list(&sel));
+        (sel, roots)
+    }
+
+    fn launched(
+        dir: &std::path::Path,
+        roots: &[std::path::PathBuf],
+        records: Option<std::path::PathBuf>,
+    ) -> Selection {
         let (library, _) = open(&DataRoot::new(dir.join("data"))).unwrap();
         let shelf = Shelf::new(
             library,
-            roots.clone(),
+            roots.to_vec(),
             Duration::ZERO,
             records,
             &crate::shelf::tests::coordinator(),
         );
-        let mut sel = Selection {
+        Selection {
             shelf,
-            screen: SelectScreen::new(roots.clone()),
+            screen: SelectScreen::new(roots.to_vec()),
             menu: Arc::new(MenuQueue::default()),
             pointer: crate::pointer::PointerPass::default(),
             dropped_pointer: 0,
@@ -8857,14 +9049,7 @@ pub(crate) mod tests {
             unload_fault: None,
             #[cfg(feature = "dev-tools")]
             witness: crate::bank_witness::BankWitness::new(),
-        };
-        let listed: usize = roots.iter().map(|r| walk_count(r)).sum();
-        settle(&mut sel);
-        if roots.len() > 1 {
-            return (sel, roots);
         }
-        assert_eq!(sel.screen.listed(), listed, "{:?}", list(&sel));
-        (sel, roots)
     }
 
     fn walk_count(dir: &std::path::Path) -> usize {
@@ -8899,16 +9084,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn settle(sel: &mut Selection) {
-        let target = sel.shelf.passes() + 2;
-        let begun = Instant::now();
-        while sel.shelf.passes() < target {
-            assert!(
-                begun.elapsed() < Duration::from_secs(600),
-                "the scan stopped passing"
-            );
-            sel.shelf.poll(Instant::now());
-            std::thread::sleep(Duration::from_millis(2));
-        }
+        scanned(sel);
         sel.refresh();
     }
 

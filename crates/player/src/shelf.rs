@@ -231,6 +231,23 @@ fn running(bests: &library::BestsReport) -> Cow<'static, str> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Polled {
+    NothingNew,
+    PassEndedUnchanged,
+    ListChanged,
+}
+
+fn writes(r: &ScanReport, ended: bool) -> u64 {
+    let charts = r.read + r.removed;
+    let committed = if ended {
+        charts
+    } else {
+        charts / library::BATCH as u64
+    };
+    committed + r.roots_written + r.bests.counted
+}
+
 /// The library and its scan passes.
 pub struct Shelf {
     library: Library,
@@ -242,8 +259,7 @@ pub struct Shelf {
     /// When the last pass ended.
     ended: Option<Instant>,
     rescan_after: Duration,
-    /// The running pass's progress last seen, in batches.
-    seen: u64,
+    writes_seen: u64,
     /// The latest pass's outcome, for the select screen.
     outcome: Outcome,
     /// The loaded chart's loudness.
@@ -331,7 +347,7 @@ impl Shelf {
             paused: false,
             ended: None,
             rescan_after,
-            seen: 0,
+            writes_seen: 0,
             outcome: Outcome::Ended,
             loudness: Loudness::default(),
             background,
@@ -455,7 +471,7 @@ impl Shelf {
         match self.library.scan(&self.roots, self.options.clone()) {
             Ok(scan) => {
                 self.scan = Some(scan);
-                self.seen = 0;
+                self.writes_seen = 0;
                 #[cfg(feature = "dev-tools")]
                 {
                     println!("dev: scan: pass {} started", self.passes + 1);
@@ -472,34 +488,39 @@ impl Shelf {
         }
     }
 
-    /// Looks at the scan at `now`: a pass's end is reported and logged, the
-    /// next starts when it is due. `true` when the listed charts may have
-    /// changed: a batch was committed or a pass ended.
-    pub fn poll(&mut self, now: Instant) -> bool {
+    pub fn poll(&mut self, now: Instant) -> Polled {
         self.adopt();
-        if let Some(scan) = &self.scan {
-            if !scan.wait_finished(Duration::ZERO) {
-                let r = scan.report();
-                // Chart batches, and the bests phase's commits.
-                let batches = (r.read + r.removed) / library::BATCH as u64 + r.bests.commits;
-                let changed = batches != self.seen;
-                self.seen = batches;
-                #[cfg(feature = "dev-tools")]
-                if changed {
-                    println!(
-                        "dev: scan: pass {} committed {} read, {} removed",
-                        self.passes + 1,
-                        r.read,
-                        r.removed
-                    );
-                }
-                return changed;
+        if let Some(scan) = &self.scan
+            && !scan.wait_finished(Duration::ZERO)
+        {
+            let r = scan.report();
+            let writes = writes(&r, false);
+            let changed = writes != self.writes_seen;
+            self.writes_seen = writes;
+            #[cfg(feature = "dev-tools")]
+            if changed {
+                println!(
+                    "dev: scan: pass {} committed {} read, {} removed",
+                    self.passes + 1,
+                    r.read,
+                    r.removed
+                );
             }
-            if let Some(scan) = self.scan.take() {
-                self.finished(scan.finish());
-            }
+            return if changed {
+                Polled::ListChanged
+            } else {
+                Polled::NothingNew
+            };
+        }
+        if let Some(scan) = self.scan.take() {
+            let done = scan.finish();
+            let polled = match &done {
+                Ok(r) if writes(r, true) == 0 => Polled::PassEndedUnchanged,
+                _ => Polled::ListChanged,
+            };
+            self.finished(done);
             self.ended = Some(now);
-            return true;
+            return polled;
         }
         let due = self
             .ended
@@ -507,7 +528,7 @@ impl Shelf {
         if !self.paused && due && !self.roots.is_empty() {
             self.start_pass();
         }
-        false
+        Polled::NothingNew
     }
 
     fn finished(&mut self, done: Result<ScanReport, library::ScanError>) {
@@ -947,6 +968,11 @@ impl Shelf {
         self.paused
     }
 
+    #[cfg(test)]
+    pub(crate) fn pass_finished(&self, timeout: Duration) -> bool {
+        self.scan.as_ref().is_none_or(|s| s.wait_finished(timeout))
+    }
+
     /// Whether a pass runs (dev-tools): a script's wait for a listing
     /// stands still meanwhile.
     #[cfg(any(test, feature = "dev-tools"))]
@@ -1145,7 +1171,7 @@ pub(crate) mod tests {
     use game::coord::{Caps, Coordinator};
     use library::{Opened, Search, Sort};
 
-    use super::{OpenError, PAUSE_SLICE, Paused, Shelf, maintenance, open};
+    use super::{OpenError, PAUSE_SLICE, Paused, Shelf, maintenance, open, writes};
     use crate::priority::{PriorityError, ThreadMode, Unchanged};
 
     /// A coordinator with one speculative permit, whatever the machine.
@@ -1349,6 +1375,49 @@ pub(crate) mod tests {
         pass_ends(&mut shelf);
         assert!(holds(&shelf, "a.bms"));
         assert_eq!(coord.held(game::coord::Class::Maintenance), 0);
+    }
+
+    #[test]
+    fn only_writes_the_selection_reads_count() {
+        let completion_only = library::ScanReport {
+            found: 3,
+            unchanged: 3,
+            skipped: 1,
+            bests: library::BestsReport {
+                commits: 1,
+                already: 1,
+                skipped_unchanged: 1,
+                catch_up: true,
+                enumeration_complete: true,
+                ..library::BestsReport::default()
+            },
+            ..library::ScanReport::default()
+        };
+        for ended in [false, true] {
+            assert_eq!(writes(&completion_only, ended), 0, "ended {ended}");
+        }
+        let batch = library::BATCH as u64;
+        type Set = fn(&mut library::ScanReport, u64);
+        let alone: [(&str, Set); 4] = [
+            ("read", |r, n| r.read = n),
+            ("removed", |r, n| r.removed = n),
+            ("roots", |r, n| r.roots_written = n),
+            ("counted", |r, n| r.bests.counted = n),
+        ];
+        for (what, set) in alone {
+            let mut r = completion_only;
+            set(&mut r, 1);
+            assert_ne!(writes(&r, true), 0, "{what}");
+            let whole_only = matches!(what, "read" | "removed");
+            assert_eq!(writes(&r, false), u64::from(!whole_only), "{what}");
+            set(&mut r, batch - 1);
+            let below_a_batch = if whole_only { 0 } else { batch - 1 };
+            assert_eq!(writes(&r, false), below_a_batch, "{what}");
+            set(&mut r, batch);
+            let a_batch = if whole_only { 1 } else { batch };
+            assert_eq!(writes(&r, false), a_batch, "{what}");
+            assert_eq!(writes(&r, true), batch, "{what}");
+        }
     }
 
     /// Each launch's opening requests a bests catch-up, which the first
