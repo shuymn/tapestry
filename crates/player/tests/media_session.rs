@@ -1163,9 +1163,17 @@ fn departure_during_a_held_launch_opens_nothing() {
     rig.session.enter(1);
     let movie = Movie::new(1);
     rig.open(&movie, true);
-    std::thread::sleep(Duration::from_millis(200));
+    rig.event(LAUNCH, |e| {
+        matches!(
+            e,
+            Event::Stage {
+                name: "media_launch_start",
+                ..
+            }
+        )
+    })
+    .expect("no launch started");
     handed_off("the departure", rig.enter(2));
-    std::thread::sleep(Duration::from_millis(200));
     drop(held);
     rig.worker(LAUNCH);
     std::thread::sleep(Duration::from_millis(500));
