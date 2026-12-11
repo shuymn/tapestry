@@ -155,11 +155,37 @@ pub(crate) const fn timer_count(table: &[TimerDef]) -> u16 {
 }
 
 macro_rules! slots {
-    ($find:ident($table:expr); $($(#[$meta:meta])* $name:ident = $entry:literal),* $(,)?) => {
-        $(
-            $(#[$meta])*
-            pub const $name: u16 = $crate::slot::$find($table, $entry);
-        )*
+    (
+        $(#[$mm:meta])*
+        pub mod field($table:expr) {
+            $($(#[$meta:meta])* $name:ident = $entry:literal),* $(,)?
+        }
+        $($(#[$fm:meta])* pub const fn $f:ident($($a:tt)*) -> $r:ty $b:block)*
+    ) => {
+        $(#[$mm])*
+        pub mod field {
+            $(
+                $(#[$meta])*
+                pub const $name: u16 = $crate::slot::field($table, $entry);
+            )*
+            pub const COUNT: usize = $table.len();
+            $($(#[$fm])* pub const fn $f($($a)*) -> $r $b)*
+        }
+    };
+    (
+        $(#[$mm:meta])*
+        pub mod timer($table:expr) {
+            $($(#[$meta:meta])* $name:ident = $entry:literal),* $(,)?
+        }
+    ) => {
+        $(#[$mm])*
+        pub mod timer {
+            $(
+                $(#[$meta])*
+                pub const $name: u16 = $crate::slot::timer($table, $entry);
+            )*
+            pub const BUILTIN: u16 = $crate::slot::timer_count($table);
+        }
     };
 }
 

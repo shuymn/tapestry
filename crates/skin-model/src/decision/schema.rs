@@ -20,10 +20,9 @@ pub static DECISION: Schema = Schema {
     enums: &[],
 };
 
-/// The built-in timer slots of [`DECISION`].
-pub mod timer {
-    crate::slot::slots! {
-        timer(super::DECISION.timers);
+crate::slot::slots! {
+    /// The built-in timer slots of [`DECISION`].
+    pub mod timer(super::DECISION.timers) {
         /// The choice: the screen's start.
         SCREEN = "screen",
         /// The fade-out's start (the source's timer 2); off until it starts.
@@ -33,9 +32,6 @@ pub mod timer {
         /// and changes nothing else.
         INPUT = "input",
     }
-
-    /// The number of built-in timers.
-    pub const BUILTIN: u16 = crate::slot::timer_count(super::DECISION.timers);
 }
 
 #[cfg(test)]

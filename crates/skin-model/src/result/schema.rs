@@ -177,10 +177,9 @@ pub static RESULT: Schema = Schema {
     enums: &[],
 };
 
-/// The field slots of [`RESULT`].
-pub mod field {
-    crate::slot::slots! {
-        field(super::RESULT.fields);
+crate::slot::slots! {
+    /// The field slots of [`RESULT`].
+    pub mod field(super::RESULT.fields) {
         /// Whether the view's result is known: false while the view is
         /// unavailable.
         RESULT_VALID = "result.valid",
@@ -334,24 +333,17 @@ pub mod field {
         REPLAY_SLOT_1 = "replay.slot.1",
         REPLAY_SLOT_4 = "replay.slot.4",
     }
-
-    /// The number of fields.
-    pub const COUNT: usize = super::RESULT.fields.len();
 }
 
-/// The built-in timer slots of [`RESULT`]; `when` timers follow from
-/// [`BUILTIN`](timer::BUILTIN).
-pub mod timer {
-    crate::slot::slots! {
-        timer(super::RESULT.timers);
+crate::slot::slots! {
+    /// The built-in timer slots of [`RESULT`]; `when` timers follow from
+    /// [`BUILTIN`](timer::BUILTIN).
+    pub mod timer(super::RESULT.timers) {
         /// The screen's entry.
         SCREEN = "screen",
         /// The fade-out's start; off until it starts.
         FADEOUT = "fadeout",
     }
-
-    /// The number of built-in timers.
-    pub const BUILTIN: u16 = crate::slot::timer_count(super::RESULT.timers);
 }
 
 #[cfg(test)]

@@ -371,9 +371,8 @@ pub static PLAY: Schema = Schema {
     }],
 };
 
-pub mod field {
-    crate::slot::slots! {
-        field(super::PLAY.fields);
+crate::slot::slots! {
+    pub mod field(super::PLAY.fields) {
         COMBO = "combo",
         MAX_COMBO = "max_combo",
         EX_SCORE = "ex_score",
@@ -411,6 +410,7 @@ pub mod field {
         DURATION_MS = "duration.ms",
         DURATION_GREEN = "duration.green",
         DURATION_VALID = "duration.valid",
+        DURATION_VARIANTS = "duration.current.covered.ms",
         COUNT_FAST = "count.fast",
         COUNT_SLOW = "count.slow",
         COUNT_EARLY_PERFECT = "count.early.perfect",
@@ -443,6 +443,7 @@ pub mod field {
         AUTOPLAY = "autoplay",
         JUDGE_RECENT_MS = "judge.recent_ms",
         JUDGE_RECENT_IMPERFECT = "judge.recent_imperfect",
+        JUDGE_LANES = "judge.lane.0",
         TIME_PROGRESS_PPM = "time.progress_ppm",
         CHART_DIFFICULTY = "chart.difficulty",
         CHART_DIFFICULTY_VALID = "chart.difficulty_valid",
@@ -465,6 +466,8 @@ pub mod field {
         BEST_RATE_PPM = "best.rate_ppm",
         BEST_REACHED = "best.reached",
         TARGET_REACHED = "target.reached",
+        RANK_CURRENT = "rank.current.0",
+        RANK_WHOLE = "rank.whole.0",
         DISPLAY_OFFSET_MS = "display_offset.ms",
         SETTINGS_FIX_HISPEED = "settings.fix_hispeed",
         APP_FPS = "app.fps",
@@ -479,43 +482,6 @@ pub mod field {
         LANE_OPTION = "lane_option",
         REPLAY = "replay",
     }
-
-    use crate::slot::{Run, field_numbered_run, field_run};
-
-    const fn run(prefix: &str) -> Run {
-        field_run(super::PLAY.fields, prefix)
-    }
-
-    const fn numbered(prefix: &str) -> Run {
-        field_numbered_run(super::PLAY.fields, prefix)
-    }
-
-    const DURATION_RUNS: [Run; 4] = [
-        run("duration.current."),
-        run("duration.main."),
-        run("duration.min."),
-        run("duration.max."),
-    ];
-    const RANK_CURRENT_RUN: Run = numbered("rank.current.");
-    const RANK_WHOLE_RUN: Run = numbered("rank.whole.");
-    const JUDGE_LANE_RUN: Run = numbered("judge.lane.");
-
-    pub const DURATION_VARIANTS: u16 = DURATION_RUNS[0].start;
-    pub const JUDGE_LANES: u16 = JUDGE_LANE_RUN.start;
-    pub const RANK_CURRENT: u16 = RANK_CURRENT_RUN.start;
-    pub const RANK_WHOLE: u16 = RANK_WHOLE_RUN.start;
-    pub const COUNT: usize = super::PLAY.fields.len();
-
-    const _: () = {
-        let (mut runs, mut start) = (DURATION_RUNS.as_slice(), DURATION_VARIANTS);
-        while let Some((r, rest)) = runs.split_first() {
-            assert!(r.start == start && r.len == 6);
-            (runs, start) = (rest, start + r.len);
-        }
-        assert!(RANK_CURRENT_RUN.len as usize == super::RANK_TWENTY_SEVENTHS.len());
-        assert!(RANK_WHOLE_RUN.len as usize == super::RANK_TWENTY_SEVENTHS.len());
-        assert!(JUDGE_LANE_RUN.len as usize == bms_model::LANE_COUNT);
-    };
 
     #[must_use]
     pub const fn rank_current(k: u16) -> u16 {
@@ -542,9 +508,8 @@ pub mod field {
     }
 }
 
-pub mod timer {
-    crate::slot::slots! {
-        timer(super::PLAY.timers);
+crate::slot::slots! {
+    pub mod timer(super::PLAY.timers) {
         READY = "ready",
         PLAY = "play",
         FAILED = "failed",
@@ -556,64 +521,78 @@ pub mod timer {
         JUDGE_PERFECT = "judge.perfect",
         JUDGE_EMPTY_POOR = "judge.empty_poor",
         COMBO_UP = "combo.up",
+        LANES = "press.0",
         LOADING = "loading",
         SCREEN = "screen",
         RHYTHM = "rhythm",
         FADEOUT = "fadeout",
     }
-
-    use crate::slot::{Run, timer_count, timer_numbered_run, timer_run};
-
-    const fn run(prefix: &str) -> Run {
-        timer_run(super::PLAY.timers, prefix)
-    }
-
-    const fn numbered(prefix: &str) -> Run {
-        timer_numbered_run(super::PLAY.timers, prefix)
-    }
-
-    const LANE_RUNS: [(super::LaneTimer, Run); 7] = [
-        (super::LaneTimer::Press, numbered("press.")),
-        (super::LaneTimer::Release, numbered("release.")),
-        (super::LaneTimer::Bomb, numbered("bomb.")),
-        (super::LaneTimer::Hold, numbered("hold.")),
-        (super::LaneTimer::Mine, numbered("mine.")),
-        (super::LaneTimer::HcnActive, numbered("hcn_active.")),
-        (super::LaneTimer::HcnDamage, numbered("hcn_damage.")),
-    ];
-    const GRADE_RUN: Run = run("judge.");
-
-    const fn grade_name(grade: super::Grade) -> &'static str {
-        match grade {
-            super::Grade::Perfect => "judge.perfect",
-            super::Grade::Great => "judge.great",
-            super::Grade::Good => "judge.good",
-            super::Grade::Bad => "judge.bad",
-            super::Grade::Poor => "judge.poor",
-            super::Grade::EmptyPoor => "judge.empty_poor",
-        }
-    }
-
-    pub const LANES: u16 = LANE_RUNS[0].1.start;
-    pub const BUILTIN: u16 = timer_count(super::PLAY.timers);
-
-    const _: () = {
-        let mut runs = LANE_RUNS.as_slice();
-        while let Some(((kind, r), rest)) = runs.split_first() {
-            assert!(r.len as usize == bms_model::LANE_COUNT);
-            assert!(r.start == LANES + 8 * (*kind as u16));
-            runs = rest;
-        }
-        assert!(GRADE_RUN.start == JUDGE_PERFECT);
-        assert!(GRADE_RUN.len as usize == super::Grade::ALL.len());
-        assert!(JUDGE_EMPTY_POOR + 1 == GRADE_RUN.start + GRADE_RUN.len);
-        let mut grades = super::Grade::ALL.as_slice();
-        while let Some((grade, rest)) = grades.split_first() {
-            assert!(crate::slot::timer(super::PLAY.timers, grade_name(*grade)) == grade.timer());
-            grades = rest;
-        }
-    };
 }
+
+const _: () = {
+    use crate::slot::{Run, field_numbered_run, field_run, timer, timer_numbered_run};
+
+    let mut durations = [
+        "duration.current.",
+        "duration.main.",
+        "duration.min.",
+        "duration.max.",
+    ]
+    .as_slice();
+    let mut start = field::DURATION_VARIANTS;
+    while let Some((prefix, rest)) = durations.split_first() {
+        let r = field_run(PLAY.fields, prefix);
+        assert!(r.start == start && r.len == 6);
+        (durations, start) = (rest, start + r.len);
+    }
+
+    let mut ranks = [
+        ("rank.current.", field::RANK_CURRENT),
+        ("rank.whole.", field::RANK_WHOLE),
+    ]
+    .as_slice();
+    while let Some(((prefix, start), rest)) = ranks.split_first() {
+        let r: Run = field_numbered_run(PLAY.fields, prefix);
+        assert!(r.start == *start && r.len as usize == RANK_TWENTY_SEVENTHS.len());
+        ranks = rest;
+    }
+    let lanes = field_numbered_run(PLAY.fields, "judge.lane.");
+    assert!(lanes.start == field::JUDGE_LANES && lanes.len as usize == bms_model::LANE_COUNT);
+
+    let mut kinds = [
+        (LaneTimer::Press, "press."),
+        (LaneTimer::Release, "release."),
+        (LaneTimer::Bomb, "bomb."),
+        (LaneTimer::Hold, "hold."),
+        (LaneTimer::Mine, "mine."),
+        (LaneTimer::HcnActive, "hcn_active."),
+        (LaneTimer::HcnDamage, "hcn_damage."),
+    ]
+    .as_slice();
+    while let Some(((kind, prefix), rest)) = kinds.split_first() {
+        let r = timer_numbered_run(PLAY.timers, prefix);
+        assert!(r.len as usize == bms_model::LANE_COUNT);
+        assert!(r.start == timer::LANES + 8 * (*kind as u16));
+        kinds = rest;
+    }
+
+    let mut grades = Grade::ALL.as_slice();
+    while let Some((grade, rest)) = grades.split_first() {
+        let name = match grade {
+            Grade::Perfect => "judge.perfect",
+            Grade::Great => "judge.great",
+            Grade::Good => "judge.good",
+            Grade::Bad => "judge.bad",
+            Grade::Poor => "judge.poor",
+            Grade::EmptyPoor => "judge.empty_poor",
+        };
+        assert!(timer(PLAY.timers, name) == grade.timer());
+        grades = rest;
+    }
+    let judged = crate::slot::timer_run(PLAY.timers, "judge.");
+    assert!(judged.start == timer::JUDGE_PERFECT && judged.len as usize == Grade::ALL.len());
+    assert!(timer::JUDGE_EMPTY_POOR + 1 == judged.start + judged.len);
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Grade {

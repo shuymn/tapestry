@@ -192,10 +192,9 @@ pub static SELECTION: Schema = Schema {
     enums: &[],
 };
 
-/// The field slots of [`SELECTION`].
-pub mod field {
-    crate::slot::slots! {
-        field(super::SELECTION.fields);
+crate::slot::slots! {
+    /// The field slots of [`SELECTION`].
+    pub mod field(super::SELECTION.fields) {
         /// Whether the cursor is on a chart row.
         CURSOR_CHART = "cursor.chart",
         /// Whether the cursor is on a folder row.
@@ -411,16 +410,12 @@ pub mod field {
         APP_UPTIME_H = "app.uptime_h",
         APP_UPTIME_S = "app.uptime_s",
     }
-
-    /// The number of fields.
-    pub const COUNT: usize = super::SELECTION.fields.len();
 }
 
-/// The built-in timer slots of [`SELECTION`]; `when` timers follow from
-/// [`BUILTIN`](timer::BUILTIN).
-pub mod timer {
-    crate::slot::slots! {
-        timer(super::SELECTION.timers);
+crate::slot::slots! {
+    /// The built-in timer slots of [`SELECTION`]; `when` timers follow from
+    /// [`BUILTIN`](timer::BUILTIN).
+    pub mod timer(super::SELECTION.timers) {
         /// The screen's entry.
         SCREEN = "screen",
         /// The cursor's latest move.
@@ -430,9 +425,6 @@ pub mod timer {
         PANEL2 = "panel2",
         PANEL3 = "panel3",
     }
-
-    /// The number of built-in timers.
-    pub const BUILTIN: u16 = crate::slot::timer_count(super::SELECTION.timers);
 }
 
 #[cfg(test)]

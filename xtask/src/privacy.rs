@@ -36,7 +36,8 @@
 //!
 //! It also holds skin-model's slot derivation (`crates/skin-model/src/slot/`)
 //! with no widened variant: a slot named by its schema table compiles; a
-//! name missing from the table or a hand-written number fails.
+//! name missing from the table, a hand-written number, or a constant
+//! declared among or beside the derived slots fails.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -108,7 +109,8 @@ const PAID_CASES: &[Case] = &[
 const SLOT: &str = "crates/skin-model/src/slot";
 
 /// One case: its name, the sibling's code, and the error code it must
-/// fail with (`None`: it compiles).
+/// fail with, or the message's start for an error without a code
+/// (`None`: it compiles).
 type Case = (&'static str, &'static str, Option<&'static str>);
 
 /// The production tree's cases: the reference may name the handle and
@@ -301,16 +303,17 @@ fn paid_tree(_root: &Path) -> Tree {
 }
 
 /// The skin-model slot derivation's cases: a slot comes from its schema
-/// table by name; a name missing from the table or a hand-written number
-/// does not build.
+/// table by name; a name missing from the table, a hand-written number, or
+/// a constant declared among or beside the derived slots does not build.
 const SLOT_CASES: &[Case] = &[
     (
         "derives_a_slot",
         "crate::slot::slots! {
-            field(skin_model::PLAY.fields);
-            REPLAY = \"replay\",
+            pub mod field(skin_model::PLAY.fields) {
+                REPLAY = \"replay\",
+            }
         }
-        const _: () = assert!(REPLAY as usize + 1 == skin_model::PLAY.fields.len());",
+        const _: () = assert!(field::REPLAY as usize + 1 == field::COUNT);",
         None,
     ),
     (
@@ -321,10 +324,33 @@ const SLOT_CASES: &[Case] = &[
     (
         "writes_a_number",
         "crate::slot::slots! {
-            field(skin_model::PLAY.fields);
-            COMBO = 0,
+            pub mod field(skin_model::PLAY.fields) {
+                COMBO = 0,
+            }
         }",
         Some("E0308"),
+    ),
+    (
+        "declares_a_number_among_the_slots",
+        "crate::slot::slots! {
+            pub mod field(skin_model::PLAY.fields) {
+                REPLAY = \"replay\",
+            }
+            pub const COMBO: u16 = 7;
+        }",
+        Some("no rules expected"),
+    ),
+    (
+        "declares_a_number_beside_the_slots",
+        "crate::slot::slots! {
+            pub mod field(skin_model::PLAY.fields) {
+                REPLAY = \"replay\",
+            }
+        }
+        pub mod field {
+            pub const COMBO: u16 = 7;
+        }",
+        Some("E0428"),
     ),
 ];
 
@@ -497,7 +523,7 @@ fn check(scratch: &Path) -> anyhow::Result<BTreeMap<String, Vec<String>>> {
                 });
                 let code = d.code.as_ref().map_or("", |c| c.code.as_str());
                 let what = if in_sibling {
-                    format!("{code} {}", d.message)
+                    format!("{code} {}", d.message).trim_start().to_owned()
                 } else {
                     format!("outside the sibling: {code} {}", d.message)
                 };
