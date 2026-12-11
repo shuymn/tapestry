@@ -6694,11 +6694,47 @@ pub(crate) mod tests {
         assert!(selecting(0) && selecting(1), "{:?}", c.states());
         let mut skin = chart;
         skin[0] = true;
+        let mut unpresented = shown(250, skin);
+        unpresented.timing.outcome = render::FrameOutcome::Retry;
+        sink.frame(&screen, &unpresented);
+        assert!(selecting(0) && selecting(1), "{:?}", c.states());
         sink.frame(&screen, &shown(300, skin));
         assert!(!selecting(0) && selecting(1), "{:?}", c.states());
         sink.frame(&screen, &shown(399, skin));
         assert!(selecting(1), "{:?}", c.states());
         sink.frame(&screen, &shown(400, [false; skin_model::movie::SLOTS]));
+        assert!(!selecting(1), "{:?}", c.states());
+        sink.finish();
+    }
+
+    #[test]
+    fn a_new_showing_starts_without_a_movie_origin() {
+        use super::FrameSink as _;
+        let dir = tempfile::tempdir().unwrap();
+        let c = screen_captures(
+            dir.path(),
+            &[
+                (super::Axis::SelectMovie(TimeUs(0)), true),
+                (super::Axis::SelectMovie(TimeUs(100_000)), true),
+            ],
+        );
+        c.arm_select(0, 1, 5);
+        c.arm_select(1, 2, 5);
+        let (mut sink, screen) = released(&c);
+        let shown = |lifetime: u64, at_ms: i64, skin: bool| {
+            let mut d = selection_frame(lifetime, 5, at_ms);
+            d.timing.movies[0] = skin;
+            d
+        };
+        let selecting = |i: usize| matches!(c.states()[i], CaptureState::Selecting { .. });
+        sink.frame(&screen, &shown(1, 300, true));
+        assert!(!selecting(0) && selecting(1), "{:?}", c.states());
+        sink.frame(&screen, &shown(2, 5_000, false));
+        assert!(selecting(1), "{:?}", c.states());
+        sink.frame(&screen, &shown(2, 6_000, true));
+        sink.frame(&screen, &shown(2, 6_099, true));
+        assert!(selecting(1), "{:?}", c.states());
+        sink.frame(&screen, &shown(2, 6_100, false));
         assert!(!selecting(1), "{:?}", c.states());
         sink.finish();
     }
