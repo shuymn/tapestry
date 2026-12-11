@@ -15,12 +15,13 @@
 //!
 //! | Value | Source |
 //! | --- | --- |
-//! | Note windows at 100 %: PERFECT ±21, GREAT ±60, GOOD ±120, BAD ±200 ms, keys and scratch alike | `play/JudgeProperty.java:54-55` |
-//! | LN-end windows at 100 %: PERFECT, GREAT and GOOD all ±120 ms around the end, BAD ±200 ms (the note BAD edge the GOOD edge is clamped to), keys and scratch alike, the late side as the early one: under LN a release within 120 ms before the end keeps the head's judgment, an earlier one is BAD | `play/JudgeProperty.java:56`, `:58`; the release, `play/JudgeManager.java:580-594` (the worse of head and release, `:582`; past the GOOD row it is BAD, `:586-590`) |
+//! | Note windows at 100 %: PERFECT ±21, GREAT ±60, GOOD ±120, BAD ±200 ms, keys and scratch alike, both edges inclusive | `play/JudgeProperty.java:54-55`, `:58`; inclusive, `play/JudgeManager.java:439-440`; a scratch press and release read the scratch tables, `:407`, `:538` |
+//! | LN-end windows at 100 %: PERFECT, GREAT and GOOD all ±120 ms around the end, BAD ±200 ms (the note BAD edge the GOOD edge is clamped to), keys and scratch alike, the late side as the early one: under LN a release within 120 ms before the end keeps the head's judgment, an earlier one is BAD | `play/JudgeProperty.java:56`, `:58`; the release, `play/JudgeManager.java:580-594` (the worse of head and release, `:582`; past the GOOD row it is BAD, `:586-590`; the release margin is 0, `play/JudgeProperty.java:57`) |
 //! | `#RANK` 0-4: 25, 50, 75, 100, 75 %; no rank or an unknown `#RANK`: 75 % | `play/JudgeProperty.java:169`, `play/BMSPlayerRule.java:62`; jbms-parser's default rank 2 (beatoraja-style) |
 //! | `#DEFEXRANK n`: `n × 75 / 100` %, applied as it is (see the known differences) | `play/BMSPlayerRule.java:65` (75 is `#RANK 2`'s rate) |
 //! | Windows ([`WindowPolicy::Interpolated`]): PERFECT, GREAT and GOOD, note and LN-end, interpolated on the LR2 table below 100 % and scaled linearly from 100 %, then each clamped on each side to the next wider; BAD not scaled | `play/JudgeProperty.java:185-190` (the table), `:192-222` (the interpolation), `:233-239` (PERFECT, GREAT and GOOD only), `:241-249` (the clamp); the four tables all go through it, `:116-156` |
-//! | Empty POOR when no note is taken: a note, judged or not, from 0 to 1000 ms after the press; nothing behind it (the 1000 ms edge: see the known differences) | `play/JudgeProperty.java:54-55` (MS pair {0, 1000000}); a judged note inside it, `play/JudgeManager.java:433-434`, an unjudged one inside it but outside every window, `:438-442`; the scan, `:414-421` |
+//! | Empty POOR when no note is taken: a note, judged or not, from 0 to 1000 ms after the press; nothing behind it (the 1000 ms edge: see the known differences); not scaled | `play/JudgeProperty.java:54-55` (MS pair {0, 1000000}); a judged note inside it, `play/JudgeManager.java:433-434`, an unjudged one inside it but outside every window, `:438-442`; the scan, `:414-421`; not scaled, `play/JudgeProperty.java:233-239` |
+//! | An empty POOR plays the sound of the note it is against | `play/JudgeManager.java:438-449` (the candidate), `:500` |
 //! | Empty POOR keeps the combo without adding to it, adds to BP, has its own count | `play/JudgeProperty.java:60` (MS keeps the combo), `play/JudgeManager.java:716-725` (`judge < 5` adds to it); BP and the count as beatoraja's |
 //! | BAD and POOR break the combo and add to BP | `play/JudgeProperty.java:60`, `play/JudgeManager.java:722-725` |
 //! | Note assignment: combo priority ([`Assignment::ComboPriority`]), the default algorithm | `PlayConfig.java:103`, `play/JudgeAlgorithm.java:15-20`; the candidate loop, `play/JudgeManager.java:414-455` |
@@ -30,9 +31,9 @@
 //! | Gauges `{min, max, start, clear, death}` and changes `{PG, GR, GD, BD, PR, MS}` | `play/GaugeProperty.java:117-122`, field order `:161`; the rule set's gauges, `:52-61` |
 //! | ASSIST EASY, EASY and NORMAL increases × `TOTAL / notes` | `play/GrooveGauge.java:263` (`TOTAL` modifier), `play/GaugeProperty.java:117-119` |
 //! | HARD and EX HARD damage × `max(fix1, fix2)` ([`TotalCorrection::ScaleDamage`]), MS included | `play/GrooveGauge.java:279-309` (`MODIFY_DAMAGE`), `play/GaugeProperty.java:120-121`; once per chart, `play/GrooveGauge.java:207-211` |
-//! | HARD damage × 0.6 below 32 % | `play/GaugeProperty.java:120`, `play/GrooveGauge.java:232-243` |
+//! | HARD damage × 0.6 below 32 %, chosen from the value before the change, MS included | `play/GaugeProperty.java:120`, `play/GrooveGauge.java:232-243`; the value before the change, `:229-240`; MS, `play/GaugeProperty.java:119-122` |
 //! | A survival gauge a change leaves strictly below 2 % drops to 0, a mine's change included | `play/GrooveGauge.java:218-225`, `play/GaugeProperty.java:120-122` (death 2); a mine changes the gauge by `setValue`, `play/GrooveGauge.java:63-66`, `play/JudgeManager.java:266-269` |
-//! | Mines: 1 % per unit of the chart's value, while the lane is held as it passes | `play/JudgeManager.java:266-269`, `play/GrooveGauge.java:63-66` |
+//! | Mines: 1 % per unit of the chart's value, while the lane is held as it passes, neither corrected nor reduced like a judgment | `play/JudgeManager.java:266-269`, `play/GrooveGauge.java:63-66`; the modifiers and the low-gauge reduction change only the judgment values, `:207-211`, `:229-240` |
 //! | LN mode; a head pressed at or after its end decides the long note with its own judgment | `play/JudgeManager.java:465-486`; no rule of its own there: the end check completes the long note with the head's judgment at the next frame (`:619-620`), and here at the press ([`LateHeadRule::CompletesAtPress`]) |
 //!
 //! At `#RANK` 0-4, no rank and some `#DEFEXRANK` values, the note windows

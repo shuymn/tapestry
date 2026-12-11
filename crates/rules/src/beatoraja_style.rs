@@ -16,7 +16,7 @@
 //!
 //! | Value | Source |
 //! | --- | --- |
-//! | Note windows PERFECT ±20, GREAT ±60, GOOD ±150 ms, BAD 220 ms early and 280 ms late | `play/JudgeProperty.java:23`; pairs are {late edge, early edge} (`:58-59`), deviation is note − press (`play/JudgeManager.java:386`, `:403`) |
+//! | Note windows PERFECT ±20, GREAT ±60, GOOD ±150 ms, BAD 220 ms early and 280 ms late, both edges inclusive | `play/JudgeProperty.java:23`, inclusive `:187`; pairs are {late edge, early edge} (`:58-59`), deviation is note − press (`play/JudgeManager.java:386`, `:403`) |
 //! | LN-end windows PERFECT ±120, GREAT ±160, GOOD ±200 ms, BAD 220 ms early and 280 ms late; under LN only the early PERFECT, GREAT and GOOD edges are read | `play/JudgeProperty.java:25` at `0.8.9` |
 //! | Release earlier than the GOOD edge is BAD, never POOR | `play/JudgeManager.java:533-541` (`lnendJudge = 3`; the release margin is 0, `play/JudgeProperty.java:26`) |
 //! | Release: the worse of head and release; held through the end keeps the head | `play/JudgeManager.java:534`, `:572-573` |
@@ -27,10 +27,12 @@
 //! | Empty POOR keeps the combo, adds to BP, has its own count | `play/JudgeProperty.java:29` (combo), `play/JudgeManager.java:660-668`, `BMSPlayer.java:915` (BP), `ScoreData.java:278` (MS count) |
 //! | BAD and POOR break the combo and add to BP | `play/JudgeProperty.java:29`, `BMSPlayer.java:915` |
 //! | Missed once its late BAD edge has passed (timing: see the known differences) | `play/JudgeManager.java:594-598` |
+//! | A missed LN head is one POOR, the long note counted once toward the gauge | `play/JudgeManager.java:608-611`; jbms-parser `TimeLine.java:143-148` |
+//! | The sound of the note a press takes plays as it is judged | `play/JudgeManager.java:419-458` |
 //! | `#RANK` 0-4: 25, 50, 75, 100, 125 %; no rank or an unknown `#RANK`: 75 % | `play/JudgeProperty.java:210`, `play/BMSPlayerRule.java:62`; jbms-parser `BMSModel.java:67,71` (default rank 2), `BMSDecoder.java:702-713` |
 //! | `#DEFEXRANK n`: `n × 75 / 100` %, applied to each edge as it is (see the known differences) | `play/BMSPlayerRule.java:63` (75 is `#RANK 2`'s rate) |
 //! | Judgment headers ([`HeaderPolicy::DefExRankFirst`]): `#RANK` an integer token 0-4, `#DEFEXRANK` any number above 0, `#TOTAL` any number above 0; a later accepted one replaces an earlier one, a refused one keeps it, and a `#DEFEXRANK` counts over any `#RANK` | jbms-parser `BMSDecoder.java:702-713`, `:716-727`, `:730-743`; the precedence, jbms-parser a7a0729 and beatoraja's chart documentation |
-//! | Each window and LN-end edge scaled by `edge × rate / 100`, in µs; derived edges may tie | `play/JudgeProperty.java:234` |
+//! | Each window and LN-end edge scaled by `edge × rate / 100`, in µs; derived edges may tie | `play/JudgeProperty.java:234`; the LN-end table, `:112`, `:171` |
 //! | Empty POOR distances not scaled | `play/JudgeProperty.java:210` (`fixjudge`) |
 //! | `#TOTAL` absent ([`DefaultTotal::NotesCurve`]): `max(260, 7.605 N / (0.01 N + 6.5))` over the whole chart's notes, 260 up to 337 notes | `play/BMSPlayerRule.java:68-78` (a `#TOTAL` not above 0 counts as absent), `:85`; jbms-parser `BMSModel.java:75,79` (a chart without `#TOTAL` keeps the bmson total type, whose 100 % is that value) |
 //! | A `#TOTAL` not above 0 is refused and an earlier one stays | jbms-parser `BMSDecoder.java:730-743` |
