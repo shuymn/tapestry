@@ -237,14 +237,15 @@ pub(crate) fn prepare(
         });
         let w = match injected {
             Some(e) => Err(e),
-            None => wait_for_gpu(p.gpu).and_then(|()| alive(p.gpu)),
+            None => wait_for_gpu(p.gpu),
         };
         #[cfg(test)]
         hooks.step(p.gpu, cache, Step::WaitReturned);
         w
     } else {
         Ok(())
-    };
+    }
+    .and_then(|()| alive(p.gpu));
     #[cfg(feature = "dev-tools")]
     let p_waited = if submission.is_some() {
         p_wait.elapsed()
@@ -460,11 +461,7 @@ impl TextUpload {
         cache: &mut TextCache,
         held: &[&Holder],
     ) -> Result<(TextTable, Holder, TextReport), RenderError> {
-        let failed = match self.failed {
-            Some(e) => Some(e),
-            None if self.report.submission.is_some() => alive(gpu).err(),
-            None => None,
-        };
+        let failed = self.failed.or_else(|| alive(gpu).err());
         if let Some(e) = failed {
             cache.rollback(&self.placement);
             return Err(e);
