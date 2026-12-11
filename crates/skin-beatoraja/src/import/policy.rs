@@ -104,7 +104,7 @@ pub(crate) fn untimed_ok(track: &Accepted) -> bool {
     track.fixed_but_alpha()
 }
 
-/// That is exactly a hold: `loop` at the last key, or past it where the
+/// A track settles exactly when it holds: `loop` at the last key, or past it where the
 /// source's first key (`SkinObject.java:365-371, 573-574`) shows the last's
 /// values. A `loop` before the last key repeats and one of -1 hides
 /// (`:361-364`).

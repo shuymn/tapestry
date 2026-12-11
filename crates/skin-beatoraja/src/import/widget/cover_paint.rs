@@ -238,8 +238,9 @@ impl Cx<'_> {
             .ok_or_else(|| self.range(at, "disapearLine"))
     }
 
-    /// Otherwise, without a value property or a numeric reference: one of type
-    /// 4 moving down is SUDDEN+'s paint, play-critical unless it is proven
+    /// A `slider` (`skin/json/JsonSkinObjectLoader.java:393-417`) without a
+    /// callable `value`, a value property or a numeric reference: one of type 4
+    /// moving down is SUDDEN+'s paint, play-critical unless it is proven
     /// outside the lanes as an offset-4 image is; one of type 6
     /// (`musicprogress`, `skin/property/FloatPropertyFactory.java:128-136`) in
     /// any of the four directions (`skin/SkinSlider.java:116-120`: 0 up, 1
@@ -248,8 +249,9 @@ impl Cx<'_> {
     /// parts per million, where the source divides in `float`, and a practice
     /// round's runs over its own section (stage3.md R3). Its range is scaled
     /// from the skin's height to 1 080 reference pixels, the same ratio as from
-    /// its width to 1 920 for a horizontal one (`:398-415`, every accepted size
-    /// being 16:9), and truncated once, exactly.
+    /// its width to 1 920 for a horizontal one
+    /// (`JsonSkinObjectLoader.java:398-415`, every accepted size being 16:9),
+    /// and truncated once, exactly.
     pub(in super::super) fn slider(&mut self, dst: Dst, rec: u32) -> Result<(), ImportError> {
         let at = dst.span;
         let [ty, angle, range, value, ref_num, changeable, event] = self.def.fields(

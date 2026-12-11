@@ -1,5 +1,5 @@
-//! Only the thread that opts in is counted, and the fixtures run in one
-//! test, one after another.
+//! The fixtures run in one test, one after another: `LIVE` and `PEAK` are
+//! process-wide.
 
 mod common;
 

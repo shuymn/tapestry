@@ -6,6 +6,8 @@ use skin_model::{LaneTimer, ScreenKind, TimerRef, timer};
 /// `0.8.9`): ids at or below it are the player's.
 pub(crate) const BUILTIN_MAX: i32 = 2_999;
 
+/// The built-in timer a survival gauge's failure starts
+/// (`SkinProperty.java`, `TIMER_FAILED`).
 const FAILED: i32 = 3;
 
 /// The rank timers, A, AA and AAA (`SkinProperty.java:49-51`), and their

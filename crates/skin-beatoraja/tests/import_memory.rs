@@ -1,5 +1,5 @@
-//! Only the thread that opts in is counted, and this binary runs its
-//! fixtures in one test, one after another.
+//! The fixtures run in one test, one after another: `LIVE` and `PEAK` are
+//! process-wide.
 
 mod common;
 

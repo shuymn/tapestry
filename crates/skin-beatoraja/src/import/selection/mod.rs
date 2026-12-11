@@ -34,6 +34,7 @@ const TITLE_CHAINS: [(RowStyle, &[usize]); RowStyle::COUNT] = [
     (RowStyle::All, &[9, 4, 0]),
 ];
 
+/// The source's text styles a song list reads (`select/SkinBar.java`).
 const TEXT_STYLES: usize = 11;
 const SOURCE_LEVELS: usize = 7;
 const SOURCE_LAMPS: usize = 11;

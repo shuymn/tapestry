@@ -2056,6 +2056,7 @@ fn record_states() -> Vec<(&'static str, skin_model::SelectionView, bool)> {
     ]
 }
 
+/// `IPF`: `IntegerPropertyFactory.java` at `0.8.9`; `SDP`: `ScoreDataProperty.java`.
 #[cfg(feature = "dev-tools")]
 const SOURCE_ABSENT: [(i32, i32); 57] = {
     const MIN: i32 = i32::MIN;
@@ -2066,14 +2067,18 @@ const SOURCE_ABSENT: [(i32, i32); 57] = {
         (101, MIN),
         (171, MIN),
         (150, 0),
+        // The best's BP (`IPF:644-657`).
         (76, MIN),
         (177, MIN),
+        // Plays, clears, fails (`IPF:133-153`); the best max combo
+        // (`IPF:627-642`).
         (77, MIN),
         (78, MIN),
         (79, MIN),
         (75, MIN),
         (105, MIN),
         (174, MIN),
+        // The score's counts and their percent (`IPF:500-511`).
         (80, MIN),
         (81, MIN),
         (82, MIN),
@@ -2084,6 +2089,7 @@ const SOURCE_ABSENT: [(i32, i32); 57] = {
         (87, MIN),
         (88, MIN),
         (89, MIN),
+        // The largest EX score (`IPF:127-129`).
         (72, 0),
         // The chart's notes, BPMs, length and level (`IPF:154-166`,
         // `:473-478`, `:562-584`).
@@ -2109,6 +2115,7 @@ const SOURCE_ABSENT: [(i32, i32); 57] = {
         (116, MIN),
         (156, MIN),
         (154, 0),
+        // A folder's charts (`IPF:1486-1507`).
         (300, MIN),
         // The song information (`IPF:167-173`, `:319-395`).
         (350, MIN),
@@ -2123,6 +2130,7 @@ const SOURCE_ABSENT: [(i32, i32); 57] = {
         (365, MIN),
         (368, MIN),
         (92, MIN),
+        // The duration and its green number (`IPF:292-318`).
         (312, MIN),
         (313, MIN),
     ]

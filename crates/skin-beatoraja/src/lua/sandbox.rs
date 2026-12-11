@@ -155,6 +155,7 @@ pub(super) const MAX_RESULTS: i64 = 16;
 
 pub(super) const TOO_MANY: &str = "protected call results";
 
+/// Lua's message for an allocation failure (`lstate.c`, `MEMERRMSG`).
 const MEMORY_ERROR: &str = "not enough memory";
 
 pub(super) fn host_raw<F, R>(lua: &Lua, pass: &Arc<Pass>, f: F) -> mlua::Result<Function>

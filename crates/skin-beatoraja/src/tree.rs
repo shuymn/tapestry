@@ -320,7 +320,7 @@ impl Arena {
             .last()
     }
 
-    /// A mixed Lua table has none: the source's Lua loader reads no wrapper
+    /// A mixed Lua table has no wrapper member: the source's Lua loader reads no wrapper
     /// (`LuaSkinLoader.java:171-210` at `0.8.9`), and its string keys stay a
     /// record's fields.
     // Source: SF-002

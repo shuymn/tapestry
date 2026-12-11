@@ -145,7 +145,8 @@ impl IndexProp {
 enum Static {
     Dynamic,
     /// Static, and its value is known at import: tapestry has no
-    /// difficulty table or course (`table_song`, `:351-352`; `mode_course`,
+    /// difficulty table or course (`BooleanPropertyFactory.java` at `0.8.9`:
+    /// `table_song`, `:351-352`; `mode_course`,
     /// `:526-527`; the course stages, `:521-525`), so all are false; the
     /// BGA setting (`bgaoff`, `bgaon`, `:392-393`) is the session's.
     Known(bool),

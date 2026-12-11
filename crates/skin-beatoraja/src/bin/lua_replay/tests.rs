@@ -731,13 +731,6 @@ fn a_listed_reader_carries_its_evidence() {
     assert!(ok.passes(), "{}", ok.text(0, true, true));
 }
 
-/// B (r3): every integer field the source interprets goes through its
-/// serializer's `toint()` (LuaSkinLoader.java:103-104, 144-146): an `op`
-/// entry `906.5` is option 906, disabled, so the number is removed
-/// (R22); a group of `len = 2` with `divx = 2.5` has 2 cells and is kept,
-/// with `divx = 1.5` 1 cell and is removed (truncation, not rounding); a
-/// movie is classified before the grid rule (JsonSkinObjectLoader.java:46-49),
-/// so a movie with `len = 2` is an unmodelled movie, not removed.
 #[test]
 fn integer_fields_truncate_and_movies_come_first() {
     let v = "value = function() return ms.number(100) / 2 end";

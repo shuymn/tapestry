@@ -246,6 +246,7 @@ fn instrumented(
     Ok(Some(code))
 }
 
+/// Lua prefixes a syntax error with the chunk's name and the line (`ldebug.c`, `luaG_addinfo`).
 fn syntax_loc(name: &str, message: &str) -> Option<Loc> {
     let rest = message.strip_prefix(name)?.strip_prefix(':')?;
     let digits = rest.split(':').next()?;

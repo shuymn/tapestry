@@ -1,6 +1,7 @@
 //! A record whose image is missing or fails is dropped with a note where the
 //! source would fail on it later (`LaneRenderer.java:443-444`); a record
-//! without keys, which the source fails on at once (`:97-98`), refuses.
+//! without keys, which the source fails on at once
+//! (`JsonPlaySkinObjectLoader.java:97-98` at `0.8.9`), refuses.
 
 use skin_model::{BarGroupDef, Place};
 

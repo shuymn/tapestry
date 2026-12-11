@@ -1,5 +1,4 @@
-//! This file holds a single test: the allocator records only the thread that
-//! opts in.
+//! One test only: `LARGEST`, `WATCHED` and `SEEN` are process-wide.
 
 mod common;
 

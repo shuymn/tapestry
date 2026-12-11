@@ -1,11 +1,9 @@
 //! The configured pass's `skin_config`: the user's settings as the
 //! header declares them, the names the pinned source exports
-//! (`SkinLuaAccessor.java:926-987` at `0.8.9`).
-//!
-//! - `file_path[name]`: the name of the candidate the file choice `name`
-//!   uses, the file's or folder's name within the choice's folder, as the
-//!   source's configuration holds it (`SkinConfigurationView.java:392`);
-//!   absent with no candidate.
+//! (`SkinLuaAccessor.java:926-987` at `0.8.9`). Among them, `file_path[name]`
+//! is the name of the candidate the file choice `name` uses, the file's or
+//! folder's name within the choice's folder, as the source's configuration
+//! holds it (`SkinConfigurationView.java:392`); absent with no candidate.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

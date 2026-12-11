@@ -37,6 +37,10 @@ pub(crate) struct Slot {
     pub(crate) domain: Domain,
 }
 
+/// The fields a slot write's guard may read, each with the value the source
+/// reads before the first play frame, established by running the source's read
+/// at `0.8.9`:
+///
 /// - `point`, `main_state.number(100)` (`IntegerPropertyFactory.java:174`:
 ///   `ScoreDataProperty.getNowScore()`): 0 before the first judgment, the
 ///   play state not yet having called `ScoreDataProperty.update`

@@ -549,6 +549,8 @@ pub enum PropValue {
 
 const REFERENCE_CALL_TIME: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// Static in play (`BooleanPropertyFactory.java` at `0.8.9`): `TYPE_STATIC_ALL`,
+/// `TYPE_STATIC_WITHOUT_MUSICSELECT`, song-data, trophy and course-stage entries.
 const STATIC_IN_PLAY: &[i32] = &[
     40, 41, 50, 51, 118, 119, 121, 125, 126, 127, 128, 129, 130, 131, 150, 151, 152, 153, 154, 155,
     160, 161, 162, 163, 164, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183,
