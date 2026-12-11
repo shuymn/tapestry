@@ -33,12 +33,6 @@ const BOUND: i64 = 200_000;
 const LIT: usize = 100;
 /// The longest wait for a step in flight between two frames, in µs.
 const HELD_PACE_US: u64 = 4_000;
-/// The longest frame interval the offscreen pacer allows here: its wait
-/// for the frame before (100 ms, after which that frame is skipped) and
-/// the frame's own work on WARP in a debug build, beside other WARP tests
-/// (up to about 80 ms). A step's writes waited for in the frame (one
-/// step of 2048² cells takes about 700 ms on WARP) exceed it.
-const PACER_BOUND: Duration = Duration::from_millis(250);
 
 /// Every screen built while set is refused, as a device that cannot be
 /// built again (each test runs in a process of its own).
@@ -1574,23 +1568,33 @@ fn next_screen_ends_the_interim_page(rig: &mut PlayerRig<'_>, frames: &Frames) {
 
 /// The frames from now until `count` more, read with none read back (a
 /// read back of the whole target is the test's own cost), asserted the
-/// pending presentation at the frames' pace: each pending, no interval
-/// past the offscreen pacer's bound, so no pass presented nothing.
+/// pending presentation at the frames' pace: each pending, no held pass,
+/// no blocking GPU wait in a pass that presents or holds, and each wait
+/// between frames at most `HELD_PACE`.
 fn paced_pending(rig: &mut PlayerRig<'_>, frames: &Frames, count: usize, what: &str) {
+    let passes = rig.render.held_passes();
     frames.blind(true);
+    render::probe::count_gpu_waits(Some(false));
     let from = frames.len();
     let seen = frames.until(rig, from, what, |f| f.len() >= count);
+    let waits = gpu_waits();
+    render::probe::count_gpu_waits(None);
     frames.blind(false);
     assert!(
         seen.iter().all(|f| f.pending()),
         "a frame other than the pending presentation {what}: {seen:?}"
     );
-    for w in seen.windows(2) {
-        assert!(
-            w[1].at - w[0].at <= PACER_BOUND,
-            "a frame interval past the pacer's bound {what}: {seen:?}"
-        );
-    }
+    assert_eq!(rig.render.held_passes(), passes, "a held pass {what}");
+    assert_eq!(waits.held, Vec::new(), "a held pass's wait {what}");
+    assert_eq!(
+        waits.presenting,
+        Vec::new(),
+        "a blocking wait presenting {what}"
+    );
+    assert!(
+        asked_within_held_pace(&waits.between),
+        "a between-frame wait asked past HELD_PACE {what}: {waits:?}"
+    );
 }
 
 /// The interim page through a delayed replacement: after the hand-over,
@@ -2067,22 +2071,7 @@ fn a_font_read_held_past_the_bound_draws_the_bitmap_line() {
             rig.render.bitmap_frames() >= bitmap + 3,
             "the frames after the hand-over not in the bitmap font"
         );
-        // Paced as frames: their intervals with none read back (a read
-        // back of the whole target is the test's own cost).
-        frames.blind(true);
-        let blind = frames.len();
-        let paced = frames.until(rig, blind, "frames unread", |f| f.len() >= 6);
-        frames.blind(false);
-        assert!(
-            paced.iter().all(|f| f.path == Some(ResultPath::Pending)),
-            "a frame past the bound not pending: {paced:?}"
-        );
-        for w in paced.windows(2) {
-            assert!(
-                w[1].at - w[0].at <= PACER_BOUND,
-                "a frame interval past the pacer's bound: {paced:?}"
-            );
-        }
+        paced_pending(rig, frames, 6, "past the bound");
         takes_messages(rig);
         assert_eq!(
             reads(1),
