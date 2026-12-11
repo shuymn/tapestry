@@ -1,11 +1,3 @@
-//! The result pages upload on WARP (design.md "Memory Budget", the
-//! uploader): its begin releases the result kind's installation and
-//! creates the array with nothing written; each boundary writes a step;
-//! the boundary that sees the last one complete reports it written, and
-//! only its owner's publication installs it; a withdrawal retires the
-//! array, written or partial; the play staging's begin, commit and
-//! discard leave it, and the result kind's own operations withdraw it.
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,8 +7,6 @@ use super::tests::refuse;
 use super::{MemoryWitness, PagesBegun, PagesStep, Renderer, ScreenKind};
 use crate::decl::pages_texels;
 
-/// A renderer and two bundles of different pages, the folders their
-/// images live in kept.
 fn fixture() -> (
     Renderer,
     [Arc<crate::SkinBundle>; 2],
@@ -33,8 +23,6 @@ fn fixture() -> (
     (r, [a, b], [da, db])
 }
 
-/// One boundary of a zero slice, each step's completion seen at once, so
-/// one write: how the upload ended there, if it did.
 fn boundary(r: &mut Renderer) -> Option<PagesStep> {
     r.step_seen.set(Some(true));
     let out = r.upload_boundary_within(Duration::ZERO, &mut || false, None);
@@ -42,7 +30,6 @@ fn boundary(r: &mut Renderer) -> Option<PagesStep> {
     out.pages
 }
 
-/// Boundaries until the upload ends: the steps written and its end.
 fn until_end(r: &mut Renderer) -> (usize, PagesStep) {
     let before = r.step_submits.get();
     for _ in 0..10_000 {
@@ -53,7 +40,6 @@ fn until_end(r: &mut Renderer) -> (usize, PagesStep) {
     panic!("the upload never ended");
 }
 
-/// The result kind's committed pages, by id.
 fn installed(r: &Renderer) -> Option<skin_model::AtlasId> {
     r.installed_pages(ScreenKind::Result).map(|p| p.id())
 }
@@ -62,10 +48,6 @@ fn pages(b: &crate::SkinBundle) -> &Arc<PackedPages> {
     b.atlas_pages()
 }
 
-/// V15: begun, the pages are charged and their array created with
-/// nothing written; each boundary writes one step; the boundary that sees
-/// the last complete reports it written, and nothing is installed until
-/// the owner publishes it, which makes it the pages-only installation.
 #[test]
 fn an_upload_steps_and_installs_only_at_its_publication() {
     let (mut r, [a, _], _dirs) = fixture();
@@ -85,8 +67,6 @@ fn an_upload_steps_and_installs_only_at_its_publication() {
     assert!(boundary(&mut r).is_none(), "nothing left to report");
 }
 
-/// V10g's guard: a begin of the committed pages takes nothing: no
-/// release, no array, nothing in hand.
 #[test]
 fn a_begin_of_the_installed_pages_takes_nothing() {
     let (mut r, [a, _], _dirs) = fixture();
@@ -100,8 +80,6 @@ fn a_begin_of_the_installed_pages_takes_nothing() {
     assert_eq!(installed(&r), Some(p.id()));
 }
 
-/// V16a: the begin releases the earlier installation, which a withdrawal
-/// does not restore; the partial array retires beside it.
 #[test]
 fn a_withdrawal_after_the_begin_keeps_the_release_and_retires_the_array() {
     let (mut r, [a, b], _dirs) = fixture();
@@ -123,8 +101,6 @@ fn a_withdrawal_after_the_begin_keeps_the_release_and_retires_the_array() {
     );
 }
 
-/// §5.3: the play staging's begin, commit and discard never touch the
-/// upload in hand.
 #[test]
 fn a_play_staging_leaves_the_upload() {
     let (mut r, [a, b], _dirs) = fixture();
@@ -141,8 +117,6 @@ fn a_play_staging_leaves_the_upload() {
     assert_eq!(installed(&r), Some(pages(&b).id()));
 }
 
-/// §5.3: the result kind's own operations withdraw the upload first,
-/// reported at the next boundary.
 #[test]
 fn the_result_kinds_own_operations_withdraw_it() {
     let (mut r, [a, b], _dirs) = fixture();
@@ -159,8 +133,6 @@ fn the_result_kinds_own_operations_withdraw_it() {
     assert_eq!(installed(&r), None);
 }
 
-/// Failure: a refused step retires the upload and is reported refused;
-/// nothing is installed.
 #[test]
 fn a_refused_step_ends_the_upload() {
     let (mut r, [_, b], _dirs) = fixture();
@@ -179,12 +151,6 @@ fn a_refused_step_ends_the_upload() {
     assert_eq!(r.publish_pages(), None);
 }
 
-/// H4 (r1): a pages begin is admitted beside another kind's staging as
-/// that staging's commit would leave it. The selection stated 656 Mi and
-/// play staging an array stated 240 Mi, unwritten: counted as committed
-/// alone the pages would fit (656 Mi and the pages); with the staging
-/// counted the sum is 896 Mi and the pages, past the limit, and the begin
-/// is refused with nothing left in hand.
 #[test]
 fn a_pages_begin_counts_the_staged_play_array() {
     const MI: u64 = 1 << 20;
@@ -223,11 +189,6 @@ fn a_pages_begin_counts_the_staged_play_array() {
     assert_eq!(r.pages_in_hand(), None);
 }
 
-/// H4 (r1): the memory witness counts the pages upload in hand, its array
-/// and text cache, in its total, until its publication moves them to the
-/// result's.
-// Revert: `pages_upload` left out of `MemoryWitness::total` -> "in the
-// total".
 #[test]
 fn the_witness_counts_the_upload_in_hand() {
     let (mut r, [a, _], _dirs) = fixture();
@@ -254,14 +215,6 @@ fn the_witness_counts_the_upload_in_hand() {
     assert!(published.result_atlas > 0);
 }
 
-/// M3 (r2): play's admission counted at the larger of its committed
-/// charge and its staged candidate's. The selection stated 430 Mi (less
-/// the pages' own texels, so the pages count as 250 Mi), play committed at
-/// 120 Mi and staging a candidate stated 240 Mi: 430 + 240 + 250 = 920 Mi
-/// is refused against 896 Mi; the control, play's candidate not staged,
-/// is 430 + 120 + 250 = 800 Mi and begins.
-// Revert: `pending_charge` dropped from the other kinds' charge -> the
-// refused case begins: "920 Mi admitted".
 #[test]
 fn a_pages_begin_counts_play_at_its_larger_charge() {
     const MI: u64 = 1 << 20;
@@ -291,8 +244,6 @@ fn a_pages_begin_counts_play_at_its_larger_charge() {
             let input = crate::test_common::attempt(&r, &chart, &ctx);
             assert_eq!(r.stage_stepped(&candidate, &input, 3).unwrap(), None);
         }
-        // The pages count as 250 Mi: the selection's statement carries the
-        // rest, stated once play's candidate is staged.
         r.state_charge(&a, 430 * MI + 250 * MI - pages_mi);
         if staged {
             let e = r.begin_pages(p, 1).unwrap_err();
@@ -311,12 +262,6 @@ fn a_pages_begin_counts_play_at_its_larger_charge() {
     }
 }
 
-/// M4 (r2): the witness counts the queue's staging of the pages upload as
-/// its outstanding submission: nothing before a step, the step's bytes
-/// while its completion is unseen, nothing once it is seen; never the
-/// whole payload.
-// Revert: the whole payload's staged bytes counted again
-// (`upload_bytes()` in `pages_upload`) -> "before its first step".
 #[test]
 fn the_witness_counts_the_pages_step_in_flight() {
     let (mut r, [a, _], _dirs) = fixture();
@@ -339,11 +284,6 @@ fn the_witness_counts_the_pages_step_in_flight() {
     assert_eq!(r.memory().pages_upload, base, "its step seen complete");
 }
 
-/// H2 (r2): a pages begin while play's staging has a step in flight
-/// creates its array with nothing written or submitted; its
-/// initialization is written by its own steps, after play's.
-// Revert: the initialization written at creation (`make` writing whatever
-// `whole`) -> "the begin queued writes".
 #[test]
 fn a_pages_begin_writes_nothing_beside_a_step_in_flight() {
     let (mut r, [_, b], _dirs) = fixture();

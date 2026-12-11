@@ -1,13 +1,5 @@
-//! Offscreen frame pacing (design.md "Headless runs"): nothing paces an
-//! offscreen target's frames, so the renderer keeps at most one submitted
-//! frame whose GPU work is not known to be done, as a swap chain's frame
-//! latency bounds a window's. The bookkeeping is apart from wgpu, so tests
-//! drive completion and timeouts directly. It runs with every offscreen
-//! frame, play frames included.
-
 #![deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
 
-/// The offscreen frame left pending on the GPU, of submission index `I`.
 #[derive(Debug)]
 pub(crate) struct Pacer<I> {
     pending: Option<I>,
@@ -20,11 +12,6 @@ impl<I> Default for Pacer<I> {
 }
 
 impl<I> Pacer<I> {
-    /// Whether the next frame may be submitted: with a frame pending, only
-    /// once `wait` (a bounded wait for its GPU work) says it is done; then
-    /// nothing is pending. A frame not done within the wait stays pending
-    /// and the next frame is skipped, so however slow the GPU, frames
-    /// never queue up behind it.
     pub(crate) fn admit(&mut self, wait: impl FnOnce(&I) -> bool) -> bool {
         match &self.pending {
             None => true,
@@ -36,8 +23,6 @@ impl<I> Pacer<I> {
         }
     }
 
-    /// A frame of `index` was submitted after [`admit`](Self::admit) let
-    /// it.
     pub(crate) fn submitted(&mut self, index: I) {
         self.pending = Some(index);
     }
@@ -47,19 +32,13 @@ impl<I> Pacer<I> {
 mod tests {
     use super::Pacer;
 
-    /// A GPU that takes `slow` admissions' waits to finish each frame:
-    /// over many frames, frames submitted never run ahead of frames done
-    /// by more than one, and a frame is skipped, never queued, while one
-    /// is pending.
     fn run(slow: u32) {
         let mut pacer = Pacer::default();
         let (mut submitted, mut done, mut skipped) = (0_u32, 0_u32, 0_u32);
-        // Waits the pending frame has had, and the frame it is.
         let mut waits = 0;
         for _ in 0..1_000 {
             let admitted = pacer.admit(|&index: &u32| {
                 waits += 1;
-                // Each wait times out until the GPU is done with it.
                 let finished = waits >= slow;
                 if finished {
                     assert_eq!(index, submitted, "waits for the last frame");
@@ -95,8 +74,6 @@ mod tests {
         run(7);
     }
 
-    /// A pending frame stays pending across timed-out waits, and the next
-    /// frame goes once it is done.
     #[test]
     fn a_timed_out_frame_stays_pending() {
         let mut pacer = Pacer::default();

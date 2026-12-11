@@ -1,11 +1,3 @@
-//! The BGA array on the GPU (design.md "Rendering and Skins", BGA): the
-//! pictures written to the array draw where a play skin's `bga` element
-//! is; the layer's black is transparent, so the base shows through it;
-//! and each channel's absence draws as its own: a base with no picture
-//! the black placeholder, a layer or poor picture nothing. A video id
-//! draws its chart movie slot's frame, opaque on the layer too, and a lost
-//! chart video draws every destination opaque black.
-
 mod common;
 mod decl_support;
 
@@ -22,21 +14,16 @@ const BLACK: [u8; 3] = [0; 3];
 const GREEN: [u8; 3] = [0, 255, 0];
 const BLUE: [u8; 3] = [0, 0, 255];
 
-/// A picture's side in the array.
 const SIDE: u32 = 64;
 
-/// The pixel at `(dx, dy)` of [`BGA_RECT`]'s size, from its top left.
 fn at(pixels: &[u8], (dx, dy): (u32, u32)) -> [u8; 3] {
     let [x, y, ..] = BGA_RECT.map(|v| u32::try_from(v).unwrap());
     common::rgb_at(pixels, 1_920, (x + dx, y + dy))
 }
 
-/// The left and right halves' middles.
 const LEFT: (u32, u32) = (100, 200);
 const RIGHT: (u32, u32) = (300, 200);
 
-/// Picture `i`'s cell, `SIDE` square, at `SIDE + 2` texels' stride along
-/// page 0's top: its left half `left`, its right half `right` (opaque).
 fn write(
     r: &mut render::Renderer,
     key: skin_model::bga::BgaKey,
@@ -65,13 +52,8 @@ fn write(
     })
 }
 
-/// A time slice of none: one step at a boundary, so the tests see each
-/// step (the slice's own test is a unit test on a test clock).
 const ONE_STEP: std::time::Duration = std::time::Duration::ZERO;
 
-/// Hands `cells` to `r` for the array `key` names and steps its frame
-/// boundaries, a step at each, until the batch ends; the boundaries it
-/// took.
 fn upload(
     r: &mut render::Renderer,
     key: skin_model::bga::BgaKey,
@@ -112,13 +94,10 @@ fn chart(bga: ChartBga) -> Chart {
     c
 }
 
-/// A renderer drawing `chart` under a white image with the BGA over it.
 fn renderer(dir: &std::path::Path, chart: &Chart) -> render::Renderer {
     renderer_of(dir, chart, false)
 }
 
-/// As [`renderer`], with a second BGA destination when `second`
-/// ([`Look::bga_second`]).
 fn renderer_of(dir: &std::path::Path, chart: &Chart, second: bool) -> render::Renderer {
     let mut r = common::offscreen(1_920, 1_080);
     let look = Look {
@@ -135,7 +114,6 @@ fn renderer_of(dir: &std::path::Path, chart: &Chart, second: bool) -> render::Re
     r
 }
 
-/// The frame at chart time `ms`, judging `effects` in it.
 fn frame(r: &mut render::Renderer, ms: i64, effects: &[eval::JudgeEvent]) -> Vec<u8> {
     let v = view(0, 0);
     r.frame(&input(&v, TimeUs(ms * 1_000), TimeUs(0), effects))
@@ -157,22 +135,18 @@ fn black_layer_lets_the_base_through() {
     );
     let mut r = renderer(dir.path(), &c);
     let key = r.begin_bga(1).unwrap();
-    // The base all blue; the layer black on its left, green on its right.
     let base = write(&mut r, key, 0, BLUE, BLUE);
     let layer = write(&mut r, key, 1, BLACK, GREEN);
     r.publish_bga(Some(key), vec![base, layer]).unwrap();
     let p = frame(&mut r, 100, &[]);
     assert_eq!(at(&p, LEFT), BLUE, "the layer's black is transparent");
     assert_eq!(at(&p, RIGHT), GREEN);
-    // Outside the BGA, the image under it.
     assert_eq!(common::rgb_at(&p, 1_920, (50, 50)), WHITE);
 }
 
 #[test]
 fn absent_pictures_draw_per_channel() {
     let dir = tempfile::tempdir().unwrap();
-    // Base 0 then base 1 from 1 000 ms; layer 2 throughout; a poor
-    // sequence of picture 3 at 0 ms.
     let c = chart(
         ChartBga::new(
             (1..=4).map(image).collect(),
@@ -193,14 +167,10 @@ fn absent_pictures_draw_per_channel() {
         vec![base, BgaEntry::Absent, BgaEntry::Absent, BgaEntry::Absent],
     )
     .unwrap();
-    // An absent layer draws nothing over a present base.
     let p = frame(&mut r, 500, &[]);
     assert_eq!((at(&p, LEFT), at(&p, RIGHT)), (BLUE, BLUE));
-    // An absent base draws the black placeholder.
     let p = frame(&mut r, 1_500, &[]);
     assert_eq!((at(&p, LEFT), at(&p, RIGHT)), (BLACK, BLACK));
-    // An absent poor picture draws nothing in the miss window: the image
-    // under the BGA shows.
     let poor = eval::JudgeEvent {
         seq: 1,
         time: TimeUs(1_600_000),
@@ -213,14 +183,11 @@ fn absent_pictures_draw_per_channel() {
     };
     let p = frame(&mut r, 1_600, &[poor]);
     assert_eq!((at(&p, LEFT), at(&p, RIGHT)), (WHITE, WHITE));
-    // Published with no array, every picture is absent: the placeholder.
     r.publish_bga(None, vec![BgaEntry::Absent; 4]).unwrap();
     let p = frame(&mut r, 500, &[]);
     assert_eq!((at(&p, LEFT), at(&p, RIGHT)), (BLACK, BLACK));
 }
 
-/// A 2 046² picture's cell, its top half blue and its bottom half green,
-/// at page 0's top left.
 fn large_cell() -> (CellPlace, Vec<u8>) {
     let place = CellPlace {
         page: 0,
@@ -237,11 +204,6 @@ fn large_cell() -> (CellPlace, Vec<u8>) {
     (place, texels)
 }
 
-/// A batch is written at frame boundaries, at most `UPLOAD_WRITE`
-/// bytes at each (design.md "Memory Budget"): a 2 046² picture, whose
-/// cell's 16 MiB are four budgets, ends no sooner than its fourth boundary
-/// and draws whole, its last rows included; four cells of a budget each
-/// are written at most one a boundary, each dropped once written.
 #[test]
 fn a_batch_is_written_a_budget_at_a_boundary() {
     assert_eq!(render::UPLOAD_WRITE, 4 << 20);
@@ -277,9 +239,6 @@ fn a_batch_is_written_a_budget_at_a_boundary() {
     let p = frame(&mut r, 100, &[]);
     assert_eq!(at(&p, (200, 10)), BLUE);
     assert_eq!(at(&p, (200, 390)), GREEN, "the last rows written");
-    // Four 1 022² pictures, each cell a whole budget (1 024 rows of 4 KiB):
-    // a boundary writes one cell or, while the last step is in flight,
-    // nothing, and each cell's bytes are dropped once written.
     let quarter = u64::try_from(1_024 * 1_024 * 4).unwrap();
     let cells = (0..4)
         .map(|i| {
@@ -307,9 +266,6 @@ fn a_batch_is_written_a_budget_at_a_boundary() {
     assert_eq!(left, 0, "every cell written");
 }
 
-/// A batch whose array is replaced while it is written ends stale at the
-/// next boundary, dropped; a cell off its page is refused before anything
-/// is taken in hand.
 #[test]
 fn a_batch_whose_array_is_replaced_ends_stale() {
     let dir = tempfile::tempdir().unwrap();
@@ -349,8 +305,6 @@ fn a_batch_whose_array_is_replaced_ends_stale() {
     assert_eq!(r.bga_boundary_within(ONE_STEP), render::BgaStep::Idle);
 }
 
-/// Writes a 64×64 frame into movie slot `slot`'s planes, its left half of
-/// Y'CbCr `left` and its right half of `right` (limited range).
 fn movie(r: &mut render::Renderer, slot: u32, left: [u8; 3], right: [u8; 3]) -> MovieShow {
     r.video_reserve(slot, 64, 64);
     let whole = r.video_write_with(slot, 64, 64, |sink, [luma, chroma]| {
@@ -387,11 +341,9 @@ fn movie(r: &mut render::Renderer, slot: u32, left: [u8; 3], right: [u8; 3]) -> 
     }
 }
 
-/// Black and white, limited range.
 const Y_BLACK: [u8; 3] = [16, 128, 128];
 const Y_WHITE: [u8; 3] = [235, 128, 128];
 
-/// Asserts `got` is within 2 levels of `want` in each channel.
 #[track_caller]
 fn near(got: [u8; 3], want: [u8; 3], what: &str) {
     let off = got
@@ -403,9 +355,6 @@ fn near(got: [u8; 3], want: [u8; 3], what: &str) {
     assert!(off <= 2, "{what}: {got:?} against {want:?}");
 }
 
-/// A layer that shows a video frame is opaque (design.md "Rendering and
-/// Skins", BGA): the frame's black covers the base, where a layer
-/// picture's black in the same place lets the base through.
 // Source: SF-024
 #[test]
 fn a_layer_video_is_opaque_over_the_base() {
@@ -438,10 +387,6 @@ fn a_layer_video_is_opaque_over_the_base() {
     assert_eq!(at(&p, RIGHT), GREEN);
 }
 
-/// A chart whose names resolve to videos alone publishes its table with
-/// no array (design.md "Rendering and Skins", BGA): its base video still
-/// draws its slot's frame, which reads back, where a picture of a table
-/// with no array is absent.
 #[test]
 fn a_video_only_table_with_no_array_draws_its_frame() {
     let dir = tempfile::tempdir().unwrap();
@@ -463,17 +408,11 @@ fn a_video_only_table_with_no_array_draws_its_frame() {
     let p = frame(&mut r, 100, &[]);
     near(at(&p, LEFT), WHITE, "the video's white half");
     near(at(&p, RIGHT), BLACK, "the video's black half");
-    // Nothing to show: the base's placeholder.
     r.set_play_movies(MovieShows::default());
     let p = frame(&mut r, 200, &[]);
     assert_eq!((at(&p, LEFT), at(&p, RIGHT)), (BLACK, BLACK));
 }
 
-/// A lost chart video draws every `bga` destination opaque black over its
-/// whole rect (design.md "Rendering and Skins", BGA), whatever its colour
-/// and blend: the first alpha-blended, the second additive, tinted and at
-/// half alpha, each over white beside the other, with a base, a layer and
-/// a poor picture of their own colours under the loss.
 #[test]
 fn a_lost_panel_is_black_over_every_destination() {
     let dir = tempfile::tempdir().unwrap();
@@ -505,8 +444,6 @@ fn a_lost_panel_is_black_over_every_destination() {
             (x + w / 2, y + h / 2),
         ]
     };
-    // Shown first: the panel's own colours over the alpha destination,
-    // and the additive one's over white.
     let p = frame(&mut r, 100, &[]);
     assert_eq!(at(&p, LEFT), GREEN, "the layer before the loss");
     let mut shows = MovieShows::default();
@@ -533,7 +470,6 @@ fn a_lost_panel_is_black_over_every_destination() {
                 );
             }
         }
-        // Between and beside them, the image.
         for xy in [(530, 250), (880, 250)] {
             assert_eq!(common::rgb_at(&p, 1_920, xy), WHITE, "{xy:?}, {ms} ms");
         }

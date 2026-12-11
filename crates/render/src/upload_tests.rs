@@ -1,16 +1,3 @@
-//! The uploader's staging steps on WARP (design.md "Memory Budget", the
-//! uploader): a staging with its own array is created with nothing
-//! written, and answers ready only after its last step's completion, its
-//! initialization and pages written in atlas steps of writes of at most
-//! 4 MiB under one submission, at most 32 MiB a step; a hold's bound read
-//! before each write closes a step with the writes it has; a step refused,
-//! or the device lost, retires the staging, reports its one end and
-//! answers its request with the refusal.
-//!
-//! The fixture is one 3 500² cell on a 3 584-texel page: 49 MiB at level
-//! 0 and 16 MiB below, 19 page writes of at most 4 MiB after the
-//! initialization's, so three steps.
-
 use std::time::Duration;
 
 use bms_model::Chart;
@@ -23,15 +10,9 @@ use crate::test_decl::{Look, solid_bundle};
 const W: u32 = 1_920;
 const H: u32 = 1_080;
 const GREEN: [u8; 4] = [0, 255, 0, 255];
-/// The left half's top and bottom, which sample the cell's first and last
-/// rows: a page written only in part leaves the bottom unwritten.
 const TOP: (u32, u32) = (480, 60);
 const BOTTOM: (u32, u32) = (480, 1_020);
 
-/// The bytes each write of `b`'s array stages, in order: its
-/// initialization (the built-in atlas, then a zero texel at each level of
-/// each kept layer), then its pages' bands of at most 4 MiB, level by
-/// level.
 fn write_sizes(b: &render::SkinBundle) -> Vec<u64> {
     use crate::text_upload::padded;
     let pages = b.atlas_pages();
@@ -54,9 +35,6 @@ fn write_sizes(b: &render::SkinBundle) -> Vec<u64> {
     sizes
 }
 
-/// The writes of each atlas step for `sizes` in order, by the step's
-/// rule: the first always, each later one while the step's bytes with it
-/// stay within 32 MiB.
 fn steps_of(sizes: &[u64]) -> Vec<u64> {
     let mut steps = Vec::new();
     let (mut n, mut bytes) = (0_u64, 0_u64);
@@ -78,14 +56,12 @@ fn chart() -> Chart {
     ChartBuilder::new(120_000).build().unwrap()
 }
 
-/// The fixture's bundle on `r`'s device.
 fn big(r: &Renderer) -> std::sync::Arc<render::SkinBundle> {
     let b = solid_bundle(r, &Look::left(GREEN), [3_500, 3_500]);
     assert_eq!(b.side(), 3_584);
     b
 }
 
-/// The left half's colour at its top and bottom after a play frame.
 fn colours(r: &mut Renderer) -> ([u8; 3], [u8; 3]) {
     let v = view(0, 0);
     let timing = r.frame(&input(&v, TimeUs(0), TimeUs(0), &[])).unwrap();
@@ -94,10 +70,6 @@ fn colours(r: &mut Renderer) -> ([u8; 3], [u8; 3]) {
     (rgb_at(&pixels, W, TOP), rgb_at(&pixels, W, BOTTOM))
 }
 
-/// M3: a staging's atlas steps stop at the boundary's slice: each step's
-/// completion seen at once and each step moving the slice clock 500 µs, a
-/// 501 µs slice takes two of the fixture's three steps (the second begun
-/// at 500 µs, none at 1 000 µs), and the next boundary the third.
 #[test]
 fn a_staging_s_steps_stop_at_the_slice() {
     let mut r = offscreen(W, H);
@@ -123,9 +95,6 @@ fn a_staging_s_steps_stop_at_the_slice() {
     );
 }
 
-/// A staging asked again answers `None` until the boundary that sees its
-/// last step's completion, and ready from then on; nothing of it commits
-/// or draws before (V2).
 #[test]
 fn a_staging_answers_ready_only_after_its_last_step() {
     let mut r = offscreen(W, H);
@@ -182,13 +151,6 @@ fn a_staging_answers_ready_only_after_its_last_step() {
     );
 }
 
-/// One boundary with time for every step, each completion seen at once:
-/// atlas steps under one submission each, a write joining its step only
-/// while the step's bytes stay within 32 MiB, the initialization's writes
-/// first, so the array's writes go over in three submissions.
-// Revert: a step's bound counted in writes again (eight a step whatever
-// their bytes) -> the first step takes the initialization and eight
-// bands, past 32 MiB.
 #[test]
 fn an_atlas_step_stays_within_its_bytes_under_one_submission() {
     let mut r = offscreen(W, H);
@@ -213,9 +175,6 @@ fn an_atlas_step_stays_within_its_bytes_under_one_submission() {
     );
 }
 
-/// A hold's bound reached inside a step closes it with the writes it has,
-/// submitted with its completion registered; nothing more is written in
-/// that boundary, and the next boundary writes the rest.
 #[test]
 fn the_holds_bound_closes_a_step_with_its_writes() {
     let mut r = offscreen(W, H);
@@ -227,10 +186,7 @@ fn the_holds_bound_closes_a_step_with_its_writes() {
         None
     );
     let sizes = write_sizes(&b);
-    // Its completion withheld: the step stays in flight.
     r.step_seen.set(Some(false));
-    // Read before the step and immediately before each write: the bound
-    // passes at the fifth look, before the step's fourth write.
     let mut looks = 0;
     let up = r.upload_boundary_within(
         Duration::from_secs(60),
@@ -245,7 +201,6 @@ fn the_holds_bound_closes_a_step_with_its_writes() {
     assert!(r.step.is_some(), "its completion registered");
     assert_eq!(up.staged, None);
     r.step_seen.set(Some(true));
-    // Past the bound before the first write: nothing written at all.
     let writes = r.queue_writes();
     let _ = r.upload_boundary_within(Duration::from_secs(60), &mut || true, None);
     assert_eq!(r.step_submits.get(), 1, "no write past the bound");
@@ -258,12 +213,6 @@ fn the_holds_bound_closes_a_step_with_its_writes() {
     assert!(matches!(up.staged, Some(crate::StagingEnd::Ready(_))));
 }
 
-/// A refusal at a step ends the staging: its array retires into the
-/// entry it reserved, nothing is staged, the boundary reports its one end
-/// (the event a waiting preparation is asked again on), and its request
-/// asked again answers the refusal once.
-// Revert: the refusal not reported (`out.staged` left `None` when a
-// step retired the staging) -> "its one end reported".
 #[test]
 fn a_refused_step_retires_the_staging_and_answers_its_request() {
     fn refuse(gpu: &crate::gpu::Gpu) {
@@ -307,11 +256,6 @@ fn a_refused_step_retires_the_staging_and_answers_its_request() {
     ));
 }
 
-/// M1: a text band is at most one write of padded bytes, at least one row:
-/// a 2 048-texel level of 1 024 rows (8 MiB) takes two bands of 512, a
-/// row wider than a write goes alone.
-// Revert: one band a level (`band_rows` answering `left`) -> "8 MiB in
-// one band".
 #[test]
 fn a_text_band_is_at_most_one_write() {
     use crate::text_upload::{band_rows, padded};
@@ -325,13 +269,6 @@ fn a_text_band_is_at_most_one_write() {
     }
 }
 
-/// H2 (r2): a stepped staging's array is created with nothing written:
-/// its creation queues no write; a boundary whose gate refuses every
-/// write writes nothing; the first write admitted is its initialization's
-/// (the built-in atlas in layer 0), through the uploader.
-// Revert: the initialization written at creation again (`make` writing
-// the built-in atlas and the zero texels whatever `whole`) -> "the
-// creation queued writes".
 #[test]
 fn a_stepped_creation_writes_nothing_until_a_boundary_admits_it() {
     let mut r = offscreen(W, H);
@@ -368,12 +305,6 @@ fn a_stepped_creation_writes_nothing_until_a_boundary_admits_it() {
     );
 }
 
-/// H1 (r2): the device lost while a staging steps ends it at the next
-/// boundary with its one end reported, and its request asked again
-/// answers the loss: a waiting preparation is never left without an
-/// answer.
-// Revert: the loss not ending the staging (the `gpu.lost()` branch only
-// breaking) -> "its end reported on the loss".
 #[test]
 fn a_lost_device_ends_a_staging_with_its_one_end() {
     let mut r = offscreen(W, H);

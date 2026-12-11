@@ -1,8 +1,3 @@
-//! One frame's presentation (design.md "Play readouts"): the lanes and
-//! the readouts both skins draw, made from one presentation snapshot and
-//! the chart's tempos by the exact projections
-//! ([`game::readouts::project`]). Allocation-free.
-
 #![deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
 
 use bms_model::{Speed, Tempo, TempoMeta};
@@ -15,17 +10,6 @@ use skin_model::{
 
 use crate::cover_settings;
 
-/// The lanes and the readouts of `snapshot` at the chart's own (1×) tempo
-/// `current_bpm` at the display head and its `references`, played at
-/// `speed`; `None` where unknown. With `same_attempt` false the snapshot
-/// belongs to another attempt's presentation: the gain and every value
-/// that depends on it (the source hi-speed, the durations and their
-/// variants, the native duration) are unavailable, while the covers, the
-/// settings and `adjusting` are the snapshot's.
-///
-/// The lanes carry the gain `H`, or `None` where it is unknown or outside
-/// the gain's range, and the effective covers: each configured amount
-/// while its cover is on, 0 while it is off.
 #[must_use]
 pub fn frame(
     snapshot: &PresentationSnapshot,
@@ -62,13 +46,6 @@ pub fn frame(
     (lanes, readouts)
 }
 
-/// A loading frame's speed readouts (design.md "Rendering and Skins", the
-/// loading frame's speed readouts): `snapshot` projected with the `H` the
-/// attempt's preparation sets at the chosen chart's `tempo`, its original
-/// tempos and the speed the lifetime plays it at, and its MAIN tempo
-/// `main` where known ([`game::readouts::project_loading`]), with the
-/// chart's original range `bpm_range`. Without a snapshot only the tempo
-/// is known. Allocates nothing.
 #[must_use]
 pub fn loading(
     snapshot: Option<&PresentationSnapshot>,
@@ -95,11 +72,6 @@ pub fn loading(
     }
 }
 
-/// The speed policy's hi-speed fix in `snapshot`, as the selection screen
-/// numbers it (`skin_model::select`'s `settings.fix_hispeed`): 0 Classic;
-/// Floating 1 from the start tempo, 2 the maximum, 3 the main and 4 the
-/// minimum. The live snapshot's, so a change during play would show at
-/// once (design.md "Play readouts").
 #[must_use]
 pub const fn fix_hispeed(snapshot: &PresentationSnapshot) -> u8 {
     let h = snapshot.options.hispeed();
@@ -114,7 +86,6 @@ pub const fn fix_hispeed(snapshot: &PresentationSnapshot) -> u8 {
     }
 }
 
-/// `r` ms as the model's exact duration.
 fn duration(r: Ratio) -> DurationRatio {
     DurationRatio {
         numerator: u128::from(r.num()),
@@ -168,8 +139,6 @@ mod tests {
         native_values(lanes, r).unwrap().duration
     }
 
-    /// 150 BPM at H 3.2 with no cover: 500 ms, green 300; the source
-    /// hi-speed is H itself.
     #[test]
     fn h_3_2_at_150_bpm_is_500_ms_and_green_300() {
         let s = snapshot(Ratio::new(16, 5), Covers::default(), false);
@@ -194,9 +163,6 @@ mod tests {
         assert!(r.duration_variants.iter().all(Option::is_some));
     }
 
-    /// LIFT 1000 leaves no field: the source hi-speed and every duration
-    /// variant are unavailable, the native duration is 0 and the whites
-    /// stay (design §7.1).
     #[test]
     fn lift_1000_leaves_no_field() {
         let covers = Covers {
@@ -223,8 +189,6 @@ mod tests {
         );
     }
 
-    /// Full SUDDEN+ at H 0.01: 0 ms covered, the uncovered variant 160 000
-    /// ms (design §7.2).
     #[test]
     fn full_sudden_projects_zero_and_the_uncovered_variant() {
         let covers = Covers {
@@ -246,15 +210,10 @@ mod tests {
         assert_eq!(rest, [None; 6], "no references");
     }
 
-    /// C2: the hi-speed fix follows the snapshot's speed policy as the
-    /// selection screen numbers it: Classic 0, then Floating from the
-    /// start, maximum, main and minimum tempos 1 to 4, whatever the
-    /// attempt.
     #[test]
     fn the_hispeed_fix_follows_the_snapshot_s_policy() {
         let classic = HiSpeedSettings {
             mode: SpeedMode::Classic,
-            // A reference Classic ignores.
             reference: HiSpeedReference::Main,
             ..HiSpeedSettings::default()
         };
@@ -298,8 +257,6 @@ mod tests {
         }
     }
 
-    /// A snapshot of another attempt keeps its covers and `adjusting` but
-    /// gives no gain and nothing that depends on it.
     #[test]
     fn another_attempts_snapshot_has_no_gain() {
         let covers = Covers {

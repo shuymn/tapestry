@@ -1,9 +1,3 @@
-//! The window target on WARP: the swap chain (FIFO, one frame of latency,
-//! the waitable object left to the caller) takes frames, and a window has
-//! nothing to read back. Ignored by default: a swap chain needs an
-//! interactive desktop, which a service session (such as a CI runner) may
-//! not have. Run it with `--ignored` on the development PC.
-
 mod common;
 
 use std::num::NonZeroIsize;
@@ -21,7 +15,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::w;
 
-/// A borderless popup, destroyed on drop.
 struct Popup(HWND);
 
 impl Popup {
@@ -60,7 +53,6 @@ impl Drop for Popup {
     }
 }
 
-/// The window's handle, for wgpu.
 struct Handle(NonZeroIsize);
 
 impl HasWindowHandle for Handle {
@@ -116,12 +108,9 @@ fn window_target_presents_and_reads_back_nothing() {
     drop(popup);
 }
 
-/// A copied frame's number and the present counts before and after it.
 #[cfg(feature = "dev-tools")]
 type Presented = (usize, Option<u32>, Option<u32>);
 
-/// A selection skin's bundle for `r` drawing `rgba` over the canvas's left
-/// half (0, 0, 960, 1080).
 #[cfg(feature = "dev-tools")]
 fn left_selection(r: &Renderer, rgba: [u8; 4]) -> std::sync::Arc<render::SkinBundle> {
     use skin_model::{
@@ -183,13 +172,9 @@ fn left_selection(r: &Renderer, rgba: [u8; 4]) -> std::sync::Arc<render::SkinBun
     )
 }
 
-/// A tap that asks for the frames whose numbers it is given, whatever their
-/// kind, and keeps the kind it is told of each frame and what the renderer
-/// hands it.
 #[cfg(feature = "dev-tools")]
 #[derive(Default)]
 struct Tap {
-    /// The frame being drawn.
     frame: std::sync::atomic::AtomicUsize,
     want: std::sync::Mutex<Vec<usize>>,
     kinds: std::sync::Mutex<Vec<(usize, bool)>>,
@@ -214,15 +199,6 @@ impl render::PresentTap for Tap {
     }
 }
 
-/// A present tap on a real DX12 swap chain (the high-performance adapter,
-/// then WARP) copies exactly the selection frame it is drawn into: each
-/// selection frame fills the window's left half with its own colour, and
-/// each copy, of two successive frames and a later one, holds that frame's
-/// colour across the left half at the window's size, with the chain's
-/// present counts before and after its present, each advancing, each after
-/// the one before. A frame the tap does not want is not copied, and
-/// neither is a menu frame it wants: the renderer tells the tap each
-/// frame's kind and copies only the selection screen's.
 #[cfg(feature = "dev-tools")]
 #[test]
 #[ignore = "requires an interactive desktop"]
@@ -238,8 +214,6 @@ fn a_present_tap_copies_the_frame_it_presents() {
         let f = u8::try_from(f).unwrap();
         [40 + 20 * f, 200 - 15 * f, 30 + 10 * (f % 7)]
     };
-    // Frame 5 is a menu frame (play's resources), the others selection
-    // frames; the tap asks for 3, 4, 5 and 7.
     const MENU: usize = 5;
     for choice in [AdapterChoice::HighPerformance, AdapterChoice::Warp] {
         let popup = Popup::new(480, 270);
@@ -281,7 +255,6 @@ fn a_present_tap_copies_the_frame_it_presents() {
                 )
                 .unwrap()
             } else {
-                // A selection skin of this frame's colour over the left half.
                 let b = left_selection(&r, [cr, cg, cb, 255]);
                 let token = r
                     .install(ScreenKind::Selection, &b, u64::try_from(f).unwrap() + 1)
@@ -322,7 +295,6 @@ fn a_present_tap_copies_the_frame_it_presents() {
             assert_eq!((frame.width, frame.height), (480, 270), "{choice:?}");
             assert_eq!(frame.rgba.len(), 480 * 270 * 4, "{choice:?}");
             let want = colour(f);
-            // The left half, away from its edge.
             let off: Vec<usize> = frame
                 .rgba
                 .as_chunks::<4>()

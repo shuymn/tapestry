@@ -1,46 +1,20 @@
-//! Development builds: copies of a window's frames as they are presented,
-//! the engine's own screenshot (docs/test-device.md "Run Guard", shots).
-//! A window frame the tap wants is copied from its swap chain image in the
-//! frame's own command buffer, after every pass drew into it and before it
-//! is presented, so the copy holds exactly the pixels handed to the
-//! present; nothing else (another window, the compositor, an older frame)
-//! can be in it.
-
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-/// What a window renderer asks of a tap ([`crate::Renderer::set_present_tap`]).
 pub trait PresentTap: Send + Sync {
-    /// At each window frame acquired, after its passes are encoded: whether
-    /// to copy this frame. `selection` says whether it is a frame of the
-    /// selection screen: only those are copied (a copy allocates its
-    /// readback buffer and pixels, which play's frames never do, design.md
-    /// "Scope of No Allocation"), so a tap refuses a request any
-    /// other frame meets, without allocating.
     fn wanted(&self, selection: bool) -> bool;
-    /// The copied frame was handed to the present: the swap chain's present
-    /// count read from the same chain right before and right after it
-    /// (`None` when a read failed). A present that did not advance the
-    /// count presented nothing.
     fn presented(&self, before: Option<u32>, after: Option<u32>);
-    /// The copied frame's pixels, or why they could not be read.
     fn deliver(&self, frame: Result<PresentFrame, String>);
 }
 
-/// Why a tap was not set ([`crate::Renderer::set_present_tap`]).
 #[derive(Debug, thiserror::Error)]
 pub enum TapError {
-    /// The target has no frames to copy; the renderer is unchanged.
     #[error("{0}")]
     Unsupported(&'static str),
-    /// The surface refused its configuration with copies allowed: the
-    /// renderer must be built again.
     #[error(transparent)]
     Configure(crate::RenderError),
 }
 
-/// A presented frame's pixels: RGBA8 rows from the top, whatever the swap
-/// chain's own channel order, alpha as the frame left it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PresentFrame {
     pub width: u32,
@@ -48,21 +22,13 @@ pub struct PresentFrame {
     pub rgba: Vec<u8>,
 }
 
-/// A window frame's present on the host counter (raw QPC ticks, the
-/// clock a system present trace stamps), read right before and right
-/// after the call that presents it, and the swap chain it was presented
-/// on: a run record joins its presents with that trace's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PresentStamps {
-    /// The counter right before the present call.
     pub pre_qpc: i64,
-    /// The counter right after it returned.
     pub post_qpc: i64,
-    /// The swap chain's interface address.
     pub swap_chain: usize,
 }
 
-/// The host counter now, raw QPC ticks.
 #[must_use]
 #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
 pub fn qpc_now() -> i64 {
@@ -73,11 +39,8 @@ pub fn qpc_now() -> i64 {
     ticks
 }
 
-/// How long a copy may take to be readable once its frame was submitted.
 const COPY_WAIT: Duration = Duration::from_secs(2);
 
-/// A copy of a frame's swap chain image, recorded in the frame's command
-/// buffer.
 pub(crate) struct Copy {
     buffer: wgpu::Buffer,
     width: u32,
@@ -86,8 +49,6 @@ pub(crate) struct Copy {
     bgra: bool,
 }
 
-/// Whether `format` is one a copy can be read from, and whether its channels
-/// are in BGRA order.
 fn order(format: wgpu::TextureFormat) -> Option<bool> {
     match format {
         wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb => Some(true),
@@ -96,12 +57,6 @@ fn order(format: wgpu::TextureFormat) -> Option<bool> {
     }
 }
 
-/// Records in `encoder` the copy of `texture` (`width`×`height`, `format`)
-/// into a new readable buffer.
-///
-/// # Errors
-///
-/// A format a copy is not read from.
 pub(crate) fn record(
     device: &wgpu::Device,
     encoder: &mut wgpu::CommandEncoder,
@@ -143,12 +98,6 @@ pub(crate) fn record(
     })
 }
 
-/// Reads `copy` back once the submission `submitted` that recorded it is
-/// done, within [`COPY_WAIT`].
-///
-/// # Errors
-///
-/// The wait timed out or failed, or the buffer did not map.
 pub(crate) fn read(
     device: &wgpu::Device,
     copy: &Copy,
@@ -208,7 +157,6 @@ pub(crate) fn read(
 mod tests {
     use super::*;
 
-    /// Only 8-bit RGBA and BGRA swap chains are read, each in its own order.
     #[test]
     fn a_copy_reads_only_eight_bit_rgba_or_bgra() {
         assert_eq!(order(wgpu::TextureFormat::Bgra8Unorm), Some(true));

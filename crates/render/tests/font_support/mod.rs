@@ -1,52 +1,32 @@
-//! TrueType fonts written by the tests: just enough tables for the font
-//! libraries (`head`, `hhea`, `maxp`, `hmtx`, `cmap`, `loca`, `glyf`,
-//! `post`, `name`, optionally `OS/2` and a `GSUB` multiple substitution),
-//! every glyph a rectangle or empty, and collections of them.
-
 #![allow(dead_code)]
 
-/// One glyph: its advance and, unless empty, its rectangle (left, bottom,
-/// right, top) in font units.
 #[derive(Clone, Copy, Debug)]
 pub struct Glyph {
     pub advance: u16,
     pub rect: Option<[i16; 4]>,
 }
 
-/// The `OS/2` table a font has.
 #[derive(Clone, Copy, Debug)]
 pub enum Os2 {
-    /// None.
     Absent,
-    /// Version 1: no cap height.
     V1,
-    /// Version 4 with this `sCapHeight`.
     V4 { cap_height: i16 },
 }
 
-/// A font to write.
 #[derive(Clone, Debug)]
 pub struct Spec {
     pub family: String,
     pub upem: u16,
     pub ascender: i16,
     pub descender: i16,
-    /// Glyph 0 is `.notdef`.
     pub glyphs: Vec<Glyph>,
-    /// Characters to glyphs.
     pub cmap: Vec<(char, u16)>,
     pub os2: Os2,
-    /// A multiple substitution under `ccmp`: one glyph into a sequence.
     pub multiple: Option<(u16, Vec<u16>)>,
-    /// Further tables, written as given.
     pub extra: Vec<([u8; 4], Vec<u8>)>,
-    /// A `wght` axis and one glyph's variation along it.
     pub variation: Option<Variation>,
 }
 
-/// A `wght` axis from `min` to `max` with default `default`, along which
-/// `glyph`, a rectangle, has its top raised by `rise` units at `min` (and
-/// in proportion between `min` and `default`).
 #[derive(Clone, Copy, Debug)]
 pub struct Variation {
     pub min: i16,
@@ -56,17 +36,10 @@ pub struct Variation {
     pub rise: i16,
 }
 
-/// The glyph of the font's `n`-th Latin capital (`A` + n) in [`latin`].
 pub const fn capital(n: u16) -> u16 {
     2 + n
 }
 
-/// A Latin face of 1000 units per em, named `family`: `.notdef` a 500 ×
-/// 700 rectangle, the space empty, `A` to `Z` and `a` to `z` rectangles
-/// from 50 units right of the pen on the baseline, each letter 12
-/// (capitals, 700 tall, from 300 wide) or 10 (small letters, 500 tall,
-/// from 250 wide) units wider than the one before and advancing 50 past
-/// its right edge; cap height 700 in `OS/2` version 4.
 pub fn latin(family: &str) -> Spec {
     let mut glyphs = vec![
         Glyph {
@@ -109,8 +82,6 @@ pub fn latin(family: &str) -> Spec {
     }
 }
 
-/// A CJK face named `family`: [`latin`]'s glyphs and `あ` (U+3042) to
-/// `ん` (U+3093), each a 900 × 900 square from -100 advancing 1000.
 pub fn cjk(family: &str) -> Spec {
     let mut s = latin(family);
     for c in '\u{3042}'..='\u{3093}' {
@@ -136,7 +107,6 @@ fn be32(out: &mut Vec<u8>, v: u32) {
     out.extend_from_slice(&v.to_be_bytes());
 }
 
-/// The font `spec` as a TrueType file.
 pub fn build(spec: &Spec) -> Vec<u8> {
     let tables = tables(spec);
     let mut out = Vec::new();
@@ -144,7 +114,6 @@ pub fn build(spec: &Spec) -> Vec<u8> {
     out
 }
 
-/// A collection of `fonts`, face 0 first.
 pub fn collection(fonts: &[Spec]) -> Vec<u8> {
     let header = 12 + 4 * fonts.len();
     let mut out = Vec::new();
@@ -163,8 +132,6 @@ pub fn collection(fonts: &[Spec]) -> Vec<u8> {
     out
 }
 
-/// Writes the table directory and the tables, offsets counted from
-/// `base` bytes before `out`'s start.
 fn directory(out: &mut Vec<u8>, tables: &[([u8; 4], Vec<u8>)], base: usize) {
     let mut tables = tables.to_vec();
     tables.sort_by_key(|t| t.0);
@@ -241,8 +208,6 @@ fn fvar(v: Variation) -> Vec<u8> {
     o
 }
 
-/// One tuple at the axis's minimum for `v.glyph`, applying to all its
-/// points: its four corners and four phantom points, the top two raised.
 fn gvar(v: Variation, n: u16) -> Vec<u8> {
     let mut data = Vec::new();
     be16(&mut data, 0x8001); // shared point numbers, one tuple
@@ -420,7 +385,6 @@ fn os2(spec: &Spec) -> Option<Vec<u8>> {
     Some(o)
 }
 
-/// `loca` (long) and `glyf`.
 fn glyf(spec: &Spec) -> (Vec<u8>, Vec<u8>) {
     let mut loca = Vec::new();
     let mut glyf = Vec::new();
@@ -436,8 +400,6 @@ fn glyf(spec: &Spec) -> (Vec<u8>, Vec<u8>) {
         be16(&mut glyf, 3);
         be16(&mut glyf, 0);
         glyf.extend_from_slice(&[1; 4]);
-        // Counter-clockwise from the bottom left: (l, b), (r, b), (r, t),
-        // (l, t), as deltas.
         for dx in [l, r - l, 0, l - r] {
             bei16(&mut glyf, dx);
         }
@@ -452,10 +414,7 @@ fn glyf(spec: &Spec) -> (Vec<u8>, Vec<u8>) {
     (loca, glyf)
 }
 
-/// A `GSUB` with one `ccmp` feature, for the `DFLT` and `latn` scripts,
-/// whose one lookup replaces glyph `from` with `to`.
 fn gsub(from: u16, to: &[u16]) -> Vec<u8> {
-    // Script list.
     let mut script = Vec::new();
     be16(&mut script, 4); // default LangSys offset
     be16(&mut script, 0); // LangSys count
@@ -471,7 +430,6 @@ fn gsub(from: u16, to: &[u16]) -> Vec<u8> {
         be16(&mut scripts, u16::try_from(first).unwrap());
     }
     scripts.extend_from_slice(&script);
-    // Feature list.
     let mut features = Vec::new();
     be16(&mut features, 1);
     features.extend_from_slice(b"ccmp");
@@ -479,7 +437,6 @@ fn gsub(from: u16, to: &[u16]) -> Vec<u8> {
     be16(&mut features, 0);
     be16(&mut features, 1);
     be16(&mut features, 0);
-    // Lookup list: one type 2 lookup.
     let mut sub = Vec::new();
     be16(&mut sub, 1);
     be16(&mut sub, 8); // coverage

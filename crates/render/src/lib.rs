@@ -1,35 +1,3 @@
-//! The play screen (design.md "Rendering and Skins"): wgpu on DX12 with one
-//! instanced sprite pipeline per blend over an atlas texture array, whose
-//! reserved layer 0 holds an ASCII bitmap font baked in at startup and whose
-//! later layers a skin's pages with their mips ([`AtlasPages`]), and the skin
-//! boundary [`PlaySkin`] with its one implementation, [`SimpleSkin`]. A
-//! frame's sprites are drawn in the order they were pushed, with
-//! premultiplied colour, each run under its clip's scissor, projected from the
-//! skin's canvas onto the target ([`Projection`]).
-//!
-//! [`Renderer`] draws into a borderless window's swap chain (FIFO, one frame
-//! of latency, the render thread waiting on the waitable object itself) or
-//! into an offscreen target that tests read back. Every pipeline is created
-//! and every upload finished in [`Renderer::new`], [`Renderer::load`] and
-//! [`Renderer::install_atlas`], before READY; a new target size is
-//! applied between frames ([`Renderer::resize`]).
-//!
-//! The app's per-frame work, the skin's build into the preallocated
-//! [`SpriteBatch`], the measurement overlay after it from the batch's
-//! reserve, and its staging into [`Instance`]s ([`Staging`]), allocates
-//! nothing. A skin may refuse a frame with the runtime model's
-//! `BuildError`: nothing of it is submitted, and the renderer builds that
-//! skin's attempt no more until it is prepared again.
-//!
-//! Menu screens draw Japanese text with [`text`] and
-//! [`Renderer::menu_frame`], which the play screen never calls.
-//!
-//! [`measure`] holds the pure frame and latency measurement of design.md
-//! "Latency Figures", and [`Renderer::frame_statistics`] reads the swap chain's
-//! DXGI frame statistics it pairs to frames.
-
-// The integration tests' fixtures, shared with the unit tests, which name
-// this crate as they do.
 #[cfg(test)]
 extern crate self as render;
 #[cfg(test)]
@@ -153,7 +121,5 @@ pub use video::{
     FLAG_VIDEO, FLAG_VIDEO_BT601, FLAG_VIDEO_CHROMA_DOWN, FLAG_VIDEO_CHROMA_LEFT,
     FLAG_VIDEO_CHROMA_UP, FLAG_VIDEO_FULL, MAX_MOVIES as VIDEO_MAX_MOVIES, VIDEO_UV, chroma_flags,
 };
-/// The adapter facts [`Gpu::adapter`] gives, for callers without `wgpu`
-/// (dev-tools: a scenario's adapter line and admission).
 #[cfg(feature = "dev-tools")]
 pub use wgpu::{AdapterInfo, DeviceType};

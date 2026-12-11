@@ -1,16 +1,3 @@
-//! A declarative skin's installation on WARP, read back: staged with a
-//! fresh attempt while the installation in use goes on drawing, then
-//! committed whole, its skin, uv table, atlas, clips and capacities
-//! switching together; a staging refused or a commit refused leaving the
-//! installation in use drawing; the installed bundle reused by a later
-//! attempt, which starts fresh; each kind's committed bundle restored on
-//! another renderer from memory alone; and the bytes a replacement holds at its
-//! peak.
-//!
-//! The skins are fixed 1920×1080 canvases on a 1920×1080 target, so canvas
-//! pixels are target pixels. Each bundle draws one solid image over the
-//! whole canvas under its clip 0 ([`decl_support`]).
-
 mod common;
 mod decl_support;
 
@@ -33,7 +20,6 @@ use skin_model::{Atlas, BuildError, GaugeDesc, GaugeLook, ScreenKind, Side, Skin
 const BLACK: [u8; 3] = [0; 3];
 const RED: [u8; 3] = [255, 0, 0];
 const BLUE: [u8; 3] = [0, 0, 255];
-/// The left half's centre and the right half's.
 const LEFT: (u32, u32) = (480, 540);
 const RIGHT: (u32, u32) = (1_440, 540);
 
@@ -41,14 +27,10 @@ fn chart() -> Chart {
     ChartBuilder::new(120_000).build().unwrap()
 }
 
-/// The longest the GPU may take over the frames before a read back. Each
-/// test's frames take milliseconds on WARP; one past this fails here
-/// instead of holding every WARP device in the process until the job's
-/// timeout.
+/// WARP devices in one process wait on each other's work: a frame past this fails here
+/// instead of holding them all until the job's timeout.
 const FRAME_BUDGET: Duration = Duration::from_secs(10);
 
-/// `r`'s read back once its submitted frames finished within
-/// [`FRAME_BUDGET`].
 #[track_caller]
 fn read_back(r: &Renderer) -> Vec<u8> {
     let done = r.gpu().device().poll(wgpu::PollType::Wait {
@@ -59,8 +41,6 @@ fn read_back(r: &Renderer) -> Vec<u8> {
     r.read_back()
 }
 
-/// Draws a frame of the default view and reads it back: its sprites and
-/// the pixels.
 fn frame(r: &mut Renderer) -> (usize, Vec<u8>) {
     let v = view(0, 0);
     let timing = r.frame(&input(&v, TimeUs(0), TimeUs(0), &[])).unwrap();
@@ -69,12 +49,10 @@ fn frame(r: &mut Renderer) -> (usize, Vec<u8>) {
     (timing.sprites, read_back(r))
 }
 
-/// The RGB of pixel `(x, y)` of a 1920-wide read back.
 fn px(pixels: &[u8], point: (u32, u32)) -> [u8; 3] {
     common::rgb_at(pixels, 1_920, point)
 }
 
-/// `pixels` show `left` on the left half and `right` on the right.
 #[track_caller]
 fn halves(pixels: &[u8], left: [u8; 3], right: [u8; 3]) {
     assert_eq!(
@@ -84,7 +62,6 @@ fn halves(pixels: &[u8], left: [u8; 3], right: [u8; 3]) {
     );
 }
 
-/// Stages `b` with a fresh attempt of `chart` for `request`.
 fn stage(
     r: &mut Renderer,
     b: &Arc<SkinBundle>,
@@ -96,15 +73,10 @@ fn stage(
     r.stage(b, &a, request)
 }
 
-/// Red over the left half.
 fn red() -> Look {
     Look::left([255, 0, 0, 255])
 }
 
-/// Blue over the right half, from a 300-texel image (a 384-texel page),
-/// with 9 500 more image elements than one, each over a 10×10 corner: past
-/// [`MAX_SPRITES`], and past the 9 216 instances (with the overlay's
-/// reserve) of the least buffer.
 fn blue() -> Look {
     Look {
         side: 300,
@@ -114,10 +86,6 @@ fn blue() -> Look {
     }
 }
 
-/// A bundle is refused before anything is uploaded when its clip table
-/// lacks a clip the skin draws under, or when its atlas was built for
-/// another layer reservation than the renderer's, whose pages would be
-/// uploaded at the wrong layers.
 #[test]
 fn a_bundle_checks_its_clips_and_its_layers() {
     let dir = tempfile::tempdir().unwrap();
@@ -150,15 +118,11 @@ fn a_bundle_checks_its_clips_and_its_layers() {
     assert!(new(good, clip()).is_ok());
 }
 
-/// Two files of 200 texels under `dir`, red and blue, each taking a page of
-/// 256 of an atlas packed after `reserved` layers (red on page 0, blue on
-/// page 1), with a skin of each file alone drawing over the left half.
 fn two_pages(r: &Renderer, dir: &std::path::Path, reserved: u32) -> (Skin, Skin, Atlas) {
     let look = |rgba| Look {
         side: 200,
         ..Look::left(rgba)
     };
-    // Each writes its file; its sheet holds only that file.
     let red = decl_support::skin(dir, &look([255, 0, 0, 255]));
     let blue = decl_support::skin(dir, &look([0, 0, 255, 255]));
     let file = |name: &str| skin_model::FileDef {
@@ -188,16 +152,10 @@ fn two_pages(r: &Renderer, dir: &std::path::Path, reserved: u32) -> (Skin, Skin,
     (red, blue, atlas)
 }
 
-/// The layer of each frame of `atlas`.
 fn layers(atlas: &Atlas) -> Vec<u16> {
     atlas.uvs().frames().iter().map(|f| f.layer).collect()
 }
 
-/// An atlas rebound to a skin whose sheet is a subset of the one it was
-/// built from makes a bundle sharing its pages, even when every frame of
-/// the subset lies past the first skin layer, and the bundle draws its
-/// frame from there: the blue skin's bundle on the rebound atlas draws
-/// blue from page 1.
 #[test]
 fn a_rebound_subset_on_a_later_page_makes_a_bundle_that_draws() {
     let chart = chart();
@@ -218,11 +176,6 @@ fn a_rebound_subset_on_a_later_page_makes_a_bundle_that_draws() {
     halves(&p, BLUE, BLACK);
 }
 
-/// Pages packed for another reservation are refused even for a rebound
-/// subset whose frames fall in the renderer's layers 1 to 2. Packed after
-/// two reserved layers, the red skin's frame is on layer 2, but the upload
-/// puts page 0 at layer 1, so it would sample blue; packed after none,
-/// the blue skin's frame is on layer 1, where the upload puts page 0, red.
 #[test]
 fn a_rebound_subset_of_pages_packed_for_another_reservation_is_refused() {
     let dir = tempfile::tempdir().unwrap();
@@ -240,12 +193,6 @@ fn a_rebound_subset_of_pages_packed_for_another_reservation_is_refused() {
     }
 }
 
-/// A staged installation leaves the one in use drawing, through frames,
-/// until its commit switches the skin, the uv table, the atlas, the clips
-/// and the capacities together: red under the left clip, from a 256-texel
-/// page and the least capacity, then blue under the right clip, from a
-/// 384-texel page and 9 501 sprites. Any of them switched alone would
-/// draw the wrong colour or half, or keep the other size.
 #[test]
 fn a_commit_switches_the_whole_installation_together() {
     let chart = chart();
@@ -269,7 +216,6 @@ fn a_commit_switches_the_whole_installation_together() {
     assert_eq!(sprites, 1);
     halves(&p, RED, BLACK);
 
-    // Staged: the red installation draws on, frame after frame.
     let token = stage(&mut r, &b, &chart, 2).unwrap();
     for _ in 0..3 {
         let (_, p) = frame(&mut r);
@@ -285,10 +231,6 @@ fn a_commit_switches_the_whole_installation_together() {
     halves(&p, BLACK, BLUE);
 }
 
-/// A staging refused after its resources were made, by the attempt's text
-/// producer, is dropped whole: nothing is staged, the installation in use
-/// draws the next frame as before, and its resources stay. The refusal is
-/// a refusal on a healthy device, never a device failure.
 #[test]
 fn a_refused_staging_leaves_the_installation_in_use_drawing() {
     let chart = chart();
@@ -326,7 +268,6 @@ fn a_refused_staging_leaves_the_installation_in_use_drawing() {
     assert_eq!(sprites, 1);
     halves(&p, RED, BLACK);
 
-    // The same bundle once its text prepares: its text element draws too.
     text.refuse.store(false, Ordering::SeqCst);
     let token = stage(&mut r, &b, &chart, 3).unwrap();
     r.commit(token).unwrap();
@@ -335,9 +276,6 @@ fn a_refused_staging_leaves_the_installation_in_use_drawing() {
     assert_eq!(px(&p, LEFT), BLACK);
 }
 
-/// A commit is refused, the staging kept, for a token of another request
-/// with the staging's device, and for a token of another device with the
-/// staging's request; each alone. The staging's own token installs it.
 #[test]
 fn a_commit_checks_the_request_and_the_device_apart() {
     let chart = chart();
@@ -370,7 +308,6 @@ fn a_commit_checks_the_request_and_the_device_apart() {
     r.commit(token).unwrap();
     let (_, p) = frame(&mut r);
     halves(&p, RED, BLACK);
-    // Committed once, it is superseded.
     assert_eq!(
         r.commit(token),
         Err(CommitError::Superseded {
@@ -378,13 +315,11 @@ fn a_commit_checks_the_request_and_the_device_apart() {
             asked: 7
         })
     );
-    // A discarded staging cannot be committed either.
     let token = stage(&mut r, &a, &chart, 8).unwrap();
     r.discard();
     assert_eq!(r.commit(token), Err(CommitError::NothingStaged));
 }
 
-/// The retry's two gauges: the first attempt's, then another.
 const TWO: [GaugeDesc; 2] = [
     GAUGES[0],
     GaugeDesc {
@@ -395,12 +330,6 @@ const TWO: [GaugeDesc; 2] = [
     },
 ];
 
-/// The installed bundle staged again, for a retry with another preset,
-/// reuses its resources and prepares a fresh attempt from the new preset:
-/// the first attempt counted empty POORs as POORs, so its frames, whose
-/// snapshot counts more of them than POORs, are refused; the retry counts
-/// them apart and has two gauges, and its frames of a two-gauge snapshot
-/// build. Kept, the first attempt's state would go on refusing.
 #[test]
 fn a_retry_reuses_the_resources_with_a_fresh_attempt() {
     let chart = chart();
@@ -423,8 +352,6 @@ fn a_retry_reuses_the_resources_with_a_fresh_attempt() {
         Err(RenderError::Build(BuildError::InconsistentTally))
     ));
     assert_eq!(r.refused(), Some(BuildError::InconsistentTally));
-    // Its poisoned `Play` is never built again: every frame answers the
-    // refusal and presents nothing.
     assert_eq!(r.build(&f), Err(BuildError::InconsistentTally));
     assert_eq!(r.submit().unwrap().outcome, render::FrameOutcome::NotBuilt);
 
@@ -454,11 +381,6 @@ fn a_retry_reuses_the_resources_with_a_fresh_attempt() {
     halves(&read_back(&r), RED, BLACK);
 }
 
-/// A renderer made again after a device failure restores each kind's
-/// committed bundle from memory into that kind's own slot, its image files
-/// gone, with the same charges as before: play's draws nothing until an
-/// attempt is staged, which reuses the restored resources and draws as
-/// before.
 #[test]
 fn a_restored_bundle_needs_no_file() {
     let chart = chart();
@@ -467,7 +389,6 @@ fn a_restored_bundle_needs_no_file() {
     let (a, _) = bundle(&r, dir.path(), &red());
     let token = stage(&mut r, &a, &chart, 1).unwrap();
     r.commit(token).unwrap();
-    // The other kinds' own images: green, blue on a 384-texel page, white.
     let others = [
         (ScreenKind::Selection, Look::left([0, 255, 0, 255])),
         (ScreenKind::Decision, blue()),
@@ -508,12 +429,6 @@ fn a_restored_bundle_needs_no_file() {
     halves(&p, RED, BLACK);
 }
 
-/// What a replacement holds at its peak, between its staging and its
-/// commit: the installed bundle's CPU description and resources and the
-/// staged ones together, and the upload's staging; after the commit the
-/// new ones, the replaced ones kept in their retirement entry until its
-/// destruction, and after a discard the installed, the discarded staging
-/// likewise kept until its entry's destruction.
 #[test]
 fn a_replacement_peaks_with_both_installations() {
     let chart = chart();
@@ -541,8 +456,6 @@ fn a_replacement_peaks_with_both_installations() {
     assert_eq!(peak.committed_cpu, a.resident_bytes());
     assert_eq!(peak.staged_cpu, b.resident_bytes());
     assert_eq!((peak.atlas, peak.batch), (installed.atlas, installed.batch));
-    // A 384-texel page beside the built-in layer: more than the 256-texel
-    // array, and an upload of at least the page's level 0.
     assert!(peak.staged_atlas > installed.atlas);
     assert!(peak.upload >= 384 * 384 * 4);
     assert!(peak.staged_batch > installed.batch);
@@ -583,9 +496,6 @@ fn a_replacement_peaks_with_both_installations() {
     assert_eq!(r.commit(token), Err(CommitError::NothingStaged));
 }
 
-/// A staging of the installed bundle reuses its resources, yet its fresh
-/// attempt's state lives beside the installed attempt's until the commit
-/// or a discard: the witness counts both.
 #[test]
 fn a_reused_bundle_still_counts_both_attempts() {
     let chart = chart();
@@ -619,10 +529,6 @@ fn a_reused_bundle_still_counts_both_attempts() {
     assert_eq!(r.memory(), installed);
 }
 
-/// A frame's model input comes from the frame alone: the tally, the
-/// gauges, the completion and the play phase from its one view, the
-/// effects as drained, its target, state clock, lanes and readouts, and
-/// the author's layout.
 #[test]
 fn a_skin_frame_reads_one_view() {
     let mut v = view(5, 9);
@@ -670,15 +576,10 @@ fn a_skin_frame_reads_one_view() {
     assert_eq!(*s.layout, skin_model::Layout::AUTHOR);
     assert_eq!(s.lanes, f.lanes);
     assert_eq!(s.readouts, f.readouts);
-    // The view's offsets ring, by reference.
     assert!(std::ptr::eq(s.offsets.slots, v.offsets.slots()));
     assert_eq!(s.offsets.count, v.offsets.count());
 }
 
-/// A playing frame past the notes' end starts the `last_note` timer through
-/// the attempt's preparation and the renderer's frame (design.md
-/// "Rendering and Skins", Timers): the finish marker shows from then on.
-/// Frames of a view no longer playing never start it.
 #[test]
 fn a_playing_frame_past_the_notes_end_starts_the_finish() {
     let chart = chart();
@@ -705,16 +606,12 @@ fn a_playing_frame_past_the_notes_end_starts_the_finish() {
     v.playing = true;
     assert_eq!(shown(&mut r, &v, 1_999), BLACK);
     assert_eq!(shown(&mut r, &v, 2_500), RED);
-    // A fresh attempt whose frames past the end are not playing.
     let token = r.stage(&b, &attempt(&r, &chart, &ended), 2).unwrap();
     r.commit(token).unwrap();
     v.playing = false;
     assert_eq!(shown(&mut r, &v, 2_500), BLACK);
 }
 
-/// A miss the view holds reaches the skin through the renderer's frame
-/// (`skin_frame`): the marker on its POOR count shows, and the same view
-/// without the miss shows none.
 #[test]
 fn a_miss_in_the_view_shows_through_the_frame() {
     let chart = chart();
@@ -739,9 +636,6 @@ fn a_miss_in_the_view_shows_through_the_frame() {
     assert_eq!(px(&read_back(&r), marker), BLACK);
 }
 
-/// The simple skin's attempt state counts what it copies of the chart, so
-/// the first replacement by a declarative skin counts it beside the staged
-/// attempt's until the commit, which leaves the declarative attempt's.
 #[test]
 fn a_first_replacement_counts_the_simple_attempt() {
     let dir = tempfile::tempdir().unwrap();
@@ -772,8 +666,6 @@ fn a_first_replacement_counts_the_simple_attempt() {
     );
 }
 
-/// The expected native line of `SimpleSkin` for `v` and `covers`, as its
-/// glyphs are counted: every character but a space.
 fn native_line(v: &skin_model::NativeValues, covers: &skin_model::CoverSettings) -> String {
     let h = v
         .hispeed_x100
@@ -794,12 +686,6 @@ fn native_line(v: &skin_model::NativeValues, covers: &skin_model::CoverSettings)
     )
 }
 
-/// Both skins draw one snapshot sequence (design.md "Play readouts"): each
-/// snapshot, through `render::presentation::frame`, gives one frame input
-/// that `SimpleSkin` and `DeclSkin` both build from, across a cover, a
-/// target, an `H` and a tempo change. The declarative skin's model reads
-/// exactly the lanes and readouts the simple skin's native line shows,
-/// and its cover paint follows the cover.
 #[test]
 fn both_skins_draw_one_snapshot_sequence() {
     let chart = lane_chart();
@@ -868,13 +754,10 @@ fn both_skins_draw_one_snapshot_sequence() {
             readouts,
             ..input(&v, TimeUs(900_000), TimeUs(0), &[])
         };
-        // The declarative skin's model reads this frame's lanes and
-        // readouts, and builds from them.
         let model = render::skin_frame(&f);
         assert_eq!((model.lanes, model.readouts), (lanes, readouts));
         staging.build(&mut decl, &f).unwrap();
         let counts = format!("{:?}", staging.instances());
-        // The simple skin's native line shows the same native values.
         let native = skin_model::native_values(&lanes, &readouts).unwrap();
         assert_eq!(
             skin_model::native_values(&model.lanes, &model.readouts).unwrap(),
@@ -905,8 +788,6 @@ fn both_skins_draw_one_snapshot_sequence() {
             "HI-SPEED 3.70 FLOATING  GREEN 97 (TARGET 299)  SUDDEN+ 250  LIFT OFF  HIDDEN+ OFF",
         ]
     );
-    // The declarative skin's quads follow the snapshot: the cover, then
-    // `H`, move what it draws.
     assert_ne!(lines[0].1, lines[1].1);
     assert_ne!(lines[2].1, lines[3].1);
 }

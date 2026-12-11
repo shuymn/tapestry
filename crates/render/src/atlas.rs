@@ -1,31 +1,12 @@
-//! The texture atlas, built in code at startup: an ASCII 5×7 bitmap font and
-//! one solid white block for untextured sprites (design.md "Rendering and
-//! Skins").
-//!
-//! The atlas is `ATLAS_SIZE` square, RGBA8. Glyphs for the codes 0x20 to
-//! 0x5F sit in 8×8 cells, 16 to a row from the top left; each glyph's
-//! pixels fill the top left 5×7 of its cell. Lowercase letters draw as
-//! uppercase, and every other code draws as a space. The solid block is the
-//! bottom right 8×8 cell.
-
-/// Width and height of the atlas texture, in texels.
 pub const ATLAS_SIZE: u32 = 128;
-/// Width of a glyph, in texels.
 pub const GLYPH_W: u32 = 5;
-/// Height of a glyph, in texels.
 pub const GLYPH_H: u32 = 7;
-/// Side of a glyph cell.
 const CELL: u32 = 8;
-/// Glyph cells per atlas row.
 const CELLS_PER_ROW: u32 = 16;
-/// The first code with a cell.
 const FIRST: u8 = 0x20;
-/// The last code with a cell.
 const LAST: u8 = 0x5F;
-/// Top left texel of the solid block.
 const SOLID: u32 = ATLAS_SIZE - CELL;
 
-/// The rows of `c`'s glyph, top first. Bit 4 is the leftmost column.
 #[must_use]
 pub const fn glyph_rows(c: u8) -> [u8; 7] {
     match c.to_ascii_uppercase() {
@@ -85,8 +66,6 @@ pub const fn glyph_rows(c: u8) -> [u8; 7] {
     }
 }
 
-/// The cell `c` draws from: its own, its uppercase letter's, or the
-/// space's.
 #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
 const fn cell_of(c: u8) -> u32 {
     let c = c.to_ascii_uppercase();
@@ -97,7 +76,6 @@ const fn cell_of(c: u8) -> u32 {
     }
 }
 
-/// The texture coordinates of `c`'s glyph: left, top, right, bottom.
 #[must_use]
 #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
 pub(crate) fn glyph_uv(c: u8) -> [f32; 4] {
@@ -107,8 +85,6 @@ pub(crate) fn glyph_uv(c: u8) -> [f32; 4] {
     texels(x, y, x + GLYPH_W, y + GLYPH_H)
 }
 
-/// The texture coordinates of the middle of the solid block, as a
-/// zero-size rectangle, so every sample is white.
 #[must_use]
 #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
 pub fn solid_uv() -> [f32; 4] {
@@ -122,8 +98,6 @@ fn texels(x0: u32, y0: u32, x1: u32, y1: u32) -> [f32; 4] {
     [x0 as f32 / s, y0 as f32 / s, x1 as f32 / s, y1 as f32 / s]
 }
 
-/// The atlas texels, RGBA8 row by row: white where a glyph or the solid
-/// block is set, transparent elsewhere.
 #[must_use]
 pub(crate) fn build_atlas() -> Vec<u8> {
     let mut texels = vec![0u8; (ATLAS_SIZE * ATLAS_SIZE * 4) as usize];
@@ -161,16 +135,12 @@ mod tests {
     #[test]
     fn glyph_cells_hold_their_bits() {
         let atlas = build_atlas();
-        // 'A' is code 0x41, cell 0x21: column 1, row 2, at texel (8, 16).
-        // Its top row is .###. and its fifth row #####.
         let top: Vec<bool> = (0..5).map(|x| lit(&atlas, 8 + x, 16)).collect();
         assert_eq!(top, [false, true, true, true, false]);
         let fifth: Vec<bool> = (0..5).map(|x| lit(&atlas, 8 + x, 20)).collect();
         assert_eq!(fifth, [true; 5]);
-        // The cell's padding column and row stay empty.
         assert!((0..8).all(|y| !lit(&atlas, 8 + 5, 16 + y)));
         assert!((0..8).all(|x| !lit(&atlas, 8 + x, 16 + 7)));
-        // '7' is code 0x37, cell 0x17: column 7, row 1, at texel (56, 8).
         let top7: Vec<bool> = (0..5).map(|x| lit(&atlas, 56 + x, 8)).collect();
         assert_eq!(top7, [true; 5]);
         assert_eq!(
@@ -198,7 +168,6 @@ mod tests {
         }
         assert!(!lit(&atlas, 119, 124));
         assert_eq!(solid_uv(), [124.0 / 128.0; 4]);
-        // The BGA's placeholder draws this block too.
         assert_eq!(skin_model::bga::SOLID.uv, solid_uv());
         assert_eq!(skin_model::bga::SOLID.layer, 0);
     }

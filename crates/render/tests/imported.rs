@@ -1,15 +1,3 @@
-//! An imported skin on WARP, from self-made JSON, a bitmap font and page
-//! images through the importer, its atlas and bundle, and the real
-//! installation ([`json_support`]): each fresh attempt's bitmap labels;
-//! the chosen chart's bitmap loading text staged, installed at the next
-//! loading frame, changed field by field and refused when stale;
-//! LIFT's paint cut at its trim line by the run's inline clip, with an
-//! image following the lift, under changing covers; and a Lua skin's
-//! second practice round on one installation, prepared fresh.
-//!
-//! The skin is a fixed 1920×1080 canvas on a 1920×1080 target, so canvas
-//! pixels are target pixels.
-
 mod common;
 mod json_support;
 
@@ -32,7 +20,6 @@ fn chart() -> Chart {
     ChartBuilder::new(120_000).build().unwrap()
 }
 
-/// The chart labels `title`, `artist` and `genre`, no subtitle.
 fn labels<'a>(title: &'a str, artist: &'a str, genre: &'a str) -> ChartText<'a> {
     ChartText {
         title,
@@ -43,8 +30,6 @@ fn labels<'a>(title: &'a str, artist: &'a str, genre: &'a str) -> ChartText<'a> 
     }
 }
 
-/// Stages `b` with a fresh attempt of `chart` labelled `text` for
-/// `request`, commits it, and draws and reads back a play frame.
 fn attempt_frame(
     r: &mut Renderer,
     b: &Arc<SkinBundle>,
@@ -67,12 +52,6 @@ fn attempt_frame(
     read_back(r)
 }
 
-/// Each fresh attempt lays its own labels out in the skin's bitmap font
-/// at its preparation (`DeclSkin::prepare`'s bitmap attachment): the
-/// first attempt's title, artist and genre paint their letters'
-/// colours, the full title its title's; the next attempt, of other
-/// labels on the same installation, paints those, never the first's.
-/// Without the attachment every square stays black.
 #[test]
 fn each_fresh_attempt_draws_its_own_bitmap_labels() {
     let mut r = offscreen(1_920, 1_080);
@@ -90,9 +69,6 @@ fn each_fresh_attempt_draws_its_own_bitmap_labels() {
     );
 }
 
-/// A loading frame of lifetime `lifetime` at `now` ms on the loading
-/// clock from origin 0, with the lift at `lift` ‰ (on) and text revision
-/// `text`.
 fn loading_at(lifetime: u64, now: i64, lift: u16, text: u64) -> LoadingFrame<'static> {
     let mut f = common::loading_frame(lifetime, TimeUs(now * MS), TimeUs(0));
     f.lanes.lift = lift;
@@ -102,16 +78,6 @@ fn loading_at(lifetime: u64, now: i64, lift: u16, text: u64) -> LoadingFrame<'st
     f
 }
 
-/// The chosen chart's bitmap text, with no rasterized-text producer: laid
-/// out when prepared and held in the uploader's hand, drawing nothing
-/// until the boundary that ends it installs it; counted in the renderer's
-/// memory while in hand, its glyphs included, and no longer once
-/// installed. A chart
-/// lacking its genre leaves that slot empty. A changed artist clears its
-/// slot at once, the other slots kept, and draws its replacement once
-/// installed; the animation goes on and the `screen` timer keeps its
-/// start throughout. A preparation replaced before its install never
-/// draws. Without the staged bitmap lines no square ever paints.
 #[test]
 fn bitmap_loading_text_installs_at_its_boundary() {
     let mut r = offscreen(1_920, 1_080);
@@ -144,29 +110,21 @@ fn bitmap_loading_text_installs_at_its_boundary() {
         "the genre unavailable"
     );
 
-    // The artist changes: cleared at once, the others kept.
     let artist = TextSlots::field(TextField::Artist);
     r.clear_loading_text(artist);
     let p = loading(&mut r, &text, &loading_at(1, 200, 0, 1));
     assert_eq!(text_at(&p), [colour('A'), BLACK, BLACK, colour('A')]);
-    // A preparation replaced before its install never draws.
     r.prepare_loading_text(1, 2, artist, &labels("A", "B", ""));
     r.prepare_loading_text(1, 3, artist, &labels("A", "E", ""));
     assert_eq!(r.loading_text_in_hand(), Some((1, 3)));
     assert_eq!(common::settle_text(&mut r), Ok(true));
     let p = loading(&mut r, &text, &loading_at(1, 300, 0, 3));
     assert_eq!(text_at(&p), [colour('A'), colour('E'), BLACK, colour('A')]);
-    // The animation moved 300 canvas pixels; the timer kept its start.
     assert_eq!(centre(&p, ANIMATION), BLACK);
     assert_eq!(rgb(&p, (550, 950)), RED);
     assert_eq!(screen(&r), started);
 }
 
-/// Bitmap text staged for what has passed installs nothing: text of an
-/// older revision than the one installed, of another lifetime than the
-/// one entered, and of an installation replaced by another bundle's
-/// commit; the slots keep what they held, or the new installation's stay
-/// empty.
 #[test]
 fn stale_bitmap_text_installs_nothing() {
     let mut r = offscreen(1_920, 1_080);
@@ -176,7 +134,6 @@ fn stale_bitmap_text_installs_nothing() {
     r.enter_loading(1);
     r.prepare_loading_text(1, 2, TextSlots::ALL, &labels("A", "D", "C"));
     assert_eq!(common::settle_text(&mut r), Ok(true));
-    // Older.
     r.prepare_loading_text(1, 1, TextSlots::ALL, &labels("B", "B", "B"));
     assert_eq!(
         common::settle_text(&mut r),
@@ -190,13 +147,11 @@ fn stale_bitmap_text_installs_nothing() {
         text_at(&p),
         [colour('A'), colour('D'), colour('C'), colour('A')]
     );
-    // Another lifetime: entered after the text was prepared for the last.
     r.prepare_loading_text(1, 3, TextSlots::ALL, &labels("B", "B", "B"));
     r.enter_loading(2);
     assert_eq!(common::settle_text(&mut r), Err(LoadingTextError::Lifetime));
     let p = loading(&mut r, &text, &loading_at(2, 100, 0, 0));
     assert_eq!(text_at(&p), [BLACK; 4]);
-    // Another bundle committed within the lifetime.
     r.prepare_loading_text(2, 1, TextSlots::ALL, &labels("B", "B", "B"));
     let (_other_dir, other) = bundle(&r);
     install(&mut r, &other, 2);
@@ -206,15 +161,6 @@ fn stale_bitmap_text_installs_nothing() {
     assert_eq!(centre(&p, BACKGROUND), RED);
 }
 
-/// LIFT's paint and its follower under the loading frame's covers,
-/// changing frame to frame. At rest the paint's top lies on its trim line
-/// (the lanes' bottom, 880) and draws nothing, the follower at its place.
-/// At 300 ‰ (180 px) both rise 180: the paint's 700..900 crosses the
-/// line, so a scissor cuts it there, magenta above and black below in its
-/// own columns, its quad upright; the follower moved off its rest. At
-/// 500 ‰ (300 px) the paint's 580..780 lies wholly above the line and
-/// draws whole. Without the run's inline clip the 300 ‰ paint would draw
-/// below the line.
 #[test]
 fn lift_paint_is_cut_at_its_trim_line_as_the_covers_change() {
     let mut r = offscreen(1_920, 1_080);
@@ -244,7 +190,6 @@ fn lift_paint_is_cut_at_its_trim_line_as_the_covers_change() {
     assert_eq!(rgb(&lifted, row(TRIM_LINE)), BLACK, "cut at the line");
     assert_eq!(rgb(&lifted, row(TRIM_LINE + 10)), BLACK);
     assert_eq!(rgb(&lifted, row(top - 5)), BLACK);
-    // Upright: the cut spans the paint's whole width at the line.
     for dx in [5, w / 2, w - 5] {
         let at = (
             u32::try_from(x + dx).unwrap(),
@@ -263,7 +208,6 @@ fn lift_paint_is_cut_at_its_trim_line_as_the_covers_change() {
     assert_eq!(rgb(&high, follower_at(rise(500))), RED);
 }
 
-/// The installed presentation's `screen` timer start.
 fn screen(r: &Renderer) -> Option<TimeUs> {
     r.installation(ScreenKind::Play)
         .unwrap()
@@ -271,7 +215,6 @@ fn screen(r: &Renderer) -> Option<TimeUs> {
         .timer(timer::SCREEN)
 }
 
-/// The centre of canvas rect `rect`, as a pixel.
 fn centre_of([x, y, w, h]: [i32; 4]) -> (u32, u32) {
     (
         u32::try_from(x + w / 2).unwrap(),
@@ -279,15 +222,9 @@ fn centre_of([x, y, w, h]: [i32; 4]) -> (u32, u32) {
     )
 }
 
-/// The control's canvas rect: drawn on every play frame.
 const CONTROL: [i32; 4] = [0, 0, 100, 100];
-/// The MAX line's canvas rect: drawn on the latch's timer.
 const MAX_LINE: [i32; 4] = [200, 0, 100, 100];
 
-/// A Lua play skin through the real importer, as a bundle for `r`: a
-/// red control image, and the same image on a latch that stores the state
-/// clock once the point reaches 200 000 (a full score) and keeps it, the
-/// MAX line's shape.
 fn latch_bundle(r: &Renderer) -> (tempfile::TempDir, Arc<SkinBundle>) {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
@@ -339,8 +276,6 @@ fn latch_bundle(r: &Renderer) -> (tempfile::TempDir, Arc<SkinBundle>) {
     (dir, Arc::new(b))
 }
 
-/// Draws a play frame at state clock `state_us` over `view`, which must
-/// present, and reads it back.
 fn latch_frame(r: &mut Renderer, view: &game::PlayView, state_us: i64) -> Vec<u8> {
     let mut f = input(view, TimeUs(500 * MS), TimeUs(0), &[]);
     f.state_us = state_us;
@@ -349,11 +284,6 @@ fn latch_frame(r: &mut Renderer, view: &game::PlayView, state_us: i64) -> Vec<u8
     read_back(r)
 }
 
-/// Two practice rounds on one installation, each prepared fresh
-/// (design.md "beatoraja Lua Skins", differences from the source, program
-/// state and score data across rounds): the MAX line round 1 lit at its
-/// full score is off at round 2's READY, its control drawn; round 2's own
-/// full score lights it again.
 #[test]
 fn a_second_round_starts_fresh() {
     let mut r = offscreen(1_920, 1_080);
@@ -398,19 +328,15 @@ fn a_second_round_starts_fresh() {
     };
     let mut none = view(0, 0);
     none.tally = eval::Tally::default();
-    // Round 1, staged and committed: the line lights at its full score.
     let token = r.stage(&b, &a, 1).unwrap();
     r.commit(token).unwrap();
     let px = latch_frame(&mut r, &full, 7_000 * MS);
     assert_eq!(centre(&px, CONTROL), RED);
     assert_eq!(centre(&px, MAX_LINE), RED);
-    // Round 2 on the same installation: READY presents, the control drawn,
-    // the line off.
     r.prepare_attempt(&a).unwrap();
     let px = latch_frame(&mut r, &none, 9_000 * MS);
     assert_eq!(centre(&px, CONTROL), RED);
     assert_eq!(centre(&px, MAX_LINE), BLACK);
-    // Round 2's own full score lights it again.
     let px = latch_frame(&mut r, &full, 9_500 * MS);
     assert_eq!(centre(&px, MAX_LINE), RED);
 }

@@ -1,13 +1,3 @@
-//! Menu text drawn on WARP and compared with its expected image (design.md
-//! "Testing Strategy").
-//!
-//! The image is drawn with a pinned font file, so a font update cannot pass
-//! for a rendering change: the test first checks the file's SHA-256. When the
-//! image changes, the test writes the drawn image and a diff next to each
-//! other under the target folder; after reviewing them, run the test with
-//! `TAPESTRY_UPDATE_EXPECTED=1` to write the new expected image (docs/setup.md
-//! "CI").
-
 mod common;
 
 use std::fmt::Write as _;
@@ -18,16 +8,12 @@ use render::text::{Fonts, MenuText, TextBlock, TextStyle, fonts_dir};
 use render::{AdapterChoice, Blend, Renderer, Sprite, Target, solid_uv, text_screen};
 use sha2::{Digest as _, Sha256};
 
-/// The font file the expected image is drawn with, and its SHA-256.
 const PINNED_FONT: &str = "YuGothM.ttc";
 const PINNED_SHA256: &str = "cb2021bbfe40b21ec564848b8d702125661594e1b4f1eb2e77fd8a98b485cf19";
 
-/// The layout at 1/3 scale.
 const WIDTH: u32 = 640;
 const HEIGHT: u32 = 360;
 
-/// A pixel differs when a channel is off by more than this, and at most
-/// [`MAX_DIFFERING`] pixels may differ.
 const CHANNEL_TOLERANCE: u8 = 16;
 const MAX_DIFFERING: usize = 64;
 
@@ -38,8 +24,6 @@ fn hex(bytes: &[u8]) -> String {
     })
 }
 
-/// The bytes of `path`, when their SHA-256 is `pinned`; otherwise an error
-/// naming both hashes.
 fn pinned_font(path: &Path, pinned: &str) -> Result<Vec<u8>, String> {
     let data = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let found = hex(&Sha256::digest(&data));
@@ -99,8 +83,6 @@ fn expected_path(name: &str) -> PathBuf {
         .join(name)
 }
 
-/// Compares `rgb` with the expected image `name`, or writes it there when
-/// `TAPESTRY_UPDATE_EXPECTED` is set.
 fn assert_matches_expected(name: &str, rgb: &[u8]) {
     let expected = expected_path(name);
     if std::env::var_os("TAPESTRY_UPDATE_EXPECTED").is_some() {
@@ -153,7 +135,6 @@ fn assert_matches_expected(name: &str, rgb: &[u8]) {
     }
 }
 
-/// The pinned font, checked by its hash, and a WARP renderer at 1/3 scale.
 fn text_fixture() -> (Fonts, Renderer) {
     let path = fonts_dir().join(PINNED_FONT);
     let data = pinned_font(&path, PINNED_SHA256).unwrap_or_else(|e| panic!("{e}"));
@@ -170,22 +151,11 @@ fn text_fixture() -> (Fonts, Renderer) {
     (fonts, r)
 }
 
-/// Translucent menu text over a sprite composites its straight colour once:
-/// no glyph pixel leaves the range between the background and the text's
-/// full-coverage colour, and the full-coverage pixels are that colour.
-///
-/// The background sprite is (0.2, 0.4, 0.6), stored as (51, 102, 153). The
-/// text is (255, 200, 64) at alpha 128, a = 128/255 = 0.50196, so where a
-/// glyph covers a pixel wholly it is text × a + background × (1 − a):
-/// R 128.00 + 25.40 = 153.4, G 100.39 + 50.80 = 151.2, B 32.13 + 76.20 =
-/// 108.3, so (153, 151, 108). Text whose colour were premultiplied before
-/// glyphon blends it would come out darker, (90, 101, 92).
 #[test]
 fn translucent_text_composites_its_colour_once() {
     const BACKGROUND: [u8; 3] = [51, 102, 153];
     const COVERED: [u8; 3] = [153, 151, 108];
     let (mut fonts, mut r) = text_fixture();
-    // A filled square about 60 target pixels on a side.
     let square = TextBlock::new(
         &mut fonts,
         "■",
@@ -232,8 +202,6 @@ fn translucent_text_composites_its_colour_once() {
 fn japanese_title_renders_on_warp() {
     let (mut fonts, mut r) = text_fixture();
 
-    // A title over the bitmap font's sprites, which it must cover: the
-    // text pass comes after the sprite pass.
     let title = TextBlock::new(
         &mut fonts,
         "夜明けの譜面 ★12",

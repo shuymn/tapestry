@@ -1,46 +1,14 @@
-//! Skin movies on the GPU (design.md "Rendering and Skins", video frames):
-//! each movie's newest due frame, I420 as the media worker publishes it, in
-//! three `R8Unorm` plane textures of its own, sized to that movie (Y at its
-//! size, U and V at half its size rounded up), which the sprite shader
-//! samples for a quad with [`FLAG_VIDEO`] and converts to R'G'B' by the
-//! movie's matrix and range, as players convert video on the GPU (SDL's
-//! and mpv's planar paths; wgpu has no I420 format). A movie quad is a
-//! sprite of the batch, so it keeps its destination's place in the draw
-//! order, its blend and its clip.
-//!
-//! Each movie also has an upload buffer of its own, one frame at the
-//! texture copy's 256-byte row pitch. The render thread copies a due frame
-//! from its ring straight into that buffer (the queue's mapped view of that
-//! movie's span alone, through the `upload` module's one write function);
-//! when the copy proves whole, the frame's encoder copies it into the
-//! movie's planes before the pass that samples them. A copy that fails
-//! leaves the planes as they were and records no copy.
-//!
-//! A movie's planes and buffer are made when it is reserved (its admission,
-//! at a preparation boundary, never a frame's upload) and touch no other
-//! movie's: a peer admitted later leaves its planes, its frame and its
-//! queued copy as they are. They are released when the movie or its screen
-//! leaves ([`Video::release`]): a slot with none binds a shared 1×1
-//! stand-in, so the GPU holds only the planes of movies still kept. Making
-//! the bind group allocates nothing of the app's: its views and entries are
-//! fixed-size arrays.
+//! wgpu has no I420 format: a movie's frame is three `R8Unorm` plane textures.
 
 use crate::gpu::Gpu;
 
-/// A video quad: its layer (low 15 bits) is the movie's slot.
 pub const FLAG_VIDEO: u32 = 1 << 20;
-/// The movie's matrix is BT.601 (else BT.709).
 pub const FLAG_VIDEO_BT601: u32 = 1 << 21;
-/// The movie's range is full (else limited).
 pub const FLAG_VIDEO_FULL: u32 = 1 << 22;
-/// The frame's chroma sits a quarter chroma sample left of centre.
 pub const FLAG_VIDEO_CHROMA_LEFT: u32 = 1 << 23;
-/// The frame's chroma sits a quarter chroma sample above centre.
 pub const FLAG_VIDEO_CHROMA_UP: u32 = 1 << 24;
-/// The frame's chroma sits a quarter chroma sample below centre.
 pub const FLAG_VIDEO_CHROMA_DOWN: u32 = 1 << 25;
 
-/// The flags that site a frame's chroma at `chroma` (none for centred).
 #[must_use]
 #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
 pub const fn chroma_flags(chroma: skin_model::media::ChromaLocation) -> u32 {
@@ -54,21 +22,14 @@ pub const fn chroma_flags(chroma: skin_model::media::ChromaLocation) -> u32 {
     left | vertical
 }
 
-/// The movie slots of a screen (design.md "Rendering and Skins", skin
-/// movies): the first two for the skin's movies, the other two for the
-/// chart's videos (BGA).
 pub const MAX_MOVIES: u32 = skin_model::movie::SLOTS as u32;
 
-/// The planes the video group binds: three a slot.
 const PLANES: usize = 3 * skin_model::movie::SLOTS;
 
-/// The uv of a movie's whole frame: its planes are its own size.
 pub const VIDEO_UV: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 
-/// The group of the planes, after the atlas's (0) and the BGA's (1).
 pub(crate) const GROUP: u32 = 2;
 
-/// The video group's layout: per slot, its Y, U and V planes.
 pub(crate) fn layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("video"),
@@ -76,8 +37,6 @@ pub(crate) fn layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     })
 }
 
-/// The video group's layout entries: slot `i`'s Y, U and V planes at
-/// bindings `3i`, `3i + 1` and `3i + 2`.
 pub(crate) fn entries() -> [wgpu::BindGroupLayoutEntry; PLANES] {
     let mut binding = 0;
     [(); PLANES].map(|()| {
@@ -96,18 +55,14 @@ pub(crate) fn entries() -> [wgpu::BindGroupLayoutEntry; PLANES] {
     })
 }
 
-/// The chroma side of a luma side, rounded up.
 const fn half(side: u32) -> u32 {
     side.div_ceil(2)
 }
 
-/// `n` rounded up to the texture copy's row alignment.
 const fn aligned(n: u32) -> u32 {
     n.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT
 }
 
-/// A movie of `width` × `height`'s GPU bytes: its three planes' texels and
-/// its upload buffer (each plane's rows at the copy's pitch).
 pub(crate) const fn movie_bytes(width: u32, height: u32) -> (u64, u64) {
     let (w, h) = (width as u64, height as u64);
     let (cw, ch) = (half(width) as u64, half(height) as u64);
@@ -133,17 +88,14 @@ fn plane(gpu: &Gpu, label: &str, width: u32, height: u32) -> wgpu::Texture {
     })
 }
 
-/// One movie's planes and upload buffer, sized to it.
 struct Movie {
     y: wgpu::Texture,
     u: wgpu::Texture,
     v: wgpu::Texture,
     width: u32,
     height: u32,
-    /// Its frame, each plane's rows at `pitch` (luma, chroma).
     upload: wgpu::Buffer,
     pitch: [u32; 2],
-    /// Whether the next frame copies the buffer into the planes.
     copy: bool,
 }
 
@@ -169,18 +121,14 @@ impl Movie {
     }
 }
 
-/// The movies' planes, by slot, their bind group and upload buffers.
 pub(crate) struct Video {
     layout: wgpu::BindGroupLayout,
-    /// The 1×1 planes a slot with no movie binds.
     blank: Movie,
     movies: [Option<Movie>; MAX_MOVIES as usize],
     pub(crate) bind: wgpu::BindGroup,
 }
 
 impl Video {
-    /// No movie in any slot over the video group's `layout`: each binds
-    /// the 1×1 stand-in.
     pub(crate) fn new(gpu: &Gpu, layout: &wgpu::BindGroupLayout) -> Self {
         let blank = Movie::sized(gpu, 1, 1);
         let movies = std::array::from_fn(|_| None);
@@ -193,9 +141,6 @@ impl Video {
         }
     }
 
-    /// Replaces slot `slot`'s planes and buffer with ones of a movie of
-    /// `width` × `height`: a movie's admission, not a frame's upload. The
-    /// other slots keep their planes, their frames and their queued copies.
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     pub(crate) fn reserve(&mut self, gpu: &Gpu, slot: u32, width: u32, height: u32) {
         let Some(m) = self.movies.get_mut(slot as usize) else {
@@ -205,9 +150,6 @@ impl Video {
         self.bind = bind(gpu, &self.layout, &self.blank, &self.movies);
     }
 
-    /// Releases slot `slot`'s planes and buffer, its movie or its screen
-    /// gone: the slot binds the stand-in again. The other slots keep their
-    /// own.
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     pub(crate) fn release(&mut self, gpu: &Gpu, slot: u32) {
         let Some(m) = self.movies.get_mut(slot as usize) else {
@@ -218,13 +160,6 @@ impl Video {
         }
     }
 
-    /// `fill` writes a frame of `width` × `height` into slot `slot`'s
-    /// mapped upload buffer through its sink (a byte offset in it and the
-    /// bytes), each plane's rows at the pitch it is given (luma, chroma: Y,
-    /// then U, then V), and says whether the frame is whole; then the next
-    /// frame copies it into that slot's planes. `false` when the frame is
-    /// not the size the slot was reserved for, the buffer cannot be mapped
-    /// or `fill` says no, and nothing is copied.
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     pub(crate) fn write_with(
         &mut self,
@@ -253,8 +188,6 @@ impl Video {
         whole
     }
 
-    /// Records the copies in hand into `encoder`, before the pass that
-    /// samples the planes, and clears them.
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     pub(crate) fn record(&mut self, encoder: &mut wgpu::CommandEncoder) {
         for m in self.movies.iter_mut().flatten().filter(|m| m.copy) {
@@ -292,9 +225,6 @@ impl Video {
         }
     }
 
-    /// The GPU bytes the slots' movies hold, as their resources were
-    /// made: their planes' texels and their upload buffers (the stand-in
-    /// left out).
     #[cfg(any(test, feature = "dev-tools"))]
     pub(crate) fn bytes(&self) -> (u64, u64) {
         let texels = |t: &wgpu::Texture| u64::from(t.width()) * u64::from(t.height());
@@ -307,9 +237,6 @@ impl Video {
     }
 }
 
-/// The video group over `layout`: each slot's movie's planes, or
-/// `blank`'s for a slot with none. Fixed-size arrays: the app allocates
-/// nothing here, wgpu's own objects aside.
 fn bind(
     gpu: &Gpu,
     layout: &wgpu::BindGroupLayout,

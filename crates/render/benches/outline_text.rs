@@ -1,28 +1,3 @@
-//! Measurements of rasterized play text (design.md "Rendering and
-//! Skins"), in release: printed, not compared, by
-//! `cargo bench -p render --bench outline_text`, on the adapter
-//! `TAPESTRY_BENCH_ADAPTER` names (`high`, the default, the hardware GPU;
-//! `low`; `warp`), its name printed.
-//!
-//! 1. Installation time (median and p95 of 10) and snapshot bytes of each
-//!    font: the generated Latin face, `YuGothM.ttc` when the system has
-//!    it, and every file named in `TAPESTRY_TEXT_FONTS` (separated by
-//!    `;`), read in place.
-//! 2. A cold and a warm preparation of an attempt's text, median and p95
-//!    of 30 at 1920 × 1080, against the 8 ms gate, each the whole
-//!    `Renderer::stage` with its wait for the GPU: six lines at 73, 42,
-//!    26, 42, 26 and 31 px (title, artist, genre, subtitle and two
-//!    literals, Japanese where the font has it), each attempt cold with
-//!    new labels, warm with the same ones; then the loading text's
-//!    preparation of the same lines, cold and warm, median and p95 of 30,
-//!    each `Renderer::prepare_loading_text` and its steps to the install.
-//! 3. The atlas side with and without the text layer, the layer's bytes
-//!    with its mips, the bytes the last cold preparation staged, the
-//!    largest line, and the preparation's buffers.
-//!
-//! The default font is the runtime one, or the generated CJK face without
-//! one.
-
 #[path = "../tests/common/mod.rs"]
 mod common;
 #[path = "../tests/font_support/mod.rs"]
@@ -43,7 +18,6 @@ use render::{
 };
 use skin_model::{ChartText, Layout, ScreenKind, TextRequest, TextSlots};
 
-/// The producer, timing its layouts and rasterizations.
 #[derive(Debug)]
 struct Timed {
     inner: OutlineText,
@@ -71,9 +45,6 @@ impl AttemptText for Timed {
     }
 }
 
-/// The adapter `TAPESTRY_BENCH_ADAPTER` names: `warp`, `low` (low power)
-/// or `high` (high performance, the default: the hardware GPU where there
-/// is one).
 fn adapter_choice() -> AdapterChoice {
     match std::env::var("TAPESTRY_BENCH_ADAPTER").as_deref() {
         Ok("warp") => AdapterChoice::Warp,
@@ -83,7 +54,6 @@ fn adapter_choice() -> AdapterChoice {
     }
 }
 
-/// The median and the 95th percentile of `samples`.
 fn stats(mut samples: Vec<Duration>) -> (Duration, Duration) {
     samples.sort_unstable();
     let at = |q: usize| samples[(samples.len() * q / 100).min(samples.len() - 1)];
@@ -132,8 +102,6 @@ fn main() {
             text("f", size, v, [100, y, 1_200, size])
         })
         .collect();
-    // The skin's font record names a placeholder; each font's bytes are
-    // handed to the producer as read.
     let placeholder = font_support::build(&font_support::latin("Placeholder"));
     let dir = outline_support::folder(&[("ttf.ttf", placeholder)], &[ttf()], &texts);
     let chart = ChartBuilder::new(120_000).build().unwrap();
@@ -202,8 +170,6 @@ fn main() {
             r.commit(token).unwrap();
             d
         };
-        // Cold: the installation restored before each attempt, its text
-        // cache empty, so every line is laid out, placed and uploaded.
         let installation = r.installation(ScreenKind::Play).unwrap();
         let cold: Vec<Duration> = (0..30)
             .map(|i| {
@@ -221,7 +187,6 @@ fn main() {
         if !report.notes.is_empty() {
             println!("{name}: notes {:?}", report.notes);
         }
-        // Warm: the same labels again, every line a hit.
         let warm: Vec<Duration> = (0..30).map(|_| prepare(&mut r, "曲名テスト 29")).collect();
         let (cm, cp) = stats(cold);
         let (wm, wp) = stats(warm);
@@ -233,9 +198,6 @@ fn main() {
             ms(wm),
             ms(wp)
         );
-        // The loading text's preparation of the same labels, cold on an
-        // empty cache and warm with every line a hit, each the whole
-        // `Renderer::prepare_loading_text` and its steps to the install.
         let mut revision = 0;
         let mut loading = |r: &mut render::Renderer, title: &str| {
             revision += 1;

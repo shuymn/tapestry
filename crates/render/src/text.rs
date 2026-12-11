@@ -186,8 +186,6 @@ impl MenuText {
         let gpu = renderer.gpu();
         let device = gpu.device();
         let cache = Cache::new(device);
-        // The targets are linear formats holding sRGB values, as the
-        // sprites' colors are.
         let mut atlas = TextAtlas::with_color_mode(
             device,
             gpu.queue(),

@@ -1,52 +1,4 @@
-//! A frame's app work allocates nothing, from the first frame on (design.md
-//! "Scope of No Allocation"): [`Staging::build`], the skin's build into the
-//! preallocated batch, with effects, and the staging of the batch into
-//! instances, the measurement overlay at its fullest after the skin's
-//! sprites. `Renderer::build` runs the same function before
-//! `Renderer::submit` calls into wgpu, whose own allocations are out of
-//! scope, so the test drives it without a GPU. A skin's refused frame
-//! allocates nothing, and counting ends on its way out before its
-//! diagnostic is made. A resize applied between frames projects the
-//! canvas and the clips again without allocating, and so do the first
-//! frame after it and the later ones. A batch that fills up counts what it
-//! refuses without allocating, the overlay still drawn whole, and the
-//! result screen's page, drawn every frame while it shows, allocates
-//! nothing either. The simple skin's frames made from presentation
-//! snapshots (`render::presentation::frame` counted with them) allocate
-//! nothing: the gain, the cover paints and the native line moving, a
-//! snapshot of another attempt, and the fields with nothing left. The
-//! full lane fixture on a declarative skin draws every note category, its
-//! bar group and each cover paint, then frames with no field left,
-//! without allocating. A declarative skin
-//! prepared for an attempt, its clips and its prepared text included,
-//! does the same with the snapshot's gauges changing: its first and later
-//! frames, a refused one, the frames around a resize, and a full batch
-//! with the overlay kept whole. A committed installation's loading
-//! presentation, with its lanes, its gauge drawn from a descriptor,
-//! progress and the chosen chart's rasterized text installed, builds its
-//! first and later loading frames, a refused one, and the next lifetime's
-//! first frame, its state started afresh in place, without allocating;
-//! the load's lines are drawn in a text pass outside this count. An imported
-//! skin (JSON, a bitmap font and page images through the importer) does
-//! the same with its bitmap text installed: its loading frames with
-//! covers moving its trimmed paint every frame, each frame's runs
-//! resolved to scissors, inline clips included, as the renderer draws
-//! them, across a resize, a refusal and the next lifetime; and an
-//! attempt's play frames with bitmap labels, batches short of sprites and
-//! of runs keeping the overlay whole. An imported skin with outline text
-//! builds its play frames and then its loading frames, each with lines
-//! rasterized by its producer, without allocating. A skin refused because
-//! with the other screens' skins it passes the texels they share is
-//! refused without allocating by the player's allocation guards
-//! (`a_refused_shared_admission_alloc`), which can charge a committed skin
-//! an atlas's cap without uploading one.
-//!
-//! The counting allocator counts only on the thread that opted in, so the
-//! harness's own threads do not disturb it. This file holds a single test
-//! for the same reason. Each counted span is a [`Span`], which starts with
-//! the positive control and stops counting on every way out of it, before
-//! anything is asserted or reported. Profiles and the positive control:
-//! design.md "Scope of No Allocation".
+//! One test only: `ALLOCS` is process-wide.
 
 mod common;
 mod decl_support;
@@ -114,11 +66,6 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static GLOBAL: Counting = Counting;
 
-/// A counted span of this thread's allocations. Made, it counts from a
-/// positive control: an allocation kept through `black_box`, which must
-/// be counted. Ended or dropped on any other way out (a panic unwinding
-/// through it included), it stops counting, so what follows it, the
-/// assertions and their messages, is never counted.
 struct Span {
     control: u64,
 }
@@ -133,7 +80,6 @@ impl Span {
         }
     }
 
-    /// Stops counting: the positive control's count, then the span's.
     fn end(self) -> (u64, u64) {
         let control = self.control;
         drop(self);
@@ -147,8 +93,6 @@ impl Drop for Span {
     }
 }
 
-/// Runs `work` in a [`Span`]; its result and the allocations it made,
-/// checked against the positive control once counting has stopped.
 fn counted<R>(work: impl FnOnce() -> R) -> (R, u64) {
     let span = Span::start();
     let out = work();
@@ -160,9 +104,6 @@ fn counted<R>(work: impl FnOnce() -> R) -> (R, u64) {
 const FRAMES: i64 = 460;
 const FRAME_US: i64 = 16_667;
 
-/// Taps 25 ms apart over every lane, then a long note per key lane, with
-/// BPM changes and a STOP, so frames draw notes, long note bodies, text
-/// and the effects of the judgments fed to them.
 fn chart() -> (Chart, Vec<(u8, TimeUs)>) {
     let mut b = ChartBuilder::new(150_000)
         .bpm(TimeUs(2_000 * MS), 180_000)
@@ -181,7 +122,6 @@ fn chart() -> (Chart, Vec<(u8, TimeUs)>) {
     (b.build().unwrap(), taps)
 }
 
-/// What the play has judged so far, fed to the frames as their effects.
 struct Feed<'a> {
     chart: &'a Chart,
     taps: &'a [(u8, TimeUs)],
@@ -192,9 +132,6 @@ struct Feed<'a> {
 }
 
 impl Feed<'_> {
-    /// Fills `effects` with frame `now`'s: every tap that has reached the
-    /// line judged, and each long note held from its head and finished at
-    /// its end.
     fn fill(&mut self, now: TimeUs, effects: &mut Vec<JudgeEvent>) {
         effects.clear();
         while self.next < self.taps.len() && self.taps[self.next].1 <= now && effects.len() < 32 {
@@ -225,7 +162,6 @@ impl Feed<'_> {
             let notes = &self.chart.lanes[usize::from(l)];
             let (index, ln) = (notes.len() - 1, notes[notes.len() - 1]);
             let end = ln.end();
-            // Odd lanes are released 100 ms early, even lanes at the end.
             let release = if l % 2 == 1 {
                 TimeUs(end.0 - 100 * MS)
             } else {
@@ -261,7 +197,6 @@ impl Feed<'_> {
             } else {
                 &[]
             };
-            // A release at the end does not end the visual hold early.
             let skip = usize::from(release == end && kinds.len() == 2);
             for &kind in &kinds[skip..] {
                 effects.push(JudgeEvent {
@@ -276,15 +211,11 @@ impl Feed<'_> {
     }
 }
 
-/// The measurement overlay at its fullest: 13 lines of 56 glyphs, none a
-/// space, and the glyphs they draw.
 fn overlay_lines() -> (Vec<String>, usize) {
     let lines: Vec<String> = (0..13).map(|i| format!("{i:0>56}")).collect();
     (lines, 13 * 56)
 }
 
-/// The overlay's glyphs at the end of the staged batch: 15×21 sprites
-/// right of x 1000.
 fn overlay_drawn(staging: &Staging) -> usize {
     staging
         .batch()
@@ -295,7 +226,6 @@ fn overlay_drawn(staging: &Staging) -> usize {
         .count()
 }
 
-/// A skin that pushes a sprite, then refuses the frame.
 struct Refusing;
 
 impl PlaySkin for Refusing {
@@ -312,8 +242,6 @@ impl PlaySkin for Refusing {
 #[test]
 fn frames_do_not_allocate_from_the_first() {
     let (chart, taps) = chart();
-    // The attempt prepared, its playhead and every lane assist included,
-    // before counting.
     let mut skin = SimpleSkin::new();
     skin.prepare_attempt(&chart, None, bms_model::LnMode::Ln)
         .unwrap();
@@ -328,8 +256,6 @@ fn frames_do_not_allocate_from_the_first() {
     );
     let capacity = u32::try_from(MAX_SPRITES).unwrap();
     let mut staging = Staging::new(capacity, &skin.canvas([1920, 1080]));
-    // A clip over the lanes' rows: its scissor is projected with the
-    // canvas.
     staging.set_clips(ClipTable::new(vec![[0.0, 80.0, 1920.0, 800.0]]).unwrap());
     let v = view(42, 1_234);
     let mut effects: Vec<JudgeEvent> = Vec::with_capacity(64);
@@ -343,8 +269,6 @@ fn frames_do_not_allocate_from_the_first() {
     };
     let (lines, glyphs) = overlay_lines();
     let overlay: Vec<&str> = lines.iter().map(String::as_str).collect();
-    // What `Renderer::build` does, before `submit` calls into wgpu, for
-    // frame `k`: the instances it staged, the overlay's included.
     let mut frame = |staging: &mut Staging, skin: &mut SimpleSkin, k: i64| {
         let now = TimeUs(k * FRAME_US);
         feed.fill(now, &mut effects);
@@ -355,12 +279,9 @@ fn frames_do_not_allocate_from_the_first() {
         staging.build(skin, &f).map(|()| staging.instances().len())
     };
 
-    // The first frame, with the batch and the staging fresh from their
-    // reservation.
     let (first, first_allocs) = counted(|| frame(&mut staging, &mut skin, 0));
     assert!(first.unwrap() > glyphs);
     assert_eq!(first_allocs, 0, "the first frame allocated");
-    // Every later frame.
     let (drawn, later_allocs) = counted(|| {
         (1..FRAMES)
             .map(|k| frame(&mut staging, &mut skin, k))
@@ -370,10 +291,6 @@ fn frames_do_not_allocate_from_the_first() {
     assert_eq!(later_allocs, 0, "a later frame allocated");
     assert_eq!(overlay_drawn(&staging), glyphs, "the overlay was cut");
 
-    // A skin refusing a frame after pushing a sprite: the refusal leaves
-    // nothing staged and allocates nothing. Counting ended on the error's
-    // way out, before anything formats it: the diagnostic made after it
-    // is not counted.
     let mut refusing = Refusing;
     let f = FrameInput {
         overlay: &overlay,
@@ -390,9 +307,6 @@ fn frames_do_not_allocate_from_the_first() {
     assert_eq!(error_allocs, 0, "a refused frame allocated");
     assert!(staging.instances().is_empty());
 
-    // A resize to 21:9 applied between frames, as `Renderer::resize`
-    // applies it: the canvas and the clip projected again, then the first
-    // frame after it, then later ones.
     let (resized, resize_allocs) = counted(|| {
         staging.project(&skin.canvas([2560, 1080]));
         frame(&mut staging, &mut skin, FRAMES)
@@ -402,8 +316,6 @@ fn frames_do_not_allocate_from_the_first() {
         resize_allocs, 0,
         "the resize or the frame after it allocated"
     );
-    // The layout letterboxed at scale 1 with 320 columns of bars: the clip
-    // moves with it.
     assert_eq!(staging.projection().target(), [2560, 1080]);
     assert_eq!(
         staging.scissor(Some(ClipId(0))),
@@ -423,9 +335,6 @@ fn frames_do_not_allocate_from_the_first() {
         "every long note held and finished"
     );
 
-    // A batch and staging too small for a frame of the chart prepared
-    // again, its notes not yet judged: the batch counts what it refuses,
-    // the overlay follows whole from its reserve, and nothing allocates.
     skin.prepare_attempt(&chart, None, bms_model::LnMode::Ln)
         .unwrap();
     let mut small = Staging::new(32, &skin.canvas([1920, 1080]));
@@ -440,8 +349,6 @@ fn frames_do_not_allocate_from_the_first() {
     assert_eq!(overlay_drawn(&small), glyphs, "the overlay was cut");
     assert_eq!(full_allocs, 0, "a full batch allocated");
 
-    // The result screen's page, its graphs at their fullest, allocates
-    // nothing either: built from lines already made and graphs held.
     let mut graphs = game::ResultGraphs::EMPTY;
     graphs.traces.fill(Some(game::GaugeTrace {
         gauge: 0,
@@ -478,8 +385,6 @@ fn frames_do_not_allocate_from_the_first() {
     result_frames();
 }
 
-/// A result skin of two solid cells in `dir`, drawing `elements` (image,
-/// left edge) as full-height bands on the screen timer.
 fn result_skin(dir: &std::path::Path, elements: &[(u32, i32)], texts: usize) -> skin_model::Skin {
     use skin_model::{
         Align, Anchor, Ease, ElementDef, End, Filter, Fit, FontRef, KeyDef, Overflow, Place,
@@ -551,7 +456,6 @@ fn result_skin(dir: &std::path::Path, elements: &[(u32, i32)], texts: usize) -> 
     skin_model::Skin::new_result(def, ResultDefs::default()).unwrap()
 }
 
-/// A text producer of the stub's ([`decl_support::Text`]).
 fn stub_text() -> Arc<dyn render::AttemptText> {
     Arc::new(decl_support::Text {
         calls: std::sync::atomic::AtomicU32::new(0),
@@ -561,11 +465,6 @@ fn stub_text() -> Arc<dyn render::AttemptText> {
     })
 }
 
-/// C11's renderer half (S10-09i): the result's commit point allocates
-/// nothing: the commit of a layout staged on the pages installed, at its
-/// text capacity, the installation of its staged lines, and its frames
-/// with the strip at its fullest, the first after the commit included; and
-/// the commit of a layout on another array.
 fn result_frames() {
     use skin_model::{
         BestView, LampKey, Layout, ResultChart, ResultFrame, ResultLabels, ResultScore,
@@ -607,7 +506,6 @@ fn result_frames() {
         timelines: None,
         totals: Default::default(),
     };
-    // B prepared beside A: staged on its pages, its state and lines.
     let token = r.install(ScreenKind::Result, &b, 2).unwrap();
     let mut res = b.skin().prepare_result();
     let labels = ResultLabels {
@@ -645,7 +543,6 @@ fn result_frames() {
     assert_eq!(commit, 0, "the result's commit allocated");
     assert_eq!(text, 0, "the result's staged lines' installation allocated");
     assert_eq!(allocs, 0, "the result's frames allocated");
-    // A layout on another array: the commit keeps what it replaces.
     let other = tempfile::tempdir().unwrap();
     let c = result_skin(other.path(), &[(0, 0)], 0);
     let c_atlas = c.atlas(Variant::Lo, r.atlas_limits(), &|| false).unwrap();
@@ -655,9 +552,6 @@ fn result_frames() {
     assert_eq!(commit, 0, "a commit on another array allocated");
 }
 
-/// Every run's scissor as the renderer resolves it while drawing
-/// ([`Staging::run_scissor`]): the runs that draw somewhere, and those
-/// with an inline clip rect.
 fn resolve(staging: &Staging) -> (usize, usize) {
     staging
         .batch()
@@ -669,19 +563,6 @@ fn resolve(staging: &Staging) -> (usize, usize) {
         })
 }
 
-/// The imported skin ([`json_support`]: JSON, a bitmap font and page
-/// images through the importer, its atlas and bundle), committed on a
-/// renderer. Its loading presentation, the chosen chart's bitmap text
-/// prepared and installed between frames, builds its first and later
-/// frames with LIFT's paint and its follower moving with covers changing
-/// every frame, crossing the trim line and leaving it, and one at full
-/// coverage, each frame's runs resolved to scissors, the inline ones
-/// included; then an applied resize and the frames after it, a refused
-/// frame and the poisoned one after it, and the next lifetime's first
-/// frame. An attempt prepared with bitmap labels builds its first and
-/// later play frames with the overlay, and a batch short of sprites and
-/// one short of runs with sprites to spare keep the overlay whole. None
-/// allocates; preparation and GPU work stay outside the counts.
 fn imported_frames(chart: &Chart, overlay: &[&str], glyphs: usize) {
     let mut r = offscreen(1_920, 1_080);
     let (_dir, b) = json_support::bundle(&r);
@@ -704,8 +585,6 @@ fn imported_frames(chart: &Chart, overlay: &[&str], glyphs: usize) {
         &skin.canvas([1920, 1080]),
     );
     staging.set_clips(b.clips().clone());
-    // Lift cycling 0 to 990 ‰ by 30 ‰ a frame: the paint below, across
-    // and above its line.
     let lifted = |lifetime: u64, k: i64, lift: u16| {
         let mut f = common::loading_frame(lifetime, TimeUs(k * FRAME_US), TimeUs(0));
         f.lanes.lift = lift;
@@ -738,7 +617,6 @@ fn imported_frames(chart: &Chart, overlay: &[&str], glyphs: usize) {
     });
     assert!(later.unwrap() > 0, "no run carried an inline clip");
     assert_eq!(later_allocs, 0, "a later imported loading frame allocated");
-    // Full coverage: the lift at 1 000 ‰ (on), no field left above it.
     let (full, full_allocs) =
         counted(|| loading(&mut staging, &mut skin, &lifted(1, FRAMES, 1_000)));
     assert!(full.unwrap().0 > 0);
@@ -779,7 +657,6 @@ fn imported_frames(chart: &Chart, overlay: &[&str], glyphs: usize) {
     assert!(second.unwrap().0 > 0);
     assert_eq!(second_allocs, 0, "an imported second lifetime allocated");
 
-    // An attempt with bitmap labels, prepared outside the count.
     let ctx = context(&GAUGES, false);
     let a = render::AttemptInput {
         chart,
@@ -807,7 +684,6 @@ fn imported_frames(chart: &Chart, overlay: &[&str], glyphs: usize) {
     };
     let (first, first_allocs) = counted(|| frame(&mut staging, &mut skin, 0));
     let (quads, _) = first.unwrap();
-    // Four lines of bitmap glyphs, "AB" and "AB C" among them.
     assert!(quads >= glyphs + 9, "{quads}");
     assert_eq!(
         first_allocs, 0,
@@ -825,8 +701,6 @@ fn imported_frames(chart: &Chart, overlay: &[&str], glyphs: usize) {
     );
     assert_eq!(overlay_drawn(&staging), glyphs, "the overlay was cut");
 
-    // A batch of 4 sprites in 2 runs: the skin's quads refused and
-    // counted, the overlay whole from its reserve.
     let mut small = Staging::with_runs(4, 2, &skin.canvas([1920, 1080]));
     small.set_clips(b.clips().clone());
     let f = FrameInput {
@@ -842,10 +716,6 @@ fn imported_frames(chart: &Chart, overlay: &[&str], glyphs: usize) {
     assert_eq!(overlay_drawn(&small), glyphs, "the overlay was cut");
     assert_eq!(full_allocs, 0, "an imported full batch allocated");
 
-    // Room for every sprite but one run: the additive mark needs a second
-    // run, so it is refused and counted, as is any later quad that cannot
-    // extend the one run (an alpha unclipped quad still can), while
-    // sprites are left over; the overlay follows whole from the reserve.
     let mut narrow = Staging::with_runs(skin.capacity(), 1, &skin.canvas([1920, 1080]));
     narrow.set_clips(b.clips().clone());
     let (refused, run_allocs) = counted(|| {
@@ -865,13 +735,6 @@ fn imported_frames(chart: &Chart, overlay: &[&str], glyphs: usize) {
     assert_eq!(run_allocs, 0, "a run-limited imported batch allocated");
 }
 
-/// A declarative installation committed on a renderer, its loading
-/// presentation built through the installed skin over a staging sized for
-/// it: the first loading frame (its lifetime entered before the count),
-/// the later ones advancing on the loading clock, and a refused one
-/// (covers its lanes disagree with) and the same lifetime's next, and the
-/// next lifetime entered and its first frame built, all allocating
-/// nothing.
 fn loading_frames() {
     let mut r = offscreen(1_920, 1_080);
     let dir = tempfile::tempdir().unwrap();
@@ -887,8 +750,6 @@ fn loading_frames() {
     let (b, _) = bundle(&r, dir.path(), &look);
     let token = r.install(ScreenKind::Play, &b, 1).unwrap();
     r.commit(token).unwrap();
-    // The chart's stage file published into the chart layer between
-    // frames, outside the count; its back image absent (S10-12).
     let stage = chart_picture(
         skin_model::chart_image::ChartImage::Stage,
         b.side(),
@@ -898,8 +759,6 @@ fn loading_frames() {
         .publish_chart_images(render::ChartTarget::Committed, [Some(&stage), None, None])
         .unwrap();
     assert!(table.present(skin_model::chart_image::ChartImage::Stage));
-    // The chosen chart's text prepared and installed for lifetime 1
-    // between frames, outside the count.
     r.enter_loading(1);
     let chart = skin_model::ChartText {
         title: "T",
@@ -909,12 +768,9 @@ fn loading_frames() {
         genre: "G",
     };
     r.prepare_loading_text(1, 1, skin_model::TextSlots::ALL, &chart);
-    // The chart text's lines rasterized into the text layer: the title,
-    // the artist, the genre and the full title.
     assert_eq!(r.text_report().counts.placements, 4);
     assert_eq!(common::settle_text(&mut r), Ok(true));
     let mut skin = DeclSkin::of(&r.installation(ScreenKind::Play).unwrap());
-    // Built against the renderer's live array, as its own frames are.
     skin.set_chart_live(r.chart_key());
     let mut staging = Staging::with_runs(
         skin.capacity(),
@@ -922,8 +778,6 @@ fn loading_frames() {
         &skin.canvas([1920, 1080]),
     );
     staging.set_clips(b.clips().clone());
-    // Each frame with the shown gauge's descriptor, progress at 40 % and
-    // the text's revision.
     let at = |k: i64| LoadingFrame {
         load: skin_model::LoadState {
             since: TimeUs(0),
@@ -949,8 +803,6 @@ fn loading_frames() {
     });
     assert!(later.unwrap() > 0);
     assert_eq!(later_allocs, 0, "a later loading frame allocated");
-    // The frame's play level reaches the skin: its mark draws with it, and
-    // not in a frame without one.
     staging.build_loading(&mut skin, &at(FRAMES)).unwrap();
     let with_level = staging.instances().len();
     let without = LoadingFrame {
@@ -975,8 +827,6 @@ fn loading_frames() {
     );
     assert_eq!(error_allocs, 0, "a refused loading frame allocated");
     assert!(staging.instances().is_empty());
-    // The next lifetime: its state started afresh in place, then its first
-    // frame built, as the renderer's loading frame does both.
     let next = common::loading_frame(2, TimeUs((FRAMES + 2) * FRAME_US), TimeUs(0));
     let (second, second_allocs) = counted(|| {
         skin.enter_loading(2);
@@ -989,9 +839,6 @@ fn loading_frames() {
         second_allocs, 0,
         "a second lifetime's first frame allocated"
     );
-    // A new choice's invalidation between frames, then a terminal absence
-    // published (S10-12): the frames reading the images unavailable, then
-    // absent, allocate nothing either.
     let shown = staging.instances().len();
     r.invalidate_chart_images();
     let (unavailable, unavailable_allocs) = counted(|| {
@@ -1019,10 +866,6 @@ fn loading_frames() {
     assert_eq!(absent_allocs, 0, "a frame with the images absent allocated");
 }
 
-/// A play staging's loading frames, built before its commit
-/// ([`render::Renderer::build_loading_on`]), allocate nothing: the first,
-/// later and refused builds, for a specialization on its own resources
-/// and for the installed bundle restaged on the installed ones.
 fn staged_loading_frames() {
     let mut r = offscreen(1_920, 1_080);
     let dir = tempfile::tempdir().unwrap();
@@ -1038,8 +881,6 @@ fn staged_loading_frames() {
     r.commit(token).unwrap();
     let chart = ChartBuilder::new(120_000).build().unwrap();
     let ctx = context(&GAUGES, false);
-    // Each case in a lifetime of its own: the refusal below latches for
-    // its lifetime.
     for (request, b, what) in [
         (2, &own, "own resources"),
         (3, &installed, "installed ones"),
@@ -1084,8 +925,6 @@ fn staged_loading_frames() {
     }
 }
 
-/// A `w`×`h` green picture, read and fitted into `which`'s slot of a
-/// chart layer of side `side`.
 fn chart_picture(
     which: skin_model::chart_image::ChartImage,
     side: u32,
@@ -1105,9 +944,6 @@ fn chart_picture(
         .unwrap()
 }
 
-/// The presentation snapshots the simple skin's frames are made from:
-/// Floating at target green 300 with `H` from 1/100 to 3, covers moving
-/// on and off, then no field left (SUDDEN+ or LIFT at 1 000 ‰).
 fn snapshots() -> Vec<PresentationSnapshot> {
     let mut out = Vec::new();
     for k in 0..40_u16 {
@@ -1144,7 +980,6 @@ fn snapshots() -> Vec<PresentationSnapshot> {
     out
 }
 
-/// A snapshot with `covers` and `H` `h`/40.
 fn snapshot(covers: game::Covers, h: u64) -> PresentationSnapshot {
     PresentationSnapshot {
         options: game::PlayOptions::new(game::HiSpeedSettings::default(), covers).unwrap(),
@@ -1159,11 +994,6 @@ fn snapshot(covers: game::Covers, h: u64) -> PresentationSnapshot {
     }
 }
 
-/// The simple skin's frames made as the player makes them, each from a
-/// presentation snapshot through [`render::presentation::frame`] at the
-/// chart's tempo: the gain, the cover paints and the native line moving
-/// from frame to frame, a snapshot of another attempt and the fields with
-/// nothing left, from the first, allocate nothing.
 fn simple_presented_frames(chart: &Chart, overlay: &[&str]) {
     let snapshots = snapshots();
     let mut skin = SimpleSkin::new();
@@ -1204,11 +1034,6 @@ fn simple_presented_frames(chart: &Chart, overlay: &[&str]) {
     assert_eq!(later_allocs, 0, "a presented later frame allocated");
 }
 
-/// The full lane fixture on a declarative skin: its first frame at a
-/// field draws every note category, the bar group and each cover paint
-/// as quads, then frames moving the playhead, the gain and the covers,
-/// and frames with no field left (LIFT or SUDDEN+ at 1 000 ‰), which
-/// draw no note geometry and keep SUDDEN+'s paint, all allocate nothing.
 fn declarative_lane_frames() {
     let r = offscreen(1_920, 1_080);
     let dir = tempfile::tempdir().unwrap();
@@ -1258,7 +1083,6 @@ fn declarative_lane_frames() {
         "the full lane fixture's later frames allocated"
     );
     for (cover, lift) in [(200, 1_000), (1_000, 100), (1_000, 1_000)] {
-        // The field first draws every category.
         assert_eq!(frame(&mut staging, &mut skin, 900, FULL_LANES), Ok(()));
         let counts = part_counts(&r, &b, staging.instances());
         assert!(counts.iter().all(|&n| n > 0), "{counts:?}");
@@ -1279,13 +1103,6 @@ fn declarative_lane_frames() {
     }
 }
 
-/// A declarative skin prepared for an attempt of `chart`, as the
-/// renderer stages it: 64 image elements under a clip and a text element
-/// with its prepared line, over a staging sized for the skin. Its frames,
-/// with `taps` judged as effects and the shown gauge's value changing
-/// every frame, allocate nothing from the first; nor does a refused one, a
-/// resize and the frames after it, or a batch too small with the overlay
-/// following whole.
 fn declarative_frames(chart: &Chart, taps: &[(u8, TimeUs)], overlay: &[&str], glyphs: usize) {
     let r = offscreen(1_920, 1_080);
     let dir = tempfile::tempdir().unwrap();
@@ -1298,14 +1115,12 @@ fn declarative_frames(chart: &Chart, taps: &[(u8, TimeUs)], overlay: &[&str], gl
     let ctx = context(&GAUGES, false);
     let mut skin = DeclSkin::new(b.clone());
     skin.prepare(r.gpu(), &attempt(&r, chart, &ctx)).unwrap();
-    // The text element's line: frame 0, as a staging would attach one.
     let line = TextImage::new(b.uvs().get(0).unwrap(), [0.0, 0.0, 1.0, 1.0], 1.0);
     skin.attach_text(TextTable::new(vec![line])).unwrap();
     let (capacity, runs) = (skin.capacity(), skin.run_capacity());
     assert_eq!(capacity, 65);
     let mut staging = Staging::with_runs(capacity, runs, &skin.canvas([1920, 1080]));
     staging.set_clips(b.clips().clone());
-    // Views whose shown gauge differs frame to frame.
     let views: Vec<_> = (0..4)
         .map(|k| {
             let mut v = view(k, 100 * k);
@@ -1359,15 +1174,11 @@ fn declarative_frames(chart: &Chart, taps: &[(u8, TimeUs)], overlay: &[&str], gl
     });
     assert!(resized.unwrap() > 0);
     assert_eq!(resize_allocs, 0, "a declarative skin's resize allocated");
-    // The fixed canvas letterboxed with 320 columns of bars: the clip of
-    // the left half moves with it.
     assert_eq!(
         staging.scissor(Some(ClipId(0))),
         Scissor::Rect([320, 0, 960, 1080])
     );
 
-    // An attempt counting empty POORs as POORs, with a snapshot counting
-    // more of them than POORs: refused, allocating nothing.
     let refusing_ctx = context(&GAUGES, true);
     let mut refusing = DeclSkin::new(b.clone());
     refusing
@@ -1386,8 +1197,6 @@ fn declarative_frames(chart: &Chart, taps: &[(u8, TimeUs)], overlay: &[&str], gl
     );
     assert!(staging.instances().is_empty());
 
-    // A batch of 8 sprites for 65 quads: the batch counts what it refuses
-    // and the overlay follows whole from its reserve.
     let mut small = Staging::new(8, &skin.canvas([1920, 1080]));
     small.set_clips(b.clips().clone());
     let (dropped, full_allocs) =
@@ -1398,11 +1207,6 @@ fn declarative_frames(chart: &Chart, taps: &[(u8, TimeUs)], overlay: &[&str], gl
     assert_eq!(full_allocs, 0, "a declarative skin's full batch allocated");
 }
 
-/// Play frames of an imported skin whose title, artist and a literal are
-/// rasterized outline text, staged and committed on WARP: the renderer's
-/// builds (what each frame does before `submit` calls into wgpu) draw the
-/// lines and allocate nothing, from the first frame on; then its loading
-/// frames with the chosen chart's lines prepared and installed.
 fn outline_frames(chart: &Chart, overlay: &[&str]) {
     use outline_support::{Value, default_font, text, ttf};
     let mut r = offscreen(1_920, 1_080);
@@ -1456,16 +1260,12 @@ fn outline_frames(chart: &Chart, overlay: &[&str]) {
     assert_eq!(later_allocs, 0, "a later outline text frame allocated");
     r.submit().unwrap();
 
-    // The loading presentation's chart text rasterized by the same
-    // producer into the same layer and installed between frames: the
-    // renderer's loading builds draw it and allocate nothing either.
     r.enter_loading(1);
     let chosen = skin_model::ChartText {
         title: "Chosen",
         ..labels
     };
     r.prepare_loading_text(1, 1, skin_model::TextSlots::ALL, &chosen);
-    // The new title placed; the artist and the literal hits.
     let counts = r.text_report().counts;
     assert_eq!((counts.placements, counts.hits), (1, 2), "{counts:?}");
     assert_eq!(common::settle_text(&mut r), Ok(true));

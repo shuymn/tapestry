@@ -1,12 +1,3 @@
-//! Self-made imported skins with rasterized text, for the producer and
-//! renderer tests: a JSON definition naming generated TrueType fonts
-//! ([`crate::font_support`]) and distance-field `.fnt` records (D13), its
-//! texts drawn over a black canvas, through the real importer
-//! (`read_header`, `Config::defaults`, `import`), the font files read by a
-//! `FontReader`, the producer built from them and a generated default
-//! font, and the atlas built with its text layer and bundled as production
-//! bundles are.
-
 #![allow(dead_code)]
 
 use std::fs;
@@ -21,12 +12,8 @@ use tempfile::TempDir;
 
 use super::font_support::{self, Spec};
 
-/// The default font's family in the tests.
 pub const DEFAULT_FAMILY: &str = "Test Default";
 
-/// The generated default font: [`font_support::cjk`] with a cap height of
-/// 600, so its lines sit lower than a 700-cap face's, and a `.notdef` of
-/// 800 × 600, unlike a Latin face's.
 pub fn default_spec() -> Spec {
     let mut s = font_support::cjk(DEFAULT_FAMILY);
     s.os2 = font_support::Os2::V4 { cap_height: 600 };
@@ -34,21 +21,16 @@ pub fn default_spec() -> Spec {
     s
 }
 
-/// The generated default font, loaded as the runtime one is.
 pub fn default_font() -> Arc<DefaultFont> {
     Arc::new(DefaultFont::from_data(font_support::build(&default_spec()), DEFAULT_FAMILY).unwrap())
 }
 
-/// What a text shows.
 #[derive(Clone, Debug)]
 pub enum Value {
-    /// The chart field the source's `ref` names (10 the title).
     Ref(i32),
     Literal(String),
 }
 
-/// A text of the definition: its font record's id, size and box,
-/// `[x, y, w, h]` in canvas pixels, y down.
 #[derive(Clone, Debug)]
 pub struct TextSpec {
     pub font: &'static str,
@@ -57,8 +39,6 @@ pub struct TextSpec {
     pub rect: [i32; 4],
 }
 
-/// A font record: its id and file, and its `type` (1 a distance-field
-/// font, D13).
 #[derive(Clone, Debug)]
 pub struct FontRec {
     pub id: &'static str,
@@ -66,8 +46,6 @@ pub struct FontRec {
     pub kind: Option<i32>,
 }
 
-/// The skin's folder: `files` written in it, and a definition with
-/// `fonts` and `texts`.
 pub fn folder(files: &[(&str, Vec<u8>)], fonts: &[FontRec], texts: &[TextSpec]) -> TempDir {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
@@ -117,14 +95,12 @@ pub fn folder(files: &[(&str, Vec<u8>)], fonts: &[FontRec], texts: &[TextSpec]) 
     dir
 }
 
-/// The skin of `dir` imported with its header's defaults.
 pub fn import(dir: &Path) -> skin_beatoraja::Imported {
     let (mut def, header) = skin_beatoraja::read_header(dir, "s.json").unwrap();
     let config = skin_beatoraja::Config::defaults(&header);
     skin_beatoraja::import(&mut def, &header, &config, skin_model::ScreenKind::Play).unwrap()
 }
 
-/// The font files `skin`'s texts are set in, read for installation.
 pub fn read_fonts(skin: &Skin) -> Vec<(u32, Vec<u8>)> {
     let mut reader = FontReader::new(skin.sheet());
     skin.outline_fonts()
@@ -133,18 +109,14 @@ pub fn read_fonts(skin: &Skin) -> Vec<(u32, Vec<u8>)> {
         .collect()
 }
 
-/// `skin`'s producer with `default`.
 pub fn producer(skin: &Skin, default: &Arc<DefaultFont>) -> Result<OutlineText, OutlineError> {
     OutlineText::new(skin, read_fonts(skin), default)
 }
 
-/// The skin of `dir` as a bundle for `r`, with its producer: imported, its
-/// atlas with the text layer for a 1920×1080 target.
 pub fn bundle_in(r: &Renderer, dir: &Path, default: &Arc<DefaultFont>) -> Arc<SkinBundle> {
     bundle_with(r, dir, |skin| Arc::new(producer(skin, default).unwrap()))
 }
 
-/// [`bundle_in`] with the producer `text` makes of the skin.
 pub fn bundle_with(
     r: &Renderer,
     dir: &Path,
@@ -160,7 +132,6 @@ pub fn bundle_with(
     Arc::new(bundle.with_text(text).unwrap())
 }
 
-/// A TrueType font record `f` of `ttf.ttf`.
 pub fn ttf() -> FontRec {
     FontRec {
         id: "f",
@@ -169,7 +140,6 @@ pub fn ttf() -> FontRec {
     }
 }
 
-/// A distance-field record `d` of `d.fnt`, whose file need not exist.
 pub fn distance_field() -> FontRec {
     FontRec {
         id: "d",
@@ -178,7 +148,6 @@ pub fn distance_field() -> FontRec {
     }
 }
 
-/// A text of font record `font`, size `size`, at `rect`, showing `value`.
 pub fn text(font: &'static str, size: i32, value: Value, rect: [i32; 4]) -> TextSpec {
     TextSpec {
         font,
@@ -188,7 +157,6 @@ pub fn text(font: &'static str, size: i32, value: Value, rect: [i32; 4]) -> Text
     }
 }
 
-/// [`folder`] as a decision skin's (the source's type 6).
 pub fn decision_folder(
     files: &[(&str, Vec<u8>)],
     fonts: &[FontRec],
@@ -201,9 +169,6 @@ pub fn decision_folder(
     dir
 }
 
-/// The decision skin of `dir` as a bundle for `r`: imported into the
-/// decision slot, its atlas for a 1920×1080 target, with a producer of
-/// `default` when it has rasterized text.
 pub fn decision_bundle_in(r: &Renderer, dir: &Path, default: &Arc<DefaultFont>) -> Arc<SkinBundle> {
     let (mut def, header) = skin_beatoraja::read_header(dir, "s.json").unwrap();
     let config = skin_beatoraja::Config::defaults(&header);
@@ -223,7 +188,6 @@ pub fn decision_bundle_in(r: &Renderer, dir: &Path, default: &Arc<DefaultFont>) 
     })
 }
 
-/// A bitmap font record `g` of `g.fnt`.
 pub fn bitmap() -> FontRec {
     FontRec {
         id: "g",
@@ -232,8 +196,6 @@ pub fn bitmap() -> FontRec {
     }
 }
 
-/// The bitmap font [`bitmap`] names and its page: size 8, `A` and `B`
-/// each an opaque white 8 × 8 cell of a 16 × 8 page.
 pub fn bitmap_files() -> Vec<(&'static str, Vec<u8>)> {
     let mut fnt = String::from(
         "info face=\"g\" size=8 padding=0,0,0,0\n\
