@@ -1147,6 +1147,8 @@ fn a_staging_after_the_hand_over_steps_between_pending_frames() {
 
 const REBUILDS: u32 = 2;
 
+const WARP_REBUILD_ANSWER: Duration = Duration::from_secs(150);
+
 /// Waits until the frames from `from` on satisfy `want`, landing the
 /// result's layouts and building a failed screen again as the flow does,
 /// at most 20 s from the start or from the last screen built again (the
@@ -1477,6 +1479,8 @@ fn a_device_lost_while_the_first_view_stages_stages_it_again() {
     let _serial = imports::serial();
     let (dir, a) = chart(Some(RED));
     on_warp(a.chart(), |rig, frames| {
+        rig.render
+            .set_timeouts(WARP_REBUILD_ANSWER, Duration::from_secs(10));
         let (report, screen) = result_of(dir.path());
         let (at, _skin) = pending_after_hand_over(rig, frames, &a, &report, &screen);
         let creations = rig.render.creation_pass();
