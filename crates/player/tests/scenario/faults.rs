@@ -1196,7 +1196,7 @@ fn job_cap_terminates_the_worker_and_blacks_its_panels() {
             .map(|at| format!("capture = {{ at = {at}, file = \"c{at}.png\" }}")),
     );
     steps.extend([LOST, LOST_SKIN, FAULT_SELECT].map(str::to_owned));
-    steps.extend(retried(6_200, "r", &again));
+    steps.extend(retried(6_200, false, "r", &again));
     steps.extend([FAULT_PLAY, "result = \"back\"", "quit = {}"].map(str::to_owned));
     let steps: Vec<&str> = steps.iter().map(String::as_str).collect();
     let text = video_text(&steps);
@@ -1296,11 +1296,17 @@ fn video_text(steps: &[&str]) -> String {
 }
 
 /// The steps of a play of [`write_fault_chart`]'s chart left at `retry_ms`
-/// (the quit key, onto its result) and retried from its result, the next
-/// attempt captured at each of `ats` as `<prefix><ms>`.
-fn retried(retry_ms: i64, prefix: &str, ats: &[i64]) -> Vec<String> {
+/// (the quit key, onto its result, after the development fault's fire when
+/// `after_fault`) and retried from its result, the next attempt captured at
+/// each of `ats` as `<prefix><ms>`.
+fn retried(retry_ms: i64, after_fault: bool, prefix: &str, ats: &[i64]) -> Vec<String> {
+    let after = if after_fault {
+        ", after = \"fault\""
+    } else {
+        ""
+    };
     let mut steps = vec![format!(
-        "play = {{ input = \"logs/f.tprl\", until = {{ at_ms = {retry_ms}, command = \"quit\" }} }}"
+        "play = {{ input = \"logs/f.tprl\", until = {{ at_ms = {retry_ms}, command = \"quit\"{after} }} }}"
     )];
     steps.extend(
         ats.iter()
@@ -1484,15 +1490,15 @@ const CLOSING_US: i64 = 1_000_000;
 /// A decoder that hangs where it would answer its close, its worker's
 /// control loop beating, is given up on at the close's deadline when the
 /// play is left (design.md "Threat Model" T02): the chart player's thread
-/// is frozen after the test acknowledged the frame taken and before the
-/// play is left: the quit key at 1 s, so its screen closes the player after
-/// its Closing, before the progress deadline, and retried from its result; the
-/// session loses that player for its missing answer (`Answer`) within the
-/// Closing, the 1 s close deadline, its tick and an allowance of the
-/// departure, and ends the worker: the retry launches a new process, whose
-/// chart video shows the frame taken, and the game holds no more handles
-/// of a worker's kinds than it did before the fault, none of them the hung
-/// worker's process. Nothing is captured from the
+/// is frozen after the test acknowledged the frame taken, and the quit key
+/// waits for that fire (`after = "fault"`), so its screen closes the player
+/// after its Closing, before the progress deadline, and the play is retried
+/// from its result; the session loses that player for its missing answer
+/// (`Answer`) within the Closing, the 1 s close deadline, its tick and an
+/// allowance of the departure, and ends the worker: the retry launches a
+/// new process, whose chart video shows the frame taken, and the game holds
+/// no more handles of a worker's kinds than it did before the fault, none
+/// of them the hung worker's process. Nothing is captured from the
 /// acknowledgement to the departure: the render thread closes the player
 /// when it leaves the play, and a read-back there would hold it for as long
 /// as the adapter takes, which on a loaded machine's WARP outlasts the
@@ -1513,14 +1519,17 @@ fn decoder_hang_with_healthy_heartbeat_then_departure_and_return() {
         "capture = { at = 237, file = \"c237.png\" }",
         FAULT_SELECT,
     ];
-    let again = [1_185, 2_133];
     // The result holds the retry for 2 s: the return comes after the
     // departure's close deadline, so the session has given up on the
     // worker before the next attempt's opens.
-    let mut retry = retried(1_000, "r", &again);
+    let mut retry = retried(237, true, "r", &[1_185]);
     retry.insert(
         1,
         "capture = { result_at = 2000, file = \"held.png\" }".to_owned(),
+    );
+    retry.insert(
+        3,
+        "capture = { since_previous = 948, file = \"r_later.png\" }".to_owned(),
     );
     steps.extend(retry.iter().map(String::as_str));
     steps.extend([FAULT_PLAY, "result = \"back\"", "quit = {}"]);
@@ -1543,26 +1552,28 @@ fn decoder_hang_with_healthy_heartbeat_then_departure_and_return() {
         c.capture("r1185");
         second = c.worker();
         reaped = ends_within(first, REAP);
-        c.capture("r2133");
+        c.capture("r_later");
         after = settled(c.game, &before, first);
     });
     run.ok();
     assert!(reaped, "the hung worker is reaped: {}", run.stdout);
-    let retry = [run.taken("r1185", 0), run.taken("r2133", 0)];
+    let retry = [run.taken("r1185", 0), run.taken("r_later", 0)];
     check_advances("the retry", &retry);
     assert_ne!(first, second, "the retry's worker is a new process");
-    assert_eq!(run.losses(), [LOSS_ANSWER + LOSS_CHART], "{}", run.stdout);
     let fired = run.fired();
-    // The quit key at 1 s of chart time, on the game's clock: c237's
-    // presentation less its chart time is the play's origin, or after it.
-    // The play is left after its Closing, which closes the player: the
-    // fault fires before, whether before the quit key or in the Closing
-    // (a late read-back of c237 acknowledges it late).
-    let quit = side(&run.dir, "c237", "presented_us") - run.chart_us("c237") + 1_000_000;
+    let [(quit, _)] = run.marks("until:sent")[..] else {
+        panic!("one quit key sent: {}", run.stdout);
+    };
+    let closed = quit + CLOSING_US - fired;
     assert!(
-        fired < quit + CLOSING_US,
-        "fired at {fired}, after the departure at {}",
-        quit + CLOSING_US
+        closed < PROGRESS_US,
+        "the departure's close came {closed} after the fire, not within the progress \
+         deadline {PROGRESS_US}: the progress deadline, not the close's, loses the player"
+    );
+    assert_eq!(run.losses(), [LOSS_ANSWER + LOSS_CHART], "{}", run.stdout);
+    assert!(
+        fired <= quit,
+        "fired at {fired}, after the quit key at {quit}"
     );
     let waited = run.seen() - quit;
     assert!(
@@ -1576,6 +1587,25 @@ fn decoder_hang_with_healthy_heartbeat_then_departure_and_return() {
     assert!(
         after.sees(second),
         "{after:?} after the return, its worker {second}"
+    );
+}
+
+#[test]
+fn a_quit_after_a_fault_that_never_fires_fails_naming_the_fault() {
+    let fx = Fixture::new();
+    write_tail_chart(&fx.library());
+    let (out, stdout, stderr) = fx.run(&scenario(&[
+        "select = { path = \"library/tail/tail.bms\" }",
+        "play = { input = \"auto\", until = { at_ms = 1000, command = \"quit\", after = \"fault\" } }",
+        "result = \"back\"",
+        "quit = {}",
+    ]));
+    assert_eq!(out.status.code(), Some(1), "{stdout}\n{stderr}");
+    assert!(
+        stderr.contains(
+            "step 2 (play): the play ended before the development fault fired (after = \"fault\")"
+        ),
+        "{stderr}"
     );
 }
 
@@ -1770,6 +1800,10 @@ fn starved_worker_after_a_frame_blacks_its_panels() {
 
     // On the selection screen: its skin movie alone.
     let fx = Fixture::new();
+    let _keep = KeepOnFailure::of(
+        &fx,
+        "starved_worker_after_a_frame_blacks_its_panels_selection",
+    );
     write_chart(&fx.library(), "a", "譜面A");
     let skin = fx.base.join("selection");
     fs::create_dir_all(&skin).unwrap();
@@ -1795,19 +1829,17 @@ fn starved_worker_after_a_frame_blacks_its_panels() {
     )
     .unwrap();
     let ask = fx.base.join("wait.ask");
-    let shots: Vec<String> = (1..=48)
+    let shots: Vec<String> = (0..=48)
         .map(|k| {
             format!(
-                "capture = {{ select_at = {}, file = \"s{k}.png\" }}",
+                "capture = {{ movie_at = {}, file = \"s{k}.png\" }}",
                 250 * k
             )
         })
         .collect();
-    let mut steps: Vec<&str> = vec!["cursor = { path = \"library/a/a.bms\" }"];
-    steps.extend(shots.iter().map(String::as_str));
+    let mut steps: Vec<&str> = shots.iter().map(String::as_str).collect();
     steps.push("quit = {}");
     let witness = |px: &[[u8; 3]]| px[90 * VIDEO_SIZE[0] + 40];
-    let mut first_shown = None;
     let mut suspended = 0;
     let dir = fx.base.join("out");
     // The selection's first launch, cold, ends in its own outcome however
@@ -1821,13 +1853,11 @@ fn starved_worker_after_a_frame_blacks_its_panels() {
         .env("TAPESTRY_DEV_WAIT_ASK", &ask)
         .env("TAPESTRY_DEV_PREPARATION_GATE", &hold);
     let (out, stdout, stderr) = fx.run_during(&mut command, RUN_LIMIT, |game| {
-        let shown = (1..=40)
-            .find(|k| {
-                written(&dir, &format!("s{k}"), RUN_LIMIT, game);
-                shows(witness(&rgb(&dir.join(format!("s{k}.png")))))
-            })
-            .expect("the selection's movie shown");
-        first_shown = Some(shown);
+        written(&dir, "s0", RUN_LIMIT, game);
+        assert!(
+            shows(witness(&rgb(&dir.join("s0.png")))),
+            "s0: the selection's movie shown"
+        );
         suspended = suspend_when_waiting(&ask, worker_of(game, Duration::from_secs(10)));
     });
     assert_eq!(out.status.code(), Some(0), "{stdout}\n{stderr}");
@@ -1840,7 +1870,13 @@ fn starved_worker_after_a_frame_blacks_its_panels() {
         acked: None,
     };
     let suspended = game_time_of(&run.stdout, suspended);
-    check_starved(&run, suspended, 0, 1, 0);
+    check_starved(
+        &run,
+        suspended,
+        side(&run.dir, "s0", "select_origin_us"),
+        1,
+        0,
+    );
     // The selection frame that first drew the movie lost is marked when it
     // is built, after the frame before it was presented: every capture
     // presented from that mark on is of that frame or a later one.
@@ -1848,7 +1884,7 @@ fn starved_worker_after_a_frame_blacks_its_panels() {
     let drawn = run.skin_lost_off_play();
     assert!(seen <= drawn, "drawn lost at {drawn}, before {seen}");
     let mut after = 0;
-    for k in first_shown.unwrap()..=48 {
+    for k in 0..=48 {
         let name = format!("s{k}");
         if side(&run.dir, &name, "presented_us") >= drawn {
             after += 1;
@@ -1921,7 +1957,7 @@ fn next_attempt_recovers_a_live_worker() {
     );
     steps.push(FAULT_SELECT.to_owned());
     for prefix in ["b", "c", "d"] {
-        steps.extend(retried(3_000, prefix, &ats));
+        steps.extend(retried(3_000, false, prefix, &ats));
     }
     steps.extend([FAULT_PLAY, "result = \"back\"", "quit = {}"].map(str::to_owned));
     let steps: Vec<&str> = steps.iter().map(String::as_str).collect();
