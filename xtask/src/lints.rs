@@ -375,6 +375,7 @@ pub const IN_PLAY: &[Site] = &[
             "PlayerRig::closing_began",
             "until_due",
             "until_fired",
+            "until_released",
             "PlayerRig::take_received",
             "PlayerRig::result_view_shown",
             "PlayerRig::result_sound_due",

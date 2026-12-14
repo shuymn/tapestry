@@ -1483,7 +1483,13 @@ impl Selection {
                     return false;
                 }
                 Some(SelectStep::Capture(k)) => match captures.and_then(|c| c.status(k)) {
-                    Some(st) if matches!(st.axis, crate::dev::scenario::Axis::Select(_)) => {
+                    Some(st)
+                        if matches!(
+                            st.axis,
+                            crate::dev::scenario::Axis::Select(_)
+                                | crate::dev::scenario::Axis::SelectMovie(_)
+                        ) =>
+                    {
                         if st.state == crate::dev::scenario::CaptureState::Unarmed {
                             return false;
                         }
@@ -3005,7 +3011,11 @@ impl PlayerRig<'_> {
             if let (Some(sc), Some(script)) = (&self.scenario, &sel.script)
                 && let Some(&SelectStep::Capture(k)) = script.front()
                 && let Some(st) = sc.captures.status(k)
-                && matches!(st.axis, crate::dev::scenario::Axis::Select(_))
+                && matches!(
+                    st.axis,
+                    crate::dev::scenario::Axis::Select(_)
+                        | crate::dev::scenario::Axis::SelectMovie(_)
+                )
             {
                 let (lifetime, revision) = sel.feed.published();
                 sc.captures.arm_select(k, lifetime, revision);
@@ -3280,11 +3290,13 @@ impl PlayerRig<'_> {
             Some(&SelectStep::Play(p)) => {
                 script.done();
                 sc.until = p.until;
+                sc.after_fault = p.after_fault;
                 sc.pad_lands = p.pad;
                 sc.captures.bind(self.generation);
             }
             Some(&SelectStep::Rounds(_)) => {
                 sc.until = None;
+                sc.after_fault = false;
                 sc.pad_lands = None;
                 sc.captures.bind(self.generation);
                 sc.rounds = sc.rounds.saturating_add(1);
@@ -3370,7 +3382,16 @@ impl PlayerRig<'_> {
         if sc.until.take().is_some()
             && let Some(o) = play
         {
-            script.fail_at(o, "the play ended before at_ms");
+            let unfired = sc.after_fault
+                && !crate::dev::scenario::FAULT_FIRED.load(std::sync::atomic::Ordering::Acquire);
+            script.fail_at(
+                o,
+                if unfired {
+                    "the play ended before the development fault fired (after = \"fault\")"
+                } else {
+                    "the play ended before at_ms"
+                },
+            );
             failed = true;
         }
         match sc.captures.settle(self.generation, self.figures.is_some()) {
@@ -7400,6 +7421,7 @@ pub(crate) mod tests {
             chart_input: None,
             pending: None,
             until: None,
+            after_fault: false,
             sent: None,
             pad_lands: None,
             practice,
@@ -7435,6 +7457,7 @@ pub(crate) mod tests {
             SelectStep::Play(PlayStep {
                 input,
                 until: None,
+                after_fault: false,
                 pad: None,
             })
         };
@@ -10449,6 +10472,7 @@ pub(crate) mod tests {
             chart_input: None,
             pending: None,
             until: None,
+            after_fault: false,
             sent: None,
             pad_lands: None,
             practice: None,
