@@ -63,6 +63,21 @@ fn finish(r: &mut Renderer, b: &Arc<SkinBundle>, request: u64) -> PreparedToken 
     panic!("the staging never answered");
 }
 
+fn finish_resident(r: &mut Renderer, b: &Arc<SkinBundle>, request: u64) -> PreparedToken {
+    let asked = Instant::now();
+    loop {
+        if let Some(t) = stage(r, b, request).unwrap() {
+            return t;
+        }
+        assert!(
+            asked.elapsed() < Duration::from_secs(10),
+            "the staging never answered within 10 s"
+        );
+        boundary(r);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 fn pages_end(r: &mut Renderer) -> PagesStep {
     for _ in 0..10_000 {
         if let Some(end) = boundary(r).pages {
@@ -157,7 +172,7 @@ fn a_real_request_returns_before_residency() {
         assert_eq!(line.event, ResidencyEvent::Request);
         eprintln!("request returned in {took:?}: {line}");
     }
-    let token = finish(&mut r, &b, 1);
+    let token = finish_resident(&mut r, &b, 1);
     r.commit(token).unwrap();
     assert_eq!(colour(&mut r), [255, 0, 0]);
 }
