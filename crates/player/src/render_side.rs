@@ -3262,6 +3262,16 @@ impl RenderLink {
     }
 
     #[cfg(all(test, feature = "dev-tools"))]
+    pub fn passes(&self) -> u64 {
+        self.shared.passes.load(Ordering::SeqCst)
+    }
+
+    #[cfg(all(test, feature = "dev-tools"))]
+    pub fn between(&self) -> u32 {
+        self.shared.between.load(Ordering::SeqCst)
+    }
+
+    #[cfg(all(test, feature = "dev-tools"))]
     pub fn held_passes(&self) -> u64 {
         let [passes, _] = &self.shared.held;
         passes.load(Ordering::SeqCst)
