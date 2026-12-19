@@ -64,7 +64,7 @@ runs:
         restore-keys: ${{ steps.bin.outputs.prefix }}
     - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
       with:
-        version: 2026.12.10
+        version: 2026.12.11
         mise_dir: ${{ steps.bin.outputs.data }}
         install: ${{ inputs.install }}
         install_args: ${{ inputs.install_args }}
