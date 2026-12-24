@@ -125,12 +125,10 @@ impl Tally {
 /// now on until dropped, and what the decision saw since (tests): a
 /// settlement's begin and its bound observed inside the decision, the
 /// time moved only by [`advance`](Self::advance).
-#[cfg(feature = "dev-tools")]
 #[derive(Debug)]
 pub(crate) struct StopClock(Arc<Tally>);
 
 /// Freezes this thread's jobs' stop decision clock ([`StopClock`]).
-#[cfg(feature = "dev-tools")]
 pub(crate) fn stop_clock() -> StopClock {
     let t = tally();
     *t.decision() = Decision {
@@ -140,7 +138,6 @@ pub(crate) fn stop_clock() -> StopClock {
     StopClock(t)
 }
 
-#[cfg(feature = "dev-tools")]
 impl StopClock {
     /// The decision's time now.
     pub(crate) fn now(&self) -> Instant {
@@ -160,6 +157,7 @@ impl StopClock {
     }
 
     /// Lets the decision read real time again, what it saw kept.
+    #[cfg(feature = "dev-tools")]
     pub(crate) fn thaw(&self) {
         self.0.decision().frozen = None;
     }
@@ -194,7 +192,6 @@ impl StopClock {
     }
 }
 
-#[cfg(feature = "dev-tools")]
 impl Drop for StopClock {
     fn drop(&mut self) {
         self.0.decision().frozen = None;
@@ -1676,17 +1673,31 @@ fn a_jobs_sent_callback_runs_once_before_its_thread_ends() {
     assert!(rx.try_recv().is_err(), "the callback ran once");
 }
 
-/// How late past [`STOP_WAIT`] a runner that gives up at the bound may
-/// return on a loaded machine: its slices and the scheduler. The jobs it
-/// is checked against cannot end before the test releases them, which it
-/// does only after waiting [`HELD_FOR`]: a runner that waited for its job
-/// would answer nothing within that wait.
 const LATE: Duration = Duration::from_millis(750);
-/// How long the abandonment tests wait for the runner, the job held
-/// meanwhile; past [`STOP_WAIT`] + [`LATE`].
-const HELD_FOR: Duration = Duration::from_secs(7);
-#[cfg(feature = "dev-tools")]
 const ENDS_WITHIN: Duration = Duration::from_secs(300);
+
+fn waits_past_the_bound(clock: &StopClock, waiting: impl Fn() -> bool) {
+    assert!(wait_until(|| clock.seen().settling.is_some()));
+    let began = clock.seen().settling.unwrap();
+    for past in [STOP_WAIT, STOP_WAIT * 2] {
+        clock.advance_to(began + past);
+        clock.continued_now();
+        assert_eq!(clock.seen().gave_up, None, "given up {past:?} on");
+        assert!(waiting(), "returned {past:?} on");
+    }
+}
+
+fn gives_up_at_the_bound(clock: &StopClock, waiting: impl Fn() -> bool) -> Instant {
+    assert!(wait_until(|| clock.seen().stopped.is_some()));
+    let (seen, by) = clock.seen().stopped.unwrap();
+    assert_eq!(by - seen, STOP_WAIT);
+    clock.advance_to(by - Duration::from_micros(1));
+    clock.continued_now();
+    assert_eq!(clock.seen().gave_up, None, "given up before the bound");
+    assert!(waiting(), "returned before the bound");
+    clock.advance_to(by);
+    by
+}
 
 /// A VM held past the stop bound when the run ends: the runner gives up
 /// at the bound, on the decision's frozen clock, the VM still counted and
@@ -1748,13 +1759,14 @@ fn a_received_outcome_still_waits_within_the_stop_bound() {
         WORKERS.load(Ordering::SeqCst)
     );
     assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
-    let stopped = Instant::now();
+    let clock = stop_clock();
     stop.store(true, Ordering::SeqCst);
-    let ran = rx.recv_timeout(HELD_FOR);
-    let after = stopped.elapsed();
+    let by = gives_up_at_the_bound(&clock, || rx.try_recv().is_err());
+    let ran = rx.recv_timeout(ENDS_WITHIN);
     hold_exit(false);
     assert!(matches!(ran, Ok(Ran::Abandoned)), "{ran:?}");
-    assert!(after >= STOP_WAIT && after < STOP_WAIT + LATE, "{after:?}");
+    assert_eq!(clock.seen().gave_up, Some(by));
+    drop(clock);
     // Released, an unstopped job's outcome comes once its thread ends.
     let (_stop, rx) = started(|_: &Cancel| 7_u32);
     assert!(matches!(rx.recv_timeout(STOP_WAIT), Ok(Ran::Done(7))));
@@ -1775,15 +1787,12 @@ fn an_attempts_cancel_waits_for_the_thread_past_the_stop_bound() {
     let base = vm_hooks::live();
     let (started, joined) = counted();
     vm_hooks::hold();
+    let clock = stop_clock();
     let (signals, rx) = started_job(looping_job(dir.path(), &dropped));
     executing(base);
     signals.attempt.store(true, Ordering::SeqCst);
     assert!(wait_until(|| vm_hooks::waiting() == 1));
-    let early = rx.recv_timeout(STOP_WAIT + LATE);
-    assert!(
-        early.is_err(),
-        "returned before the thread ended: {early:?}"
-    );
+    waits_past_the_bound(&clock, || rx.try_recv().is_err());
     assert_eq!(vm_hooks::live(), base + 1);
     assert_eq!(counted(), (started + 1, joined));
     vm_hooks::release();
@@ -1799,15 +1808,12 @@ fn an_attempts_cancel_waits_for_the_thread_past_the_stop_bound() {
 fn an_attempts_cancel_never_abandons_a_held_thread() {
     let _serial = serial();
     hold_exit(true);
+    let clock = stop_clock();
     let (signals, rx) = started_job(|_: &Cancel| 7_u32);
     assert!(wait_until(|| exit_waiting() == 1));
     signals.attempt.store(true, Ordering::SeqCst);
-    let early = rx.recv_timeout(STOP_WAIT + LATE);
+    waits_past_the_bound(&clock, || rx.try_recv().is_err());
     hold_exit(false);
-    assert!(
-        early.is_err(),
-        "returned before the thread ended: {early:?}"
-    );
     assert!(matches!(rx.recv_timeout(STOP_WAIT), Ok(Ran::Done(7))));
 }
 
@@ -1826,19 +1832,19 @@ fn the_runs_end_during_an_attempts_cancel_abandons_within_the_bound() {
     let base = vm_hooks::live();
     let (started, joined) = counted();
     vm_hooks::hold();
+    let clock = stop_clock();
     let (signals, rx) = started_job(looping_job(dir.path(), &dropped));
     executing(base);
     signals.attempt.store(true, Ordering::SeqCst);
     assert!(wait_until(|| vm_hooks::waiting() == 1));
-    let early = rx.recv_timeout(STOP_WAIT + Duration::from_millis(500));
-    assert!(early.is_err(), "{early:?}");
-    let ended = Instant::now();
+    waits_past_the_bound(&clock, || rx.try_recv().is_err());
     signals.end.store(true, Ordering::SeqCst);
-    let ran = rx.recv_timeout(HELD_FOR);
-    let after = ended.elapsed();
+    let by = gives_up_at_the_bound(&clock, || rx.try_recv().is_err());
+    let ran = rx.recv_timeout(ENDS_WITHIN);
     assert!(matches!(ran, Ok(Ran::Abandoned)), "{ran:?}");
-    assert!(after >= STOP_WAIT && after < STOP_WAIT + LATE, "{after:?}");
+    assert_eq!(clock.seen().gave_up, Some(by));
     assert_eq!(counted(), (started + 1, joined));
+    drop(clock);
     drop(serial);
     assert_eq!(WORKERS.load(Ordering::SeqCst), 0);
     assert_eq!(vm_hooks::live(), base);
