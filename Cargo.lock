@@ -48,7 +48,7 @@ dependencies = [
  "ndk-context",
  "ndk-sys",
  "num_enum",
- "thiserror 2.0.28",
+ "thiserror 2.0.30",
 ]
 
 [[package]]
@@ -100,7 +100,7 @@ dependencies = [
  "sha2",
  "symphonia",
  "tempfile",
- "thiserror 2.0.28",
+ "thiserror 2.0.30",
  "toml",
  "windows",
 ]
@@ -232,7 +232,7 @@ dependencies = [
  "rules",
  "sha2",
  "tempfile",
- "thiserror 2.0.28",
+ "thiserror 2.0.30",
 ]
 
 [[package]]
@@ -327,7 +327,7 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
- "thiserror 2.0.28",
+ "thiserror 2.0.30",
 ]
 
 [[package]]
@@ -975,7 +975,7 @@ dependencies = [
  "serde",
  "sha2",
  "tempfile",
- "thiserror 2.0.28",
+ "thiserror 2.0.30",
  "toml",
  "triple_buffer",
 ]
@@ -1020,7 +1020,7 @@ dependencies = [
  "hashbrown 0.16.1",
  "log",
  "presser",
- "thiserror 2.0.28",
+ "thiserror 2.0.30",
  "windows",
 ]
 
@@ -1116,7 +1116,7 @@ dependencies = [
  "bms-model",
  "eval",
  "rtrb",
- "thiserror 2.0.28",
+ "thiserror 2.0.30",
  "windows",
 ]
 
@@ -1147,7 +1147,7 @@ dependencies = [
  "jni-sys 0.4.1",
  "log",
  "simd_cesu8",
- "thiserror 2.0.28",
+ "thiserror 2.0.30",
  "walkdir",
  "windows-link",
 ]
@@ -1265,7 +1265,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
- "thiserror 2.0.28",
+ "thiserror 2.0.30",
  "unicode-normalization",
  "zstd",
 ]
@@ -1474,7 +1474,7 @@ dependencies = [
  "num-traits",
  "once_cell",
  "rustc-hash 1.1.0",
- "thiserror 2.0.28",
+ "thiserror 2.0.30",
  "unicode-ident",
 ]
 
@@ -1487,7 +1487,7 @@ dependencies = [
  "hashbrown 0.17.1",
  "indexmap",
  "rustc-hash 1.1.0",
- "thiserror 2.0.28",
+ "thiserror 2.0.30",
 ]
 
 [[package]]
@@ -1945,7 +1945,7 @@ dependencies = [
  "skin-model",
  "tempfile",
  "test-device",
- "thiserror 2.0.28",
+ "thiserror 2.0.30",
  "toml",
  "wgpu",
  "windows",
@@ -2244,7 +2244,7 @@ dependencies = [
  "skrifa 0.44.0",
  "swash",
  "tempfile",
- "thiserror 2.0.28",
+ "thiserror 2.0.30",
  "unicode-script",
  "wgpu",
  "wgpu-hal",
@@ -2269,7 +2269,7 @@ dependencies = [
  "rules",
  "sha2",
  "tempfile",
- "thiserror 2.0.28",
+ "thiserror 2.0.30",
  "zstd",
 ]
 
@@ -2316,7 +2316,7 @@ dependencies = [
  "bms-model",
  "rules",
  "serde",
- "thiserror 2.0.28",
+ "thiserror 2.0.30",
  "toml",
 ]
 
@@ -2559,7 +2559,7 @@ dependencies = [
  "rules",
  "tempfile",
  "test-device",
- "thiserror 2.0.28",
+ "thiserror 2.0.30",
 ]
 
 [[package]]
@@ -2841,11 +2841,11 @@ dependencies = [
 
 [[package]]
 name = "thiserror"
-version = "2.0.28"
+version = "2.0.30"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4dc5c747d4823c24c0773989248e657999da4f3e6eba09d54d797c5f3f74dced"
+checksum = "e72bd5725cd8a3a56d81a92de131c7ee547b4197a9936e3002faa58f2ab4fbf9"
 dependencies = [
- "thiserror-impl 2.0.28",
+ "thiserror-impl 2.0.30",
 ]
 
 [[package]]
@@ -2861,9 +2861,9 @@ dependencies = [
 
 [[package]]
 name = "thiserror-impl"
-version = "2.0.28"
+version = "2.0.30"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "285a655135c72c8fd80c76908cedb9aeff76faef0b3dc113efee16578a50aa0d"
+checksum = "8ae202eebd806adbad2b4f062a93543f8994f95f6fb710b3a6a57b4b1a3f6b38"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3217,7 +3217,7 @@ dependencies = [
  "raw-window-handle",
  "rustc-hash 1.1.0",
  "smallvec",
- "thiserror 2.0.28",
+ "thiserror 2.0.30",
  "wgpu-core-deps-windows-linux-android",
  "wgpu-hal",
  "wgpu-naga-bridge",
@@ -3261,7 +3261,7 @@ dependencies = [
  "raw-window-handle",
  "renderdoc-sys",
  "static_assertions",
- "thiserror 2.0.28",
+ "thiserror 2.0.30",
  "wgpu-naga-bridge",
  "wgpu-types",
  "windows",
