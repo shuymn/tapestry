@@ -58,7 +58,7 @@ symphonia = { version = "0.6.1", default-features = false, features = ["wav", "p
 ebur128 = { version = "0.1.11", default-features = false }
 
 # input (Windows only)
-windows = "0.62.2"
+windows = "0.101.0"
 
 # game
 triple_buffer = "9.0.0"
